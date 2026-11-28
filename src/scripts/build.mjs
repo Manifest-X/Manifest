@@ -10,9 +10,11 @@ import postcss from 'postcss';
 import { inlineSubscript } from './build.subscript.mjs';
 import { tailwindSeed, TAILWIND_ENGINE_INPUT } from './manifest.tailwind.variants.mjs';
 import { createRequire } from 'module';
+import { assertTailwindInstall, assertGateLists } from './build.guards.mjs';
 
 // Package version (stamped into the data bundle)
-const BUILD_VERSION = JSON.parse(fs.readFileSync(path.join('..', 'package.json'), 'utf8')).version;
+const PACKAGE_JSON = JSON.parse(fs.readFileSync(path.join('..', 'package.json'), 'utf8'));
+const BUILD_VERSION = PACKAGE_JSON.version;
 
 // --scripts-out <dir>: build only the script bundles into <dir>; src/, lib/, packages/ untouched
 const scriptsOutArg = process.argv.indexOf('--scripts-out');
@@ -845,6 +847,7 @@ async function engineGateLists() {
 async function stampEngineGateLists() {
     console.log('Stamping engine-skip gate lists...');
     const { bare, roots, framework } = await engineGateLists();
+    assertGateLists({ TAILWIND_BARE_UTILITIES: bare, TAILWIND_UTILITY_ROOTS: roots, FRAMEWORK_CLASSES: framework });
     const file = path.join(MONOLITH_DIR, 'manifest.utilities.js');
     const text = fs.readFileSync(file, 'utf8');
     const stamped = text
@@ -1089,6 +1092,9 @@ async function build() {
     console.log('🚀 Starting Manifest build process...\n');
 
     try {
+        // Step 0: Installed tailwindcss matches the pin and the bundled engine, before anything is written
+        assertTailwindInstall({ from: import.meta.url, pinned: PACKAGE_JSON.dependencies?.tailwindcss, engine: TAILWIND_ENGINE_VERSION });
+
         // Step 1: Sync shared snippets (subscript carriers in place), then build subscripts
         if (SCRIPTS_OUT) fs.mkdirSync(SCRIPTS_OUT, { recursive: true });
         syncScriptSnippets();
