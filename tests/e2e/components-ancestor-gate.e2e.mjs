@@ -193,7 +193,7 @@ async function main() {
     if (!process.env.SKIP_PRERENDER) prerender()
     const srv = await serve()
     try {
-        const chrome = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] })
+        const chrome = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox'] })
         try {
             await run(chrome, srv, 'late')
             await run(chrome, srv, 'early')
