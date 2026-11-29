@@ -334,12 +334,17 @@ function setupInlineCopy(el) {
     el._copyBound = true;
     if (!el.hasAttribute('role')) el.setAttribute('role', 'button');
     if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '0');
-    // Name contains the visible text; replaces the label older builds baked
+    // Name contains the visible text; data-copy-label marks it generated, 'Click to copy' is the older builds' label
     const label = el.getAttribute('aria-label');
-    if (label === null || label === 'Click to copy') {
-        const name = () => { const text = el.textContent.trim(); el.setAttribute('aria-label', text ? `Copy ${text}` : 'Copy to clipboard'); };
+    if (label === null || label === 'Click to copy' || el.hasAttribute('data-copy-label')) {
+        const name = () => {
+            const text = el.textContent.replace(/\s+/g, ' ').trim();
+            const next = text ? `Copy ${text}` : 'Copy to clipboard';
+            if (el.getAttribute('aria-label') !== next) el.setAttribute('aria-label', next);
+        };
+        el.setAttribute('data-copy-label', '');
         name();
-        el.addEventListener('focus', name);
+        if (typeof MutationObserver !== 'undefined') new MutationObserver(name).observe(el, { childList: true, characterData: true, subtree: true });
     }
     const fire = async (ev) => {
         if (ev.type === 'keydown' && ev.key !== 'Enter' && ev.key !== ' ') return;

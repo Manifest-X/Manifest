@@ -51,13 +51,63 @@ describe('inline code copy label', () => {
         expect(document.querySelector('#block > button.copy').getAttribute('aria-label')).toBe('Copy code to clipboard')
     })
 
-    it('follows text that changes after setup', async () => {
+    it('marks generated labels and keeps them in step with the text, without focus', async () => {
         document.body.innerHTML = '<p><code id="live" copy>one</code></p>'
         new Function(SRC)()
         await settle()
         const el = document.getElementById('live')
+        expect(el.hasAttribute('data-copy-label')).toBe(true)
         el.textContent = 'two'
-        el.dispatchEvent(new Event('focus'))
+        await settle()
         expect(label('live')).toBe('Copy two')
+    })
+
+    it('names x-text code filled after setup', async () => {
+        document.body.innerHTML = '<p><code id="xt" copy x-text="cmd"></code></p>'
+        new Function(SRC)()
+        await settle()
+        expect(label('xt')).toBe('Copy to clipboard')
+        document.getElementById('xt').textContent = 'npm i mnfst'
+        await settle()
+        expect(label('xt')).toBe('Copy npm i mnfst')
+    })
+
+    it('recomputes a baked generated label, leaves a baked authored one', async () => {
+        document.body.innerHTML = `
+            <p><code id="gen" copy data-code-processed="yes" role="button" tabindex="0" aria-label="Copy one" data-copy-label>one</code></p>
+            <p><code id="auth" copy data-code-processed="yes" role="button" tabindex="0" aria-label="Copy one">one</code></p>`
+        new Function(SRC)()
+        await settle()
+        document.getElementById('gen').textContent = 'two'
+        document.getElementById('auth').textContent = 'two'
+        await settle()
+        expect(label('gen')).toBe('Copy two')
+        expect(label('auth')).toBe('Copy one')
+        expect(document.getElementById('auth').hasAttribute('data-copy-label')).toBe(false)
+    })
+
+    it('collapses whitespace in the generated label', async () => {
+        document.body.innerHTML = '<p><code id="ml" copy>  a\n     b\t c  </code></p>'
+        new Function(SRC)()
+        await settle()
+        expect(label('ml')).toBe('Copy a b c')
+    })
+
+    it('does not loop on its own write or fight the highlighter', async () => {
+        document.body.innerHTML = '<p><code id="hl2" x-code="html" copy>&lt;b&gt;x&lt;/b&gt;</code></p>'
+        new Function(SRC)()
+        await settle()
+        const el = document.getElementById('hl2')
+        expect(label('hl2')).toBe('Copy <b>x</b>')
+        let writes = 0
+        const set = el.setAttribute.bind(el)
+        el.setAttribute = (k, v) => { if (k === 'aria-label') writes++; return set(k, v) }
+        el.innerHTML = '<span class="hljs-tag">&lt;b&gt;x&lt;/b&gt;</span>'
+        await settle()
+        expect(writes).toBe(0)
+        el.textContent = 'y'
+        await settle()
+        expect(writes).toBe(1)
+        expect(label('hl2')).toBe('Copy y')
     })
 })
