@@ -306,6 +306,7 @@
             if (j && j.ids && !filesOnly) {
                 baseIds = j.ids; baseCids = j.cids || null; basePaths = j.paths || null; baseInstances = j.instances || null;
                 pageUnchecked = !('page' in j); pageFile = pageUnchecked ? guessPage(j.files || {}, path) : j.page;
+                checkCmpDeltas();
             }
             return baseFiles;
         }).catch(() => null);
@@ -533,8 +534,11 @@
         const refuse = (reason) => { const patches = buildPatches(); return patches.length ? done({ results: patches.map(p => ({ region: p.region, status: 'error', reason })) }) : { results: [] }; };
         const custom = estore && typeof estore.onPublish === 'function';
         // An older mnfst-run writes every page into index.html
-        const pageGate = () => !custom && pageUnchecked && pageFile !== 'index.html' && buildPatches().some(pagePatch)
-            ? `this page is ${pageFile}, but this version of mnfst-run writes every page's edits into index.html; update mnfst-run to publish here` : null;
+        // and checks no component edit kept from an earlier load
+        const pageGate = () => custom ? null : pageUnchecked && pageFile !== 'index.html' && buildPatches().some(pagePatch)
+            ? `this page is ${pageFile}, but this version of mnfst-run writes every page's edits into index.html; update mnfst-run to publish here`
+            : !basePaths && log.slice(0, cursor).some(d => isCmp(d) && restored.has(d))
+            ? 'component edits kept from an earlier page load cannot be checked against the source by this version of mnfst-run; update mnfst-run to publish them' : null;
         const based = custom || (baseFiles && baseIds) ? Promise.resolve(null)
             : movedUnbased ? Promise.resolve('the source changed before this page could read its base from the dev server; reload to continue')
             : loadBase().then(() => baseFiles && baseIds ? null : 'the dev server\'s base (/__edit/base) could not be read, so nothing can be checked against the source; nothing was published');
@@ -552,10 +556,13 @@
     function wire(p) {
         const o = pagePatch(p) ? Object.assign({}, p, { file: pageFile }) : p;
         if (p.kind !== 'component') return o;
-        const m = (basePaths && basePaths[componentFile(p.component)]) || {}, fps = {};
-        [...p.edits.map(e => e.path), ...(p.reverts || [])].forEach(x => { if (x !== '*' && m[x]) fps[x] = m[x]; });
-        const inst = p.scope !== 'main' && ((baseInstances && baseInstances[pageFile]) || {})[p.region];
-        return Object.assign({}, o, { fps }, inst && inst['x-' + p.component] ? { instance: inst['x-' + p.component] } : {});
+        // The ids each delta was made with: a path whose deltas disagree, or one lacks them, goes without
+        const mine = log.slice(0, cursor).filter(d => isCmp(d) && d.component === p.component && (p.scope === 'main' ? d.kind === 'cmp-main' : d.kind === 'cmp-inst' && d.region === p.region));
+        const one = (vals) => vals.length && vals.every(v => v && v === vals[0]) ? vals[0] : null;
+        const fps = {};
+        [...p.edits.map(e => e.path), ...(p.reverts || [])].forEach(x => { if (x === '*') return; const v = one(mine.filter(d => d.path === x).map(d => d.fp)); if (v) fps[x] = v; });
+        const instance = p.scope !== 'main' && one(mine.map(d => d.ifp));
+        return Object.assign({}, o, { fps }, instance ? { instance } : {});
     }
     function on() { if (estore) estore.active = true; armAll(); }
     function off() {

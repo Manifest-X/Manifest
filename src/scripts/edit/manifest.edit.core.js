@@ -15,6 +15,7 @@
     let log = [], cursor = 0;
     const lastSnap = {};
     const persisted = new WeakSet();
+    const restored = new WeakSet();   // deltas loaded from storage, made on an earlier load
 
     // Text an element holds in source: Alpine-rendered and generated content is left out.
     // Plugin-rendered hosts: their children are produced at runtime, not authored.
@@ -67,7 +68,7 @@
             lsPath = location.pathname;
             const s = JSON.parse(localStorage.getItem(lsKey(lsPath)));
             if (s && s.v === SCHEMA) {
-                log = s.log || []; cursor = s.cursor ?? log.length; log.forEach(d => persisted.add(d));
+                log = s.log || []; cursor = s.cursor ?? log.length; log.forEach(d => { persisted.add(d); restored.add(d); });
                 conflicts = Array.isArray(s.conflicts) ? s.conflicts : []; conflicts.forEach(c => keptConflicts.add(c));
                 if (estore) estore.conflicts = conflicts.slice();
             }

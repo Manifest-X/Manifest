@@ -15,8 +15,9 @@
     function restore() {
         if (!log.length) return;
         // Twin identities are checked against the base: wait for it once
-        if (!baseCids && basePending && log.some(d => d.ids || d.id)) { const p = basePending; basePending = null; Promise.race([p, new Promise(r => setTimeout(r, BASE_WAIT))]).then(restore, restore); return; }
+        if (!baseCids && basePending && log.some(d => d.ids || d.id || isCmp(d))) { const p = basePending; basePending = null; Promise.race([p, new Promise(r => setTimeout(r, BASE_WAIT))]).then(restore, restore); return; }
         pruneLoaded();
+        checkCmpDeltas();
         for (const [k, v] of Object.entries(fold())) { const area = areaByKey(k); if (area && v.kind === 'data') waitForData(area, () => applySnap(area, 'data', v.snap)); }
         if (log.some(d => /^st-/.test(d.kind))) { surfaceConflicts(areas()); applyStaticState(); }
         if (log.some(d => d.kind === 'cmp-main' || d.kind === 'cmp-inst')) applyComponentState();
@@ -79,7 +80,7 @@
         // while the source shows without its pending edits
         setTimeout(() => {
             const go = () => { armAll(); restore(); };
-            if (!baseCids && basePending && log.some(d => d.ids || d.id)) { const p = basePending; basePending = null; Promise.race([p, new Promise(r => setTimeout(r, BASE_WAIT))]).then(go, go); }
+            if (!baseCids && basePending && log.some(d => d.ids || d.id || isCmp(d))) { const p = basePending; basePending = null; Promise.race([p, new Promise(r => setTimeout(r, BASE_WAIT))]).then(go, go); }
             else go();
         }, 450);
         document.addEventListener('keydown', onHistoryKey);

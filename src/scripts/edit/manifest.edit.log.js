@@ -86,12 +86,55 @@
         if (before === undefined) before = prop === 'text' ? el._preEdit : prop === 'style' ? el._preStyle : el._preClass;
         if (before === value || (prop === 'text' && before != null && sanitizeFor(el, before) === value)) return false;
         const sig = nodeSig(el);
-        pushDelta(scope === 'main' ? { kind: 'cmp-main', component, path, prop, value, before, sig, region } : { kind: 'cmp-inst', component, region, path, prop, value, before, sig });
+        pushDelta(withCmpIds(scope === 'main' ? { kind: 'cmp-main', component, path, prop, value, before, sig, region } : { kind: 'cmp-inst', component, region, path, prop, value, before, sig }));
         applyComponentState();
         return true;
     }
-    function revertNode(area, el) { pushDelta({ kind: 'cmp-inst', component: componentName(area), region: key(area), path: el._editPath, prop: '*', value: REVERT }); applyComponentState(); }
-    function revertAll(area) { pushDelta({ kind: 'cmp-inst', component: componentName(area), region: key(area), path: '*', prop: '*', value: REVERT }); applyComponentState(); }
+    function revertNode(area, el) { pushDelta(withCmpIds({ kind: 'cmp-inst', component: componentName(area), region: key(area), path: el._editPath, prop: '*', value: REVERT })); applyComponentState(); }
+    function revertAll(area) { pushDelta(withCmpIds({ kind: 'cmp-inst', component: componentName(area), region: key(area), path: '*', prop: '*', value: REVERT })); applyComponentState(); }
+    // A component delta keeps its element's fingerprint (and an instance delta its instance's) as
+    // the base held them when it was made: a replay after a reload is checked against them.
+    const isCmp = (d) => d.kind === 'cmp-main' || d.kind === 'cmp-inst';
+    function withCmpIds(d) {
+        if (!basePaths) return d;
+        const fp = d.path !== '*' && (basePaths[componentFile(d.component)] || {})[d.path];
+        if (fp) d.fp = fp;
+        const inst = d.kind === 'cmp-inst' && ((baseInstances && baseInstances[pageFile]) || {})[d.region];
+        if (inst && inst['x-' + d.component]) d.ifp = inst['x-' + d.component];
+        return d;
+    }
+    // Component deltas against the base: those made on this load before it arrived take its ids;
+    // restored ones whose element (or instance) no longer matches, or that carry no fingerprint
+    // (saved by an older Edit), are dropped and reported as conflicts with their value.
+    function checkCmpDeltas() {
+        if (!basePaths) return;
+        const found = [];
+        const misfit = (d) => {
+            if (!isCmp(d)) return null;
+            if (!restored.has(d)) { if (!d.fp && !d.ifp) withCmpIds(d); return null; }
+            const file = componentFile(d.component), now = (basePaths[file] || {})[d.path];
+            const inst = d.kind === 'cmp-inst' ? (((baseInstances && baseInstances[pageFile]) || {})[d.region] || {})['x-' + d.component] : null;
+            const at = `<x-${d.component}> ${d.path === '' ? 'root' : d.path === '*' ? 'instance' : d.path}`;
+            if (d.path !== '*' && !d.fp) return { at, reason: `${at}: this edit was saved by an older version of Edit without its element's fingerprint, so it can't be checked against ${file}` };
+            if (d.path !== '*' && now !== d.fp) return { at, reason: `${at} changed in ${file} since this edit was made` };
+            if (d.kind === 'cmp-inst' && (!d.ifp || inst !== d.ifp)) return { at, reason: `the <x-${d.component}> instance in x-edit="${d.region}" changed since this edit was made` };
+            return null;
+        };
+        let c = 0;
+        log = log.filter((d, i) => {
+            const m = misfit(d);
+            if (m) { found.push({ region: d.region, key: d.path, element: m.at, prop: d.prop, value: d.value === REVERT ? null : d.value, before: d.before, reason: m.reason }); return false; }
+            if (i < cursor) c++;
+            return true;
+        });
+        if (!found.length) return;
+        cursor = c; ver++;
+        found.forEach(f => { conflicts.push(f); if (persistOf(f.region)) keptConflicts.add(f); });
+        saveState(); refresh();
+        if (estore) estore.conflicts = conflicts.slice();
+        console.warn('[edit] component edits whose element changed in the source were dropped:\n' + found.map(f => '  ' + f.reason + (f.value != null ? `: "${String(f.value).slice(0, 80)}"` : '')).join('\n'));
+        document.dispatchEvent(new CustomEvent('edit:conflict', { detail: { conflicts: found } }));
+    }
 
     /* ---- Static: per-node typed deltas + per-container child orders ----
        Every key is a canonical identity (origin region + content key), so a delta
