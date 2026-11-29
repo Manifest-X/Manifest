@@ -5,7 +5,7 @@
  * the plugin-named forms stay as aliases.
  */
 import { readFileSync } from 'fs'
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest'
 import path from 'path'
 import { fileURLToPath } from 'url'
 
@@ -26,6 +26,9 @@ beforeEach(() => {
     else performance.getEntriesByName = () => []
     if (!window.requestIdleCallback) window.requestIdleCallback = (fn) => setTimeout(fn, 0)
 })
+
+// the loader's 300 ms quiet timer must not outlive the environment
+afterAll(() => new Promise(r => setTimeout(r, 400)))
 
 function boot(attrs = {}) {
     window.happyDOM.setURL('https://site.example/app/')
