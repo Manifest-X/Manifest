@@ -100,7 +100,7 @@ async function main() {
     const { dir, out } = await build()
     fs.cpSync(path.join(dir, 'fw'), path.join(out, 'fw'), { recursive: true })
     const srv = await serve(out)
-    const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] })
+    const browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox'] })
     try {
         for (const width of [600, 800, 1280, 1440]) {
             const ctx = await browser.createBrowserContext()

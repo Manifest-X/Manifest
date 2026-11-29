@@ -146,7 +146,7 @@ async function main() {
     prerender()
     const srv = await serve()
     try {
-        const chrome = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] })
+        const chrome = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox'] })
         try { await run(chrome, 'chromium', srv.url) } finally { await chrome.close() }
         let pw = null
         try {

@@ -61,7 +61,7 @@ const compiled = (page) => page.evaluate((want) => {
 
 async function main() {
     const srv = await serve()
-    const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] })
+    const browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox'] })
     try {
         for (const route of ['/linked', '/inline']) {
             const ctx = await browser.createBrowserContext()

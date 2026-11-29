@@ -79,7 +79,7 @@ async function main() {
         }
         if (!up) throw new Error(`dev server never came up at ${baseUrl}`)
 
-        const browser = await puppeteer.launch({ headless: 'new' })
+        const browser = await puppeteer.launch({ headless: 'shell' })
         try {
             const page = await browser.newPage()
             const pageErrors = []
