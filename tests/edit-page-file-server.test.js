@@ -148,8 +148,9 @@ it('a page reached by another letter case or a link resolves to its file as the 
     symlinkSync('about.html', path.join(dir, 'alias.html'))
     try {
         expect((await base('/alias.html')).page).toBe('about.html')
-        const upper = await fetch(`http://localhost:${port}/ABOUT.HTML`).then(r => r.status)
-        if (upper === 200) expect((await base('/ABOUT.HTML')).page).toBe('about.html')   // a case-insensitive file system
+        const { existsSync } = await import('node:fs')
+        const folds = existsSync(path.join(dir, 'ABOUT.HTML'))
+        expect((await base('/ABOUT.HTML')).page).toBe(folds ? 'about.html' : 'index.html')
         const b = await base('/alias.html')
         const { results } = await save({ base: b.files, patches: [patch(b, 'alias.html', 'about.html')] })
         expect(results[0]).toMatchObject({ status: 'written', file: 'about.html' })
