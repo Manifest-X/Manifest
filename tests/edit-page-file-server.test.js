@@ -99,14 +99,36 @@ it('an older Edit module (no file) on another page is refused with a message to 
     unchanged()
 })
 
-it('an older Edit module (no file) on index.html, an SPA route, or with no Referer still writes index.html', async () => {
-    for (const ref of ['/', '/pricing', null]) {
+it('an older Edit module (no file) on index.html or an SPA route still writes index.html', async () => {
+    for (const ref of ['/', '/pricing']) {
         writeFileSync(path.join(dir, 'index.html'), PAGE)
         const b = await base()
         const { results } = await save({ base: b.files, patches: [patch(b, undefined, 'index.html')] }, ref)
         expect(results[0], String(ref)).toMatchObject({ status: 'written', file: 'index.html' })
         expect(src('about.html')).toBe(PAGE)
     }
+})
+
+it('an older Edit module (no file) with no Referer, on a project with other pages, is refused', async () => {
+    const b = await base()
+    const { results } = await save({ base: b.files, patches: [patch(b, undefined, 'index.html')] })
+    expect(results[0].status).toBe('error')
+    expect(results[0].reason).toMatch(/update mnfst/)
+    unchanged()
+})
+
+it('prerendered output reached through a symlink or another letter case is refused', async () => {
+    const { symlinkSync } = await import('node:fs')
+    symlinkSync(path.join(dir, 'website'), path.join(dir, 'outlink'))
+    try {
+        const b = await base('/')
+        for (const f of ['outlink/index.html', 'Website/index.html', 'WEBSITE/about/index.html']) {
+            const { results } = await save({ base: b.files, patches: [patch(b, f, 'index.html')] })
+            expect(results[0].status, f).toBe('error')
+        }
+        unchanged()
+        expect((await base('/outlink/')).page).toBe(null)
+    } finally { rmSync(path.join(dir, 'outlink')) }
 })
 
 it('a component instance on another page is written into that page', async () => {

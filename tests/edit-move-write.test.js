@@ -68,7 +68,7 @@ const NEST = `<section x-edit="u">
 `
 // Fingerprints of `src` as a page loading it would get them.
 async function loadedIds(src) { writeFileSync(path.join(dir, 'index.html'), src); return (await fetch(`http://localhost:${port}/__edit/base`).then(r => r.json())).ids['index.html'] }
-const tree = (region, children, extra = {}) => ({ kind: 'static-tree', region, tree: { key: '', children }, ...extra })
+const tree = (region, children, extra = {}) => ({ kind: 'static-tree', region, ...(extra.component == null ? { file: 'index.html' } : {}), tree: { key: '', children }, ...extra })   // a page's patch names its file, as the page sends it
 const n = (region, key, more = {}) => ({ key: K(region, key), ...more })
 
 // Live-reload stream. Watcher delivery is asynchronous (macOS FSEvents can lag by

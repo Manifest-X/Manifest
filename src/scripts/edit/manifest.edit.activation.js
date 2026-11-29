@@ -295,7 +295,8 @@
     // An older mnfst-run names no page: the page's file is the one it would serve, from the base's files
     const guessPage = (files, path) => {
         const rel = decodeURIComponent(path).replace(/^\/+/, ''), index = (rel ? rel.replace(/\/?$/, '/') : '') + 'index.html';
-        return /\.html$/i.test(rel) && rel in files ? rel : index in files ? index : 'index.html';
+        const find = (f) => Object.keys(files).find(k => k.toLowerCase() === f.toLowerCase());   // case-insensitive file systems
+        return (/\.html$/i.test(rel) && find(rel)) || find(index) || 'index.html';
     };
     let pageUnchecked = false;
     function loadBase(filesOnly) {

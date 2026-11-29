@@ -1278,11 +1278,14 @@ function allSourceIds(files) {
   add('index.html');
   for (const rel of files) {
     if (rel === 'index.html' || !/\.html$/i.test(rel)) continue;
-    const names = [basename(rel, '.html'), rel.replace(/^components\//, '').replace(/\.html$/i, '')];
-    if (names.some(n => resolveComponentFile(manifest, n) === rel)) { add(rel); paths[rel] = componentPathIds(join(root, rel)); }
+    if (isComponentRel(rel, manifest)) { add(rel); paths[rel] = componentPathIds(join(root, rel)); }
     else if (!inRenderOutput(join(root, rel), manifest)) add(rel);
   }
   return { ids, cids, paths, instances };
+}
+function isComponentRel(rel, manifest) {
+  const names = [basename(rel, '.html'), rel.replace(/^components\//, '').replace(/\.html$/i, '')];
+  return names.some(n => resolveComponentFile(manifest, n) === rel);
 }
 // Component files: each element's fingerprint by path (as navigateToNode walks it). The
 // opening tag and own text, as for static elements; twins add their count, ordinal and whole source.
@@ -1694,12 +1697,18 @@ function servedFile(urlPath) {
   const fallback = join(root, 'index.html');
   return spa && isFile(fallback) ? fallback : null;
 }
-// Prerendered output: the render output folder, or a page the renderer baked.
+// Prerendered output: the render output folder (compared as real paths, so a symlink or
+// another letter case of it counts), or a page the renderer baked.
 function inRenderOutput(file, manifest) {
   const pre = (manifest && (manifest.render || manifest.prerender)) || {};
   const out = resolve(root, typeof pre.output === 'string' ? pre.output : 'website');
-  return out !== root && (file === out || file.startsWith(out + sep));
+  if (out === root) return false;
+  const under = (f, o) => f === o || f.startsWith(o + sep);
+  const realOut = realTarget(out), real = realTarget(file);
+  return under(file, out) || (!!realOut && !!real && under(real, realOut));
 }
+// Pages other than index.html: HTML files that are not components or prerendered output.
+const otherPages = (manifest) => Object.keys(baseHashes()).some(rel => /\.html$/i.test(rel) && rel !== 'index.html' && !isComponentRel(rel, manifest) && !inRenderOutput(join(root, rel), manifest));
 function pageRefusal(file, manifest) {
   const why = writeRefusal(file, 'html');
   if (why) return why;
@@ -1726,6 +1735,7 @@ function pageTarget(p, manifest, referer) {
   const indexFile = join(root, 'index.html');
   let from = null;
   try { if (referer) from = servedFile(decodeURIComponent(new URL(referer).pathname)); } catch { }
+  if (!referer && otherPages(manifest)) return { error: `x-edit="${p.region}": this page's Edit module does not name its page's file, and the project has other pages than index.html; update mnfst and reload` };
   if (from && from !== indexFile) return { error: `x-edit="${p.region}": this page is ${relKey(relative(root, from))}, but its Edit module writes every page into index.html; update mnfst and reload` };
   const why = isFile(indexFile) && pageRefusal(indexFile, manifest);
   return why ? { error: `refused: index.html: ${why}` } : { file: indexFile };

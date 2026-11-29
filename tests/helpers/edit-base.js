@@ -9,7 +9,7 @@ const getJSON = (port, p) => new Promise((resolve, reject) => {
 const originOf = (k) => k && k[0] === '~' ? k.slice(k.indexOf('~', 1) + 1) : k
 
 export async function withBase(port, patches) {
-    const { files, ids: byFile, paths } = await getJSON(port, '/__edit/base')
+    const { files, ids: byFile, paths, instances } = await getJSON(port, '/__edit/base')
     let ids = {}
     // A key is looked up in its own area's file (an element moved in from another file)
     const regionFile = new Map()
@@ -25,10 +25,14 @@ export async function withBase(port, patches) {
     const fileOf = (p) => p.component == null ? 'index.html' : Object.keys(byFile).find(f => f === `components/${p.component}.html` || f.endsWith(`/${p.component}.html`))
     for (const p of patches) if (p && p.kind === 'static-tree') regionFile.set(p.region, fileOf(p))
     for (const p of patches) if (p && p.kind === 'static-tree' && p.tree) { ids = byFile[fileOf(p)] || {}; (p.tree.children || []).forEach(fill); (p.tree.base || []).forEach(fill) }
-    // A component patch: each path's fingerprint
+    // A page's patch names its file (index.html: these pages load it)
+    for (const p of patches) if (p && p.file === undefined && ((p.kind === 'static-tree' && p.component == null) || (p.kind === 'component' && p.scope !== 'main'))) p.file = 'index.html'
+    // A component patch: each path's fingerprint, and an instance patch its instance's
     for (const p of patches) if (p && p.kind === 'component' && p.fps == null) {
         const m = (paths || {})[Object.keys(paths || {}).find(f => f === `components/${p.component}.html` || f.endsWith(`/${p.component}.html`))] || {}
         p.fps = {}; [...(p.edits || []).map(e => e.path), ...(p.reverts || [])].forEach(x => { if (m[x]) p.fps[x] = m[x] })
+        const inst = p.scope !== 'main' && (((instances || {})[p.file] || {})[p.region] || {})['x-' + p.component]
+        if (inst && p.instance == null) p.instance = inst
     }
     return { patches, base: files }
 }
