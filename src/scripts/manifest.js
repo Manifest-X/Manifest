@@ -1945,6 +1945,7 @@ function routeConditionsMatch(routeCondition, normalizedPath, matches) {
 	const PENDING_RULE = ':root:not(:has(meta[name="manifest:prerendered"][content="1"])) :is([x-show], [x-show\\.important], [\\:hidden], [x-bind\\:hidden]):is([x-data], [x-data] *):not([x-ignore], [x-ignore] *) { display: none !important }';
 	let pendingStyle = null;
 	const LAST_RESORT_MS = 10000;
+	let releaseOnLoad = null, armLastResort = null, lastResortTimer = null;
 	// Alpine will not start: nothing more is held for it
 	let alpineAbsent = false;
 	// An author's parser-blocking Alpine tag ahead of the loader has already run, or failed
@@ -1969,15 +1970,23 @@ function routeConditionsMatch(routeCondition, normalizedPath, matches) {
 		document.addEventListener('error', onScriptError, true);
 		// Last resort, so the rule never outlives the boot: a start event missed, or no Alpine well after parsing
 		const started = () => window.Alpine && document.querySelector('[x-data]')?._x_dataStack;
-		window.addEventListener('load', () => { if (pendingStyle && started()) releaseUntilAlpine(); }, { once: true });
-		document.addEventListener('DOMContentLoaded', () => setTimeout(() => {
+		releaseOnLoad = () => { if (pendingStyle && started()) releaseUntilAlpine(); };
+		armLastResort = () => { lastResortTimer = setTimeout(() => {
 			if (pendingStyle) started() ? releaseUntilAlpine() : releaseParseHides();
-		}, LAST_RESORT_MS), { once: true });
+		}, LAST_RESORT_MS); };
+		window.addEventListener('load', releaseOnLoad, { once: true });
+		document.addEventListener('DOMContentLoaded', armLastResort, { once: true });
 	}
 	function releaseUntilAlpine() {
 		if (pendingStyle) pendingStyle.remove();
 		pendingStyle = null;
 		document.removeEventListener('error', onScriptError, true);
+		// Fallbacks
+		document.removeEventListener('alpine:initialized', releaseUntilAlpine);
+		if (releaseOnLoad) window.removeEventListener('load', releaseOnLoad);
+		if (armLastResort) document.removeEventListener('DOMContentLoaded', armLastResort);
+		clearTimeout(lastResortTimer);
+		releaseOnLoad = armLastResort = lastResortTimer = null;
 	}
 	// Tab panels hidden at parse until the tabs module converts them; shown again if it or Alpine never arrives
 	const parseHiddenPanels = [];
