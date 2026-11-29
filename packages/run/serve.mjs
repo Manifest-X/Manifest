@@ -1271,14 +1271,15 @@ function indexRegion(html, name, node) {
 }
 const fpHash = (s) => createHash('sha1').update(s).digest('hex').slice(0, 12);
 // Fingerprints and content ids of every static element by file: index.html and each component file.
-function allSourceIds(files) {
+function allSourceIds(files, wrote) {
   let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch {}
   const ids = {}, cids = {}, paths = {}, instances = {};
-  const add = (rel) => { const r = sourceIds(join(root, rel)); ids[rel] = r.ids; cids[rel] = r.cids; if (r.inst && Object.keys(r.inst).length) instances[rel] = r.inst; };
+  const text = (rel) => wrote && wrote.get(rel);   // a file this save just wrote: as written
+  const add = (rel) => { const r = sourceIds(join(root, rel), text(rel)); ids[rel] = r.ids; cids[rel] = r.cids; if (r.inst && Object.keys(r.inst).length) instances[rel] = r.inst; };
   add('index.html');
   for (const rel of files) {
     if (rel === 'index.html' || !/\.html$/i.test(rel)) continue;
-    if (isComponentRel(rel, manifest)) { add(rel); paths[rel] = componentPathIds(join(root, rel)); }
+    if (isComponentRel(rel, manifest)) { add(rel); paths[rel] = componentPathIds(join(root, rel), text(rel)); }
     else if (!inRenderOutput(join(root, rel), manifest)) add(rel);
   }
   return { ids, cids, paths, instances };
@@ -1290,8 +1291,8 @@ function isComponentRel(rel, manifest) {
 // Component files: each element's fingerprint by path (as navigateToNode walks it). The
 // opening tag and own text, as for static elements; twins add their count, ordinal and whole source.
 const pathIdCache = new Map();
-function componentPathIds(file) {
-  let html; try { html = readFileSync(file, 'utf8'); } catch { return {}; }
+function componentPathIds(file, text) {
+  let html = text; if (html == null) try { html = readFileSync(file, 'utf8'); } catch { return {}; }
   const h = fpHash(html), hit = pathIdCache.get(file);
   if (hit && hit.h === h) return hit.r;
   const r = readPathIds(html);
@@ -1325,8 +1326,8 @@ function componentFpRefusal(p, html) {
 }
 // Cached per file by content (the parse is the cost; the base is read on every page load)
 const sourceIdCache = new Map();
-function sourceIds(file) {
-  let html; try { html = readFileSync(file, 'utf8'); } catch { return { ids: {}, cids: {} }; }
+function sourceIds(file, text) {
+  let html = text; if (html == null) try { html = readFileSync(file, 'utf8'); } catch { return { ids: {}, cids: {} }; }
   const h = fpHash(html), hit = sourceIdCache.get(file);
   if (hit && hit.h === h) return hit.r;
   const r = readSourceIds(html);
@@ -2303,7 +2304,7 @@ const server = createServer((req, res) => {
       // All or nothing: every patch is prepared against an in-memory overlay; files are
       // written only if none of them failed.
       VFS = new Map(); READS = new Set();
-      let results, written = null;
+      let results, written = null, wrote = null;
       try {
         // Static areas: the page's file, or the component file a region is authored in.
         const trees = patches.filter(p => p && p.kind === 'static-tree');
@@ -2359,12 +2360,13 @@ const server = createServer((req, res) => {
         else if (staleFiles.length) results = results.map(r => Object.assign({}, r, { status: 'error', stale: staleFiles, reason: `source changed since this page loaded (${staleFiles.join(', ')}); reload, or publish again with rebase to write over it` }));
         else if (results.some(r => r && r.status === 'error')) results = abort('batch aborted: another patch failed; nothing was written');
         else {
-          try { commitFiles(VFS); written = {}; for (const f of VFS.keys()) { const rel = relKey(relative(root, f)); try { written[rel] = fileHash(f); } catch { } } }
+          // The answer describes the files as written, never as read back (another program may write in between)
+          try { commitFiles(VFS); written = {}; wrote = new Map(); for (const [f, c] of VFS) { const rel = relKey(relative(root, f)); written[rel] = createHash('sha1').update(c).digest('hex'); wrote.set(rel, c); } }
           catch (e) { results = results.map(r => Object.assign({}, r, { status: 'error', reason: `nothing written: ${e.message}` })); }
         }
       } finally { VFS = null; READS = null; }
       const stale = results.find(r => r && r.stale);
-      reply(200, written ? { results, base: written, ...allSourceIds(Object.keys(baseHashes())) } : stale ? { results, stale: stale.stale } : { results });
+      reply(200, written ? { results, base: written, ...allSourceIds(Object.keys(baseHashes()), wrote) } : stale ? { results, stale: stale.stale } : { results });
     } catch (e) {
       console.error('[mnfst-run] /__edit/save failed:', e);
       reply(500, { results: [], error: String(e && e.message || e) });

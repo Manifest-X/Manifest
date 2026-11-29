@@ -7,12 +7,12 @@ import { fileURLToPath } from 'url'
 
 const SERVE = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../packages/run/serve.mjs')
 
-export async function startServer(files) {
+export async function startServer(files, { nodeArgs = [], env } = {}) {
     const dir = mkdtempSync(path.join(tmpdir(), 'mnfst-edit-srv-'))
     const put = (f, t) => { mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); if (typeof t === 'object' && t.link) symlinkSync(t.link, path.join(dir, f)); else writeFileSync(path.join(dir, f), t) }
     for (const [f, t] of Object.entries(files)) put(f, t)
     const ask = 43000 + Math.floor(Math.random() * 3000)
-    const proc = spawn(process.execPath, [SERVE, dir, '--edit', '--no-open', '--no-idle-shutdown', '--port', String(ask)], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const proc = spawn(process.execPath, [...nodeArgs, SERVE, dir, '--edit', '--no-open', '--no-idle-shutdown', '--port', String(ask)], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...(env || {}) } })
     const port = await new Promise((resolve, reject) => {
         let out = ''
         const t = setTimeout(() => reject(new Error('server did not start: ' + out)), 10000)
