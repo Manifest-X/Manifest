@@ -110,4 +110,64 @@ describe('inline code copy label', () => {
         expect(writes).toBe(1)
         expect(label('hl2')).toBe('Copy y')
     })
+
+    it('a label bound after setup wins, then text changes', async () => {
+        document.body.innerHTML = '<p><code id="b" copy></code></p>'
+        new Function(SRC)()
+        await settle()
+        const el = document.getElementById('b')
+        el.setAttribute('aria-label', 'Install command')
+        el.textContent = 'npm i mnfst'
+        await settle()
+        expect(label('b')).toBe('Install command')
+        expect(el.hasAttribute('data-copy-label')).toBe(false)
+        el.textContent = 'npm i mnfst@next'
+        await settle()
+        expect(label('b')).toBe('Install command')
+    })
+
+    it('a label set by script after setup wins and drops the marker, with no text change', async () => {
+        document.body.innerHTML = '<p><code id="s" copy>npm i</code></p>'
+        new Function(SRC)()
+        await settle()
+        const el = document.getElementById('s')
+        el.setAttribute('aria-label', 'Install')
+        await settle()
+        expect(label('s')).toBe('Install')
+        expect(el.hasAttribute('data-copy-label')).toBe(false)
+        el.textContent = 'npm i x'
+        await settle()
+        expect(label('s')).toBe('Install')
+    })
+
+    it('a label the author removes stays removed: the name falls back to the visible text', async () => {
+        document.body.innerHTML = '<p><code id="r" copy>npm i</code></p>'
+        new Function(SRC)()
+        await settle()
+        const el = document.getElementById('r')
+        el.removeAttribute('aria-label')
+        await settle()
+        el.textContent = 'npm i x'
+        await settle()
+        expect(el.hasAttribute('aria-label')).toBe(false)
+        expect(el.hasAttribute('data-copy-label')).toBe(false)
+    })
+
+    it('a baked marker beside an authored value is dropped on adoption', async () => {
+        document.body.innerHTML = `
+            <p><code id="bm" copy data-code-processed="yes" role="button" tabindex="0" aria-label="Install command" data-copy-label>npm i mnfst</code></p>
+            <p><code id="be" copy data-code-processed="yes" role="button" tabindex="0" aria-label="Copy to clipboard" data-copy-label></code></p>`
+        new Function(SRC)()
+        await settle()
+        const el = document.getElementById('bm')
+        expect(el.hasAttribute('data-copy-label')).toBe(false)
+        el.textContent = 'npm i x'
+        await settle()
+        expect(label('bm')).toBe('Install command')
+        const empty = document.getElementById('be')
+        expect(empty.hasAttribute('data-copy-label')).toBe(true)
+        empty.textContent = 'y'
+        await settle()
+        expect(label('be')).toBe('Copy y')
+    })
 })

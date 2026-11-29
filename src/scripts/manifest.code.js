@@ -335,16 +335,30 @@ function setupInlineCopy(el) {
     if (!el.hasAttribute('role')) el.setAttribute('role', 'button');
     if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '0');
     // Name contains the visible text; data-copy-label marks it generated, 'Click to copy' is the older builds' label
+    const generated = () => { const text = el.textContent.replace(/\s+/g, ' ').trim(); return text ? `Copy ${text}` : 'Copy to clipboard'; };
     const label = el.getAttribute('aria-label');
-    if (label === null || label === 'Click to copy' || el.hasAttribute('data-copy-label')) {
+    const ours = label === null || label === 'Click to copy' || (el.hasAttribute('data-copy-label') && label === generated());
+    if (!ours) el.removeAttribute('data-copy-label');
+    else {
+        let written = null, observer = null;
+        // Any label not written here is the author's: hand off
         const name = () => {
-            const text = el.textContent.replace(/\s+/g, ' ').trim();
-            const next = text ? `Copy ${text}` : 'Copy to clipboard';
-            if (el.getAttribute('aria-label') !== next) el.setAttribute('aria-label', next);
+            const current = el.getAttribute('aria-label');
+            if (written !== null && current !== written) {
+                el.removeAttribute('data-copy-label');
+                if (observer) observer.disconnect();
+                return;
+            }
+            const next = generated();
+            if (current !== next) el.setAttribute('aria-label', next);
+            written = next;
         };
         el.setAttribute('data-copy-label', '');
         name();
-        if (typeof MutationObserver !== 'undefined') new MutationObserver(name).observe(el, { childList: true, characterData: true, subtree: true });
+        if (typeof MutationObserver !== 'undefined') {
+            observer = new MutationObserver(name);
+            observer.observe(el, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['aria-label'] });
+        }
     }
     const fire = async (ev) => {
         if (ev.type === 'keydown' && ev.key !== 'Enter' && ev.key !== ' ') return;
