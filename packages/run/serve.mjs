@@ -1273,15 +1273,52 @@ const fpHash = (s) => createHash('sha1').update(s).digest('hex').slice(0, 12);
 // Fingerprints and content ids of every static element by file: index.html and each component file.
 function allSourceIds(files) {
   let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch {}
-  const ids = {}, cids = {};
+  const ids = {}, cids = {}, paths = {};
   const add = (rel) => { const r = sourceIds(join(root, rel)); ids[rel] = r.ids; cids[rel] = r.cids; };
   add('index.html');
   for (const rel of files) {
     if (rel === 'index.html' || !/\.html$/i.test(rel)) continue;
     const names = [basename(rel, '.html'), rel.replace(/^components\//, '').replace(/\.html$/i, '')];
-    if (names.some(n => resolveComponentFile(manifest, n) === rel)) add(rel);
+    if (names.some(n => resolveComponentFile(manifest, n) === rel)) { add(rel); paths[rel] = componentPathIds(join(root, rel)); }
   }
-  return { ids, cids };
+  return { ids, cids, paths };
+}
+// Component files: each element's fingerprint by path (as navigateToNode walks it). The
+// opening tag and own text, as for static elements; twins add their count and ordinal.
+const pathIdCache = new Map();
+function componentPathIds(file) {
+  let html; try { html = readFileSync(file, 'utf8'); } catch { return {}; }
+  const h = fpHash(html), hit = pathIdCache.get(file);
+  if (hit && hit.h === h) return hit.r;
+  const r = readPathIds(html);
+  pathIdCache.set(file, { h, r });
+  return r;
+}
+function readPathIds(html) {
+  const out = {}, doc = parseHTML(html);
+  if (checkNesting(doc)) return out;
+  const top = kidsOf(html, doc)[0]; if (!top) return out;
+  const nodes = [];
+  const walk = (n, path) => { nodes.push([n, path]); kidsOf(html, n).forEach((k, i) => walk(k, path ? path + '.' + i : String(i))); };
+  walk(top, '');
+  const own = (n) => { let s = openOf(html, n); for (const c of n.content) if (c.text != null) s += '\0' + c.text.replace(/\s+/g, ' ').trim(); return fpHash(s); };
+  const fps = nodes.map(([n]) => own(n)), count = {}, seen = {};
+  fps.forEach(f => { count[f] = (count[f] || 0) + 1; });
+  nodes.forEach(([, path], i) => { const f = fps[i], c = seen[f] = (seen[f] || 0) + 1; out[path] = count[f] > 1 ? f + '.' + fpHash(count[f] + '\0' + c) : f; });
+  return out;
+}
+// The refusal for a component patch whose paths do not all match what the page loaded, or null.
+function componentFpRefusal(p, html) {
+  const paths = [...new Set([...(p.edits || []).map(e => e && e.path), ...(p.reverts || [])].filter(x => x !== '*').map(x => x == null ? '' : String(x)))];
+  if (!paths.length) return null;
+  if (!p.fps || typeof p.fps !== 'object') return `component '${p.component}': this page's Edit module sends component edits without the fingerprints this server checks them by; update mnfst and reload`;
+  const now = readPathIds(html);
+  for (const path of paths) {
+    const fp = p.fps[path];
+    if (typeof fp !== 'string') return `component '${p.component}' element ${path || 'root'} came without the fingerprint it loaded with; reload to continue`;
+    if (now[path] !== fp) return `component '${p.component}' element ${path || 'root'} changed or moved since this page loaded; reload to continue`;
+  }
+  return null;
 }
 // Cached per file by content (the parse is the cost; the base is read on every page load)
 const sourceIdCache = new Map();
@@ -1787,6 +1824,10 @@ function writeComponentEdits(p, manifest) {
   if (!compFile || !isFile(compFile)) return { region: p.region, status: 'error', reason: `component file not found: ${compRel}` };
   const refused = writeRefusal(compFile, 'html'); if (refused) return { region: p.region, status: 'error', reason: `refused: ${refused}` };
   const indexFile = join(root, 'index.html'), instanceAttrs = {}, removeNames = new Set(), applied = [];
+  // Checked against the file as it is on disk, before this batch's own writes to it
+  vread(compFile);
+  const stale = componentFpRefusal(p, readFileSync(compFile, 'utf8'));
+  if (stale) return { region: p.region, status: 'error', reason: stale };
   for (const ed of (p.edits || [])) {
     const prop = ed.prop || 'text';
     let html = vread(compFile);

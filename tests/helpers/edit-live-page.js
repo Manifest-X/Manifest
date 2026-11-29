@@ -1,6 +1,6 @@
 // A happy-dom page served by the real dev server (--edit): the source file is the page,
 // Edit boots on it and talks to /__edit/base and /__edit/save. `net.baseDown` makes the
-// base endpoint answer 503. `opts.files` adds project files; `opts.dom` is the page as
+// base endpoint answer 503; `net.baseMap(json)` rewrites its answer (an older server). `opts.path` is the page's URL path. `opts.files` adds project files; `opts.dom` is the page as
 // mounted (default: the body), and `opts.mounted(root)` runs on it before Edit boots.
 import { writeFileSync, readFileSync, mkdtempSync, rmSync, mkdirSync } from 'fs'
 import { tmpdir } from 'os'
@@ -28,14 +28,15 @@ export async function bootLivePage(body, net = {}, opts = {}) {
         const scan = c => { out += c; const m = out.match(/running at http:\/\/localhost:(\d+)/); if (m) { clearTimeout(t); resolve(+m[1]) } }
         proc.stdout.on('data', scan); proc.stderr.on('data', scan)
     })
-    window.happyDOM.setURL(`http://localhost:${port}/`)
+    window.happyDOM.setURL(`http://localhost:${port}${opts.path || '/'}`)
     // A browser sends Origin on a POST; happy-dom cannot, so saves go through node's http.
     const fetch0 = window.fetch.bind(window)
     window.fetch = (u, o = {}) => {
         if (String(u).includes('/__edit/base') && net.baseDown) return Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) })
+        if (String(u).includes('/__edit/base') && net.baseMap) return fetch0(u, o).then(r => r.json()).then(j => ({ ok: true, status: 200, json: () => Promise.resolve(net.baseMap(j)) }))
         if (!String(u).includes('/__edit/save')) return fetch0(u, o)
         return new Promise((resolve, reject) => {
-            const req = http.request({ host: 'localhost', port, path: '/__edit/save', method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(o.body), Origin: `http://localhost:${port}` } }, res => {
+            const req = http.request({ host: 'localhost', port, path: '/__edit/save', method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(o.body), Origin: `http://localhost:${port}`, Referer: window.location.href } }, res => {
                 let data = ''; res.on('data', c => data += c); res.on('end', () => resolve({ ok: true, json: () => Promise.resolve(JSON.parse(data)) }))
             })
             req.on('error', reject); req.end(o.body)

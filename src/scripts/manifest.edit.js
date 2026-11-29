@@ -2784,11 +2784,13 @@
         const dvRegion = {}; log.slice(0, cursor).forEach(d => { if (d.kind === 'data-val') dvRegion[d.source] = d.region; });
         Object.entries(dv).forEach(([source, recs]) => Object.entries(recs).forEach(([id, fields]) => Object.entries(fields).forEach(([field, value]) => patches.push({ kind: 'data-val', region: dvRegion[source], source, id, field, value }))));
         const { main, inst, reverts } = componentState();
-        Object.entries(main).forEach(([component, paths]) => { const edits = toEdits(paths); if (edits.length) patches.push({ kind: 'component', scope: 'main', component, edits }); });
+        // Each path's fingerprint as the page loaded it
+        const fpsOf = (component, paths) => { const m = (basePaths && basePaths[componentFile(component)]) || {}, o = {}; paths.forEach(p => { if (p !== '*' && m[p]) o[p] = m[p]; }); return o; };
+        Object.entries(main).forEach(([component, paths]) => { const edits = toEdits(paths); if (edits.length) patches.push({ kind: 'component', scope: 'main', component, edits, fps: fpsOf(component, Object.keys(paths)) }); });
         new Set([...Object.keys(inst), ...Object.keys(reverts)]).forEach(region => {
             const area = areaByKey(region); if (!area) return;
             const edits = toEdits(inst[region] || {}), rv = [...(reverts[region] || [])];
-            if (edits.length || rv.length) patches.push({ kind: 'component', scope: 'instance', component: componentName(area), region, edits, reverts: rv });
+            if (edits.length || rv.length) patches.push({ kind: 'component', scope: 'instance', component: componentName(area), region, edits, reverts: rv, fps: fpsOf(componentName(area), [...Object.keys(inst[region] || {}), ...rv]) });
         });
         themePatches().forEach(p => patches.push(p));
         return patches;
@@ -2842,7 +2844,7 @@
     // so the server can refuse when a file changed underneath this page.
     // With them, each source element's fingerprint as loaded: the server refuses an edit
     // whose element no longer matches (changed, or a twin that moved).
-    let baseFiles = null, baseIds = null, baseCids = null, basePending = null;
+    let baseFiles = null, baseIds = null, baseCids = null, basePaths = null, basePending = null;
     const cidsUnsure = new Set();
     // A source element's content id as the base read it (its whole source slice, hashed)
     const cidOf = (k) => {
@@ -2854,7 +2856,7 @@
         if (!/^https?:$/.test(location.protocol) || typeof fetch !== 'function') return Promise.resolve(null);
         const p = fetch('/__edit/base', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => {
             if (j && j.files) baseFiles = j.files;
-            if (j && j.ids && !filesOnly) { baseIds = j.ids; baseCids = j.cids || null; }
+            if (j && j.ids && !filesOnly) { baseIds = j.ids; baseCids = j.cids || null; basePaths = j.paths || null; }
             return baseFiles;
         }).catch(() => null);
         if (!filesOnly) basePending = p;
@@ -3012,7 +3014,7 @@
                 else Object.entries(r.ids).forEach(([f, m]) => { baseIds[f] = Object.assign({}, baseIds[f]); Object.entries(m || {}).forEach(([k, fp]) => { if (!String(fp).includes('.')) baseIds[f][k] = fp; }); });
                 // Content ids of the file as written: edits from here keep their twins' identity. Over a
                 // newer file the page shows less than it: its twins are unverifiable until a reload.
-                if (!overNewer) { baseCids = r.cids || null; cidsUnsure.clear(); }
+                if (!overNewer) { baseCids = r.cids || null; cidsUnsure.clear(); if (r.paths && basePaths) basePaths = r.paths; }
             }
             const overCids = overNewer && r && r.cids && baseCids ? r.cids : null;
             const shown = overCids ? shownCids() : null;
@@ -3085,6 +3087,8 @@
             : loadBase().then(() => baseFiles && baseIds ? null : 'the dev server\'s base (/__edit/base) could not be read, so nothing can be checked against the source; nothing was published');
         const rebaseSend = () => {
             const was = Object.assign({}, baseFiles);
+            // An older mnfst-run serves no component fingerprints: it would write them by path alone
+            if (!basePaths && !custom && buildPatches().some(p => p.kind === 'component' && (p.edits.length || (p.reverts || []).some(x => x !== '*')))) return refuse('this version of mnfst-run cannot check component edits against a changed source; update mnfst-run, or reload to continue');
             return loadBase(true).then(() => { if (Object.keys(baseFiles || {}).some(f => /\.html?$/i.test(f) && was[f] !== baseFiles[f])) overNewer = true; return send(); });
         };
         return based.then(why => why ? refuse(why) : opts && opts.rebase ? rebaseSend() : send());
