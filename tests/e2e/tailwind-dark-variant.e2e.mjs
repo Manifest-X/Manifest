@@ -62,7 +62,7 @@ async function expectDark(page, on, label) {
 
 async function main() {
     const srv = await serve()
-    const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] })
+    const browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox'] })
     try {
         for (const [os, theme, on] of [['light', 'dark', true], ['dark', 'light', false]]) {
             const ctx = await browser.createBrowserContext()

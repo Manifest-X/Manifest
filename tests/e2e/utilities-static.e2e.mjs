@@ -146,7 +146,7 @@ async function main() {
         const staticCss = readFileSync(outPath, 'utf8')
         console.log(`generated static sheet: ${staticCss.length} bytes`)
 
-        const browser = await puppeteer.launch({ headless: 'new' })
+        const browser = await puppeteer.launch({ headless: 'shell' })
         try {
             const cold = await measure(browser, { withStaticSheet: false })
             const withSheet = await measure(browser, { withStaticSheet: true, staticCss })

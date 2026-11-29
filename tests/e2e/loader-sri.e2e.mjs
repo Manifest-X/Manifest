@@ -137,7 +137,7 @@ async function main() {
         '/sw': page(`${pinned} data-sw="on"`),
     }
     pages['/plugins-unchecked'] = pages['/plugins'].replace(pinned, `src="${a.base}/mnfst@${VERSION}/lib/manifest.min.js" data-version="${VERSION}" ${cdn}`)
-    const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] })
+    const browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox'] })
     try {
         let r = await visit(browser, s.url('/pinned'))
         const names = r.tags.map((t) => t.src.split('/').pop()).sort()

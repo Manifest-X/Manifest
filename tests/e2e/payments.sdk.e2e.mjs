@@ -58,7 +58,7 @@ async function main() {
         let up = false
         for (let i = 0; i < 40 && !up; i++) { up = await ping(origin); if (!up) await wait(250) }
         if (!up) throw new Error(`dev server never came up (tried ${origin})`)
-        browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] })
+        browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox'] })
 
         console.log('\nReal-SDK surface check (live provider CDNs):')
         for (const sdk of SDKS) {

@@ -170,7 +170,7 @@ async function main() {
     if (!process.env.SKIP_PRERENDER) bakeDir = prerender()
     const srv = await serveDir(FILES)
     try {
-        const chrome = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] })
+        const chrome = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox'] })
         try {
             const errs = await live(chrome, 'live', srv.url + '/')
             if (errs.length) console.log('  page errors:', errs.slice(0, 5).join(' | '))

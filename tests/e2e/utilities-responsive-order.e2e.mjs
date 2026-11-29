@@ -176,7 +176,7 @@ async function run(browser, srv, route, width) {
 
 async function main() {
     const srv = await serve()
-    const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] })
+    const browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox'] })
     try {
         for (const route of ['/tw', '/plain', '/static']) {
             for (const width of Object.keys(EXPECT).map(Number)) await run(browser, srv, route, width)

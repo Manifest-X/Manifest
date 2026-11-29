@@ -125,7 +125,7 @@ async function main() {
     prerender()
     const srv = await serve()
     try {
-        const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] })
+        const browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox'] })
         try { await clientNav(browser, srv.url) } finally { await browser.close() }
     } finally { await srv.close() }
     console.log(failed ? `\n${failed} failed` : '\nall passed')

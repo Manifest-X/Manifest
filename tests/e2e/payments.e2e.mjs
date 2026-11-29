@@ -57,7 +57,7 @@ async function main() {
         if (!up) throw new Error(`dev server never came up (tried ${baseUrl})`)
         const pageUrl = `${baseUrl}/index.html`
 
-        browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] })
+        browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox'] })
         const page = await browser.newPage()
 
         const payErrors = []

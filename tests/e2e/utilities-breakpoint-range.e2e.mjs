@@ -73,7 +73,7 @@ const matches = (got, want, base) => Object.entries(want).every(([k, v]) => v ==
 
 async function main() {
     const srv = await serve()
-    const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] })
+    const browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox'] })
     try {
         for (const route of ['/tw', '/plain']) {
             for (const width of [600, 900, 1200]) {

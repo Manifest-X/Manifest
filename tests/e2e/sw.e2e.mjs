@@ -197,7 +197,7 @@ async function warmBootRun(browser, port, opts, label) {
 
 async function main() {
     buildSite()
-    const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] })
+    const browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox'] })
     const runs = {}
     try {
         // ---- b1) plain (unstamped same-origin scripts → stale-while-revalidate) ----
