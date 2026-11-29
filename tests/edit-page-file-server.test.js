@@ -142,3 +142,16 @@ it('a component instance on another page is written into that page', async () =>
     expect(src('index.html')).toBe('<section x-edit="c"><x-card></x-card></section>\n')
     rmSync(path.join(dir, 'promo.html'))
 })
+
+it('a page reached by another letter case or a link resolves to its file as the project names it', async () => {
+    const { symlinkSync } = await import('node:fs')
+    symlinkSync('about.html', path.join(dir, 'alias.html'))
+    try {
+        expect((await base('/alias.html')).page).toBe('about.html')
+        const upper = await fetch(`http://localhost:${port}/ABOUT.HTML`).then(r => r.status)
+        if (upper === 200) expect((await base('/ABOUT.HTML')).page).toBe('about.html')   // a case-insensitive file system
+        const b = await base('/alias.html')
+        const { results } = await save({ base: b.files, patches: [patch(b, 'alias.html', 'about.html')] })
+        expect(results[0]).toMatchObject({ status: 'written', file: 'about.html' })
+    } finally { rmSync(path.join(dir, 'alias.html')) }
+})

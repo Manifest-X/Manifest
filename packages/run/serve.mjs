@@ -1717,10 +1717,16 @@ function pageRefusal(file, manifest) {
   try { if (/<meta[^>]*\sname=["']manifest:prerendered["']/i.test(readFileSync(file, 'utf8'))) return 'a prerendered page'; } catch { return 'unreadable'; }
   return null;
 }
+// A file as the project names it: its real path's letter case and target, under the project root.
+function canonical(file) {
+  const real = realTarget(file); if (!real) return file;
+  const r = relative(realRoot(), real);
+  return outside(r) ? file : join(root, r);
+}
 // The project-relative page a URL path is served from, if it is a writable page.
 function pageOf(urlPath, manifest) {
   const file = servedFile(urlPath);
-  return file && !pageRefusal(file, manifest) ? relKey(relative(root, file)) : null;
+  return file && !pageRefusal(file, manifest) ? relKey(relative(root, canonical(file))) : null;
 }
 // The page a static or instance patch writes: the file it names, checked; a patch that names
 // none (an Edit module older than this server) writes index.html, unless its Referer is
@@ -1730,7 +1736,7 @@ function pageTarget(p, manifest, referer) {
     if (typeof p.file !== 'string' || !p.file || /\0/.test(p.file)) return { error: `x-edit="${p.region}": this page is not a source file mnfst-run can write` };
     const file = safeResolve('/' + p.file);
     const why = file ? pageRefusal(file, manifest) : 'outside the project';
-    return why ? { error: `refused: ${p.file}: ${why}` } : { file };
+    return why ? { error: `refused: ${p.file}: ${why}` } : { file: canonical(file) };
   }
   const indexFile = join(root, 'index.html');
   let from = null;
