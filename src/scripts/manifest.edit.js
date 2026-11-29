@@ -3064,8 +3064,27 @@
             baseCids[f] = kept;
         });
     }
+    // Over a newer file the page may not show what the file holds, so only what this publish wrote
+    // is taken: a component patch written means mnfst-run found the page's element at each of its
+    // paths (and its instance), so their fingerprints as written are the page's elements' now.
+    function adoptWritten(r, sent) {
+        sent.forEach((p, i) => {
+            const x = r.results[i];
+            if (p.kind !== 'component' || !x || x.status !== 'written') return;
+            const f = componentFile(p.component), now = (r.paths || {})[f];
+            if (now && basePaths) {
+                basePaths[f] = Object.assign({}, basePaths[f]);
+                [...p.edits.map(e => e.path), ...(p.reverts || [])].forEach(k => { if (k !== '*' && now[k]) basePaths[f][k] = now[k]; });
+            }
+            const v = p.scope !== 'main' && (((r.instances || {})[pageFile] || {})[p.region] || {})['x-' + p.component];
+            if (v && baseInstances) {
+                const pg = baseInstances[pageFile] = Object.assign({}, baseInstances[pageFile]);
+                pg[p.region] = Object.assign({}, pg[p.region], { ['x-' + p.component]: v });
+            }
+        });
+    }
     function publishNow(opts) {
-        const done = (r, keep, heldRes) => {
+        const done = (r, keep, heldRes, sent) => {
             if (r && r.base && baseFiles) Object.entries(r.base).forEach(([f, h]) => { if (!overNewer || !/\.html?$/i.test(f)) baseFiles[f] = h; });
             if (r && r.ids && baseIds) {
                 if (!overNewer) baseIds = r.ids;
@@ -3073,6 +3092,7 @@
                 // Content ids of the file as written: edits from here keep their twins' identity. Over a
                 // newer file the page shows less than it: its twins are unverifiable until a reload.
                 if (!overNewer) { baseCids = r.cids || null; cidsUnsure.clear(); if (r.paths && basePaths) basePaths = r.paths; if (r.instances && baseInstances) baseInstances = r.instances; }
+                else if (sent) adoptWritten(r, sent);
             }
             const overCids = overNewer && r && r.cids && baseCids ? r.cids : null;
             const shown = overCids ? shownCids() : null;
@@ -3120,7 +3140,7 @@
                 const keep = new Set([...off, ...(held || []), ...(held ? sent.filter(held.out).map(keepOf) : [])]);
                 const heldRes = new Set();
                 const results = patches.map(p => { if (off.has(p.region)) { const x = offResult(p); heldRes.add(x); return x; } const x = r.results[sent.indexOf(p)]; if (held && held.out(p)) heldRes.add(x); return x; });
-                const o = done(Object.assign({}, r, { results }), keep.size ? keep : undefined, heldRes); settled(r, !!(opts && opts.rebase)); return o;
+                const o = done(Object.assign({}, r, { results }), keep.size ? keep : undefined, heldRes, patches); settled(r, !!(opts && opts.rebase)); return o;
             };
             if (!sendable.length) { const o = done({ results: patches.map(offResult) }, off); return Promise.resolve(o); }
             return post(sendable).then(r => {

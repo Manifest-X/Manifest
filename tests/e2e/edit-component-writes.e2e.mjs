@@ -105,6 +105,18 @@ try {
     check('rebase: with the file restored, written', ok.join() === 'written', ok)
     check('rebase: into the <p>', card() === CARD.replace('<p>Body</p>', '<p>Edited body</p>'), card())
 
+    // Rebase over a change elsewhere, then edit the same element again before the page reloads
+    await page.goto(origin + '/', { waitUntil: 'load' }); await ready(); await settle()
+    await page.evaluate(() => Alpine.store('edit').scope('main', document.querySelector('.card p')))
+    await typeInto('.card p', 'Second body')
+    const wide = card().replace('class="card"', 'class="card wide"')
+    setCard(wide); await new Promise(r => setTimeout(r, 600))
+    const again1 = await page.evaluate(() => Alpine.store('edit').publish({ rebase: true }).then(r => r.results.map(x => x.status)))
+    check('again: the first rebase is written', again1.join() === 'written' && card() === wide.replace('Edited body', 'Second body'), { again1, card: card() })
+    await typeInto('.card p', 'Third body')   // within the self-reload's delay: held, an edit is pending
+    const again2 = await page.evaluate(() => Alpine.store('edit').publish({ rebase: true }).then(r => r.results))
+    check('again: the second rebase is written into the <p>', again2.map(x => x.status).join() === 'written' && card() === wide.replace('Edited body', 'Third body'), { again2, card: card() })
+
     // .persist: the live reload replays over a shifted file; the edit is a conflict, never written
     const NOTE = CARD.replace('card', 'note'), NOTE_SHIFTED = SHIFTED.replace('card', 'note')
     await page.goto(origin + '/persist.html', { waitUntil: 'load' }); await ready('.note'); await settle('.note')
