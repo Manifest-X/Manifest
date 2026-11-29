@@ -1250,8 +1250,8 @@ function indexRegion(html, name, node) {
   };
   node.path = '';
   visit(node);
-  // Fingerprint: the opening tag and own text; where the key has twins, also their
-  // number and the element's ancestors (tag and key), so a reordered twin cannot match.
+  // Fingerprint: the opening tag and own text; where the key has twins, also their number,
+  // the element's ancestors (tag and key) and its whole source, so a reordered or changed twin cannot match.
   const count = Object.create(null);
   for (const n of reg.byKey.values()) count[n.base] = (count[n.base] || 0) + 1;
   for (const n of reg.byKey.values()) {
@@ -1264,7 +1264,7 @@ function indexRegion(html, name, node) {
       n.cid = fpHash(html.slice(n.tagStart, n.closeEnd).replace(/\s+/g, ' '));
       let ctx = String(count[n.base]);
       for (let a = n.parent; a && a !== node; a = a.parent) ctx += '\0' + open(a) + '\0' + a.base;
-      n.fp += '.' + fpHash(ctx);
+      n.fp += '.' + fpHash(ctx + '\0' + n.cid);
     }
   }
   return reg;
@@ -1285,7 +1285,7 @@ function allSourceIds(files) {
   return { ids, cids, paths, instances };
 }
 // Component files: each element's fingerprint by path (as navigateToNode walks it). The
-// opening tag and own text, as for static elements; twins add their count and ordinal.
+// opening tag and own text, as for static elements; twins add their count, ordinal and whole source.
 const pathIdCache = new Map();
 function componentPathIds(file) {
   let html; try { html = readFileSync(file, 'utf8'); } catch { return {}; }
@@ -1302,10 +1302,9 @@ function readPathIds(html) {
   const nodes = [];
   const walk = (n, path) => { nodes.push([n, path]); kidsOf(html, n).forEach((k, i) => walk(k, path ? path + '.' + i : String(i))); };
   walk(top, '');
-  const own = (n) => { let s = openOf(html, n); for (const c of n.content) if (c.text != null) s += '\0' + c.text.replace(/\s+/g, ' ').trim(); return fpHash(s); };
-  const fps = nodes.map(([n]) => own(n)), count = {}, seen = {};
+  const fps = nodes.map(([n]) => ownFp(html, n)), count = {}, seen = {};
   fps.forEach(f => { count[f] = (count[f] || 0) + 1; });
-  nodes.forEach(([, path], i) => { const f = fps[i], c = seen[f] = (seen[f] || 0) + 1; out[path] = count[f] > 1 ? f + '.' + fpHash(count[f] + '\0' + c) : f; });
+  nodes.forEach(([n, path], i) => { const f = fps[i], c = seen[f] = (seen[f] || 0) + 1; out[path] = count[f] > 1 ? f + '.' + fpHash(count[f] + '\0' + c + '\0' + html.slice(n.tagStart, n.closeEnd).replace(/\s+/g, ' ')) : f; });
   return out;
 }
 // The refusal for a component patch whose paths do not all match what the page loaded, or null.
