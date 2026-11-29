@@ -1273,8 +1273,8 @@ const fpHash = (s) => createHash('sha1').update(s).digest('hex').slice(0, 12);
 // Fingerprints and content ids of every static element by file: index.html and each component file.
 function allSourceIds(files) {
   let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch {}
-  const ids = {}, cids = {}, paths = {};
-  const add = (rel) => { const r = sourceIds(join(root, rel)); ids[rel] = r.ids; cids[rel] = r.cids; };
+  const ids = {}, cids = {}, paths = {}, instances = {};
+  const add = (rel) => { const r = sourceIds(join(root, rel)); ids[rel] = r.ids; cids[rel] = r.cids; if (r.inst && Object.keys(r.inst).length) instances[rel] = r.inst; };
   add('index.html');
   for (const rel of files) {
     if (rel === 'index.html' || !/\.html$/i.test(rel)) continue;
@@ -1282,7 +1282,7 @@ function allSourceIds(files) {
     if (names.some(n => resolveComponentFile(manifest, n) === rel)) { add(rel); paths[rel] = componentPathIds(join(root, rel)); }
     else if (!inRenderOutput(join(root, rel), manifest)) add(rel);
   }
-  return { ids, cids, paths };
+  return { ids, cids, paths, instances };
 }
 // Component files: each element's fingerprint by path (as navigateToNode walks it). The
 // opening tag and own text, as for static elements; twins add their count and ordinal.
@@ -1332,16 +1332,36 @@ function sourceIds(file) {
   return r;
 }
 function readSourceIds(html) {
-  const ids = {}, cids = {};
+  const ids = {}, cids = {}, inst = {};
   const doc = parseHTML(html);
-  if (checkNesting(doc)) return { ids, cids };
+  if (checkNesting(doc)) return { ids, cids, inst };
   for (const n of allElements(doc)) {
     if (n.implied) continue;
     const a = (scanTag(openOf(html, n)) || { attrs: [] }).attrs.find(x => /^x-edit(\.|$)/.test(x.lower));
     if (!a || !a.value) continue;
     for (const [k, m] of indexRegion(html, a.value, n).byKey) if (m.fp) { ids[k] = m.fp; if (m.cid) cids[k] = m.cid; }
+    const by = instancesIn(html, n);
+    if (Object.keys(by).length) inst[a.value] = by;
   }
-  return { ids, cids };
+  return { ids, cids, inst };
+}
+// A region's component instances by tag: the instance's fingerprint (opening tag and own
+// text), or null where the tag has more than one.
+const ownFp = (html, n) => { let s = openOf(html, n); for (const c of n.content) if (c.text != null) s += '\0' + c.text.replace(/\s+/g, ' ').trim(); return fpHash(s); };
+function instancesIn(html, region) {
+  const by = {};
+  for (const n of allElements(region)) if (!n.implied && /^x-/.test(n.name)) by[n.name] = n.name in by ? null : ownFp(html, n);
+  return by;
+}
+// The one instance of `tag` in region `key` of `html`, checked against the fingerprint it loaded with.
+function findInstance(html, key, tag, fp) {
+  const loc = locateEditEl(html, key);
+  if (!loc) return { error: `x-edit="${key}" not found` };
+  const all = allElements(loc).filter(n => !n.implied && n.name === tag);
+  if (all.length !== 1) return { error: `x-edit="${key}" holds ${all.length ? all.length + ' <' + tag + '> instances' : 'no <' + tag + '> instance'}, so the instance this page edited cannot be identified; reload to continue` };
+  if (typeof fp !== 'string') return { error: `<${tag}> in x-edit="${key}" came without the fingerprint it loaded with; reload to continue` };
+  if (ownFp(html, all[0]) !== fp) return { error: `<${tag}> in x-edit="${key}" changed since this page loaded; reload to continue` };
+  return { node: all[0] };
 }
 // A comment directly above an element (whitespace between, no blank line) titles it.
 // A comment that opens its container titles the section, not the first child.
@@ -1876,6 +1896,12 @@ function writeComponentEdits(p, manifest, pageFile) {
   vread(compFile);
   const stale = componentFpRefusal(p, readFileSync(compFile, 'utf8'));
   if (stale) return { region: p.region, status: 'error', reason: stale };
+  const tag = 'x-' + String(p.component).split('/').pop().toLowerCase();
+  if (p.scope !== 'main') {
+    vread(pageFile);
+    const found = findInstance(readFileSync(pageFile, 'utf8'), p.region, tag, p.instance);
+    if (found.error) return { region: p.region, status: 'error', reason: found.error };
+  }
   for (const ed of (p.edits || [])) {
     const prop = ed.prop || 'text';
     let html = vread(compFile);
@@ -1931,18 +1957,19 @@ function writeComponentEdits(p, manifest, pageFile) {
       applied.push({ path: rp, status: 'reverted' });
     }
   }
-  const inst = (Object.keys(instanceAttrs).length || removeNames.size) ? writeComponentInstance(pageFile, p.region, instanceAttrs, [...removeNames]) : null;
+  const inst = (Object.keys(instanceAttrs).length || removeNames.size) ? writeComponentInstance(pageFile, p.region, tag, instanceAttrs, [...removeNames]) : null;
   const failed = applied.find(x => x.status === 'error' || x.status === 'not-found') || (inst && inst.status === 'error' && inst);
   if (failed) return { region: p.region, status: 'error', reason: failed.reason || `node ${failed.path} not found`, applied };
   return { region: p.region, status: 'written', scope: p.scope, file: basename(compFile), applied, instance: inst && inst.status };
 }
-function writeComponentInstance(file, key, overrides, removals) {
+function writeComponentInstance(file, key, tag, overrides, removals) {
   const refused = writeRefusal(file, 'html'); if (refused) return { region: key, status: 'error', reason: `refused: ${refused}` };
   let html = vread(file);
   const loc = locateEditEl(html, key);
   if (!loc) return { region: key, status: 'error', reason: `x-edit="${key}" not found in ${basename(file)}` };
-  const cm = allElements(loc).find(n => /^x-/.test(n.name) && !n.implied);   // first component instance in the region
-  if (!cm) return { region: key, status: 'error', reason: 'no <x-*> instance in region' };
+  const all = allElements(loc).filter(n => !n.implied && n.name === tag);
+  if (all.length !== 1) return { region: key, status: 'error', reason: `x-edit="${key}" holds ${all.length} <${tag}> instances` };
+  const cm = all[0];
   const instStart = cm.tagStart, instEnd = cm.openEnd;
   let openTag = html.slice(instStart, instEnd + 1);
   for (const [k, v] of Object.entries(overrides || {})) { if (attrRefusal(k, null, 'x')) continue; openTag = setAttr(openTag, k, v == null ? null : String(v)); }

@@ -113,8 +113,8 @@ it('a component instance on another page is written into that page', async () =>
     writeFileSync(path.join(dir, 'promo.html'), '<section x-edit="c"><x-card></x-card></section>\n')
     writeFileSync(path.join(dir, 'index.html'), '<section x-edit="c"><x-card></x-card></section>\n')
     const b = await base('/promo.html')
-    const fps = { 0: b.paths['components/card.html']['0'] }
-    const { results } = await save({ base: b.files, patches: [{ kind: 'component', scope: 'instance', component: 'card', region: 'c', file: 'promo.html', edits: [{ path: '0', key: '0', prop: 'text', value: 'Promo' }], reverts: [], fps }] })
+    const fps = { 0: b.paths['components/card.html']['0'] }, instance = b.instances['promo.html'].c['x-card']
+    const { results } = await save({ base: b.files, patches: [{ kind: 'component', scope: 'instance', component: 'card', region: 'c', file: 'promo.html', edits: [{ path: '0', key: '0', prop: 'text', value: 'Promo' }], reverts: [], fps, instance }] })
     expect(results[0].status).toBe('written')
     expect(src('promo.html')).toContain('p_0="Promo"')
     expect(src('index.html')).toBe('<section x-edit="c"><x-card></x-card></section>\n')
