@@ -2237,8 +2237,10 @@ const server = createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     const files = baseHashes();
     let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch {}
-    const page = new URL(req.url, 'http://localhost').searchParams.get('page');
-    res.end(JSON.stringify({ files, ...allSourceIds(Object.keys(files)), ...(page != null ? { page: pageOf(page, manifest) } : {}) }));
+    // The page's location.pathname (still percent-encoded): decoded once, as a request path is
+    const q = new URL(req.url, 'http://localhost').searchParams, out = { files, ...allSourceIds(Object.keys(files)) };
+    if (q.has('page')) { try { out.page = pageOf(decodeURIComponent(q.get('page')), manifest); } catch { out.page = null; } }
+    res.end(JSON.stringify(out));
     return;
   }
 
