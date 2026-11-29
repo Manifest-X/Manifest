@@ -4,34 +4,39 @@
  * node it keeps. Feeds source + patches to the real server (--edit) and compares the
  * written file against the expected source.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, chmodSync, symlinkSync, readdirSync, lstatSync } from 'node:fs'
 import http from 'node:http'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { withBase } from './helpers/edit-base.js'
+import { budget } from './helpers/time-budget.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const SERVE = path.join(__dirname, '../packages/run/serve.mjs')
 
 let dir, proc, port
 
-beforeAll(async () => {
-    dir = mkdtempSync(path.join(tmpdir(), 'mnfst-edit-tree-'))
+async function startServer() {
+    const dir = mkdtempSync(path.join(tmpdir(), 'mnfst-edit-tree-'))
     writeFileSync(path.join(dir, 'index.html'), '')
     writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ name: 'tree-test' }))
     const ask = 49000 + Math.floor(Math.random() * 5000)
-    proc = spawn(process.execPath, [SERVE, dir, '--edit', '--no-open', '--no-idle-shutdown', '--port', String(ask)], { stdio: ['ignore', 'pipe', 'pipe'] })
-    port = await new Promise((resolve, reject) => {
+    const proc = spawn(process.execPath, [SERVE, dir, '--edit', '--no-open', '--no-idle-shutdown', '--port', String(ask)], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const port = await new Promise((resolve, reject) => {
         let out = ''
         const t = setTimeout(() => reject(new Error('server did not start: ' + out)), 10000)
         const scan = c => { out += c; const m = out.match(/running at http:\/\/localhost:(\d+)/); if (m) { clearTimeout(t); resolve(+m[1]) } }
         proc.stdout.on('data', scan)
         proc.stderr.on('data', scan)
     })
-}, 15000)
+    return { dir, proc, port }
+}
+
+beforeAll(async () => { ({ dir, proc, port } = await startServer()) }, 15000)
 
 afterAll(() => {
     try { proc.kill() } catch { }
@@ -65,6 +70,61 @@ const NEST = `<section x-edit="u">
 async function loadedIds(src) { writeFileSync(path.join(dir, 'index.html'), src); return (await fetch(`http://localhost:${port}/__edit/base`).then(r => r.json())).ids['index.html'] }
 const tree = (region, children, extra = {}) => ({ kind: 'static-tree', region, tree: { key: '', children }, ...extra })
 const n = (region, key, more = {}) => ({ key: K(region, key), ...more })
+
+// Live-reload stream. Watcher delivery is asynchronous (macOS FSEvents can lag by
+// seconds under load), so tests wait on events, not fixed sleeps.
+// Timeout covers the longest chain in a test (three waits) with room to spare
+const LIVE_WAIT = budget(20000), LIVE_TEST = 4 * LIVE_WAIT
+const streams = new Set()
+afterEach(() => { streams.forEach(s => s.destroy()); streams.clear() })   // closed even when a test fails
+async function liveStream() {
+    const msgs = []
+    let buf = '', sync = 0
+    const sse = await new Promise((resolve, reject) => {
+        const req = http.get(`http://localhost:${port}/__mnfst_sse__?tabId=s-${Date.now()}-${Math.random()}`, res => {
+            res.on('data', c => {
+                buf += String(c)
+                const lines = buf.split('\n'); buf = lines.pop()
+                for (const l of lines) if (l.startsWith('data:')) try { msgs.push(JSON.parse(l.slice(5))) } catch { }
+            })
+            resolve(req)
+        })
+        req.on('error', reject)
+    })
+    streams.add(sse)
+    const until = async (pred, what) => {
+        const end = Date.now() + LIVE_WAIT
+        for (;;) {
+            const hit = msgs.find(pred)
+            if (hit) return hit
+            if (Date.now() > end) throw new Error(`no live-reload ${what} within ${LIVE_WAIT}ms; got ${JSON.stringify(msgs)}`)
+            await new Promise(r => setTimeout(r, 25))
+        }
+    }
+    const names = (m, rel) => m.type === 'reload' && m.files.some(f => f.rel === rel)
+    // Barrier: watcher events arrive in order, so once a fresh marker file is reported every
+    // earlier change has been too. Rewritten until seen, since a new watch stream can drop
+    // its first events. Returns what came before the marker and clears the log.
+    const settle = async () => {
+        const rel = `live-sync-${++sync}.txt`, file = path.join(dir, rel)
+        let seen = false
+        const end = Date.now() + LIVE_WAIT
+        while (!seen) {
+            writeFileSync(file, String(Date.now()))
+            const step = Date.now() + 250
+            while (!(seen = msgs.some(m => names(m, rel))) && Date.now() < step) await new Promise(r => setTimeout(r, 25))
+            if (!seen && Date.now() > end) throw new Error(`watcher never reported ${rel} (on macOS a saturated fseventsd delays or drops events)`)
+        }
+        // The marker can share a batch with earlier changes: keep that message, minus markers
+        const before = msgs.slice(0, msgs.findIndex(m => names(m, rel)) + 1)
+            .map(m => m.type === 'reload' ? { ...m, files: m.files.filter(f => !f.rel.startsWith('live-sync-')) } : m)
+            .filter(m => m.type !== 'reload' || m.files.length)
+        rmSync(file, { force: true })   // its removal event is filtered like the marker
+        msgs.length = 0
+        return before
+    }
+    return { msgs, until, names, settle }
+}
 
 describe('/__edit/save static-tree', () => {
     it('unnest twice + edit: every node keeps its own markup', async () => {
@@ -380,30 +440,26 @@ describe('/__edit/save parsing as a browser does', () => {
     })
 
     it('a failed commit never live-reloads the page; a successful one does', async () => {
-        const events = []
-        const sse = http.get(`http://localhost:${port}/__mnfst_sse__?tabId=t-${Date.now()}`, res => res.on('data', c => events.push(String(c))))
-        await new Promise(r => setTimeout(r, 300))
+        const live = await liveStream()
         const core = path.join(dir, 'styles/core'), themeFile = path.join(core, 'manifest.theme.css')
         mkdirSync(core, { recursive: true })
         writeFileSync(themeFile, `:root {\n    --brand: blue;\n}\n`)
         const src = `<section x-edit="a"><p>One</p></section>`
         writeFileSync(path.join(dir, 'index.html'), src)
         chmodSync(core, 0o555)
-        await new Promise(r => setTimeout(r, 700)); events.length = 0   // the test's own writes and chmod settle first
         try {
+            await live.settle()   // the test's own writes and chmod are reported first
             const { results } = await save([tree('a', [n('a', 'P:One', { edits: { text: 'Uno' } })]), { kind: 'theme', scope: null, var: '--brand', value: 'red' }])
             expect(results.every(r => r.status === 'error')).toBe(true)
-            await new Promise(r => setTimeout(r, 600))
-            expect(events.join('')).not.toMatch(/reload|"css"/)
+            const leaked = await live.settle()   // anything the failed commit caused is reported before the marker
+            expect(leaked.filter(m => m.type === 'reload' || m.type === 'css')).toEqual([])
             expect(readdirSync(core).filter(f => f.includes('.mnfst-edit-'))).toEqual([])
             expect(readdirSync(dir).filter(f => f.includes('.mnfst-edit-'))).toEqual([])
         } finally { chmodSync(core, 0o755) }
         const ok = await save([tree('a', [n('a', 'P:One', { edits: { text: 'Uno' } })])])
         expect(ok.results[0].status).toBe('written')
-        await new Promise(r => setTimeout(r, 600))
-        expect(events.join('')).toMatch(/reload/)
-        sse.destroy()
-    })
+        await live.until(m => live.names(m, 'index.html'), 'reload for index.html')
+    }, LIVE_TEST)
 
     it('writes through a symlink to the real file, keeping the link', async () => {
         mkdirSync(path.join(dir, 'real'), { recursive: true })
@@ -803,47 +859,49 @@ describe('startup sweep', () => {
     })
 
     it('SSE reload messages name every file with its hash, matching what the save returned', async () => {
-        const events = []
-        const sse = http.get(`http://localhost:${port}/__mnfst_sse__?tabId=r-${Date.now()}`, res => res.on('data', c => events.push(String(c))))
-        await new Promise(r => setTimeout(r, 300))
-        writeFileSync(path.join(dir, 'index.html'), `<section x-edit="r"><p>One</p></section>`)
-        await new Promise(r => setTimeout(r, 700)); events.length = 0
-        const res = await save([tree('r', [n('r', 'P:One', { edits: { text: 'Uno' } })])])
-        expect(res.results[0].status).toBe('written')
-        await new Promise(r => setTimeout(r, 600))
-        sse.destroy()
-        const msg = events.join('').split('\n').filter(l => l.startsWith('data:')).map(l => JSON.parse(l.slice(5))).find(m => m.type === 'reload')
-        expect(msg.files).toEqual([{ rel: 'index.html', hash: res.base['index.html'] }])
-    })
+        // Own server and folder: earlier tests' late watcher events can't land in this reload
+        const shared = { dir, proc, port }
+        ;({ dir, proc, port } = await startServer())
+        try {
+            const live = await liveStream()
+            writeFileSync(path.join(dir, 'index.html'), `<section x-edit="r"><p>One</p></section>`)
+            await live.settle()
+            const res = await save([tree('r', [n('r', 'P:One', { edits: { text: 'Uno' } })])])
+            expect(res.results[0].status).toBe('written')
+            await live.until(m => live.names(m, 'index.html'), 'reload for index.html')
+            const after = await live.settle()   // everything up to the marker: the save's reload and nothing else
+            // macOS may report a rename twice, and reports folder-level events (the root as its own name) out of order
+            const isDir = (rel) => { try { return lstatSync(path.join(dir, rel)).isDirectory() } catch { return false } }
+            const files = [...new Set(after.filter(m => m.type === 'reload').flatMap(m => m.files)
+                .filter(f => f.rel !== path.basename(dir) && !isDir(f.rel)).map(f => JSON.stringify(f)))].map(f => JSON.parse(f))
+            expect(files).toEqual([{ rel: 'index.html', hash: res.base['index.html'] }])
+        } finally {
+            try { proc.kill() } catch { }
+            try { rmSync(dir, { recursive: true, force: true }) } catch { }
+            ;({ dir, proc, port } = shared)
+        }
+    }, LIVE_TEST)
 
     it('live reload keeps watching a folder that is deleted and re-created', async () => {
-        const events = []
-        const sse = http.get(`http://localhost:${port}/__mnfst_sse__?tabId=d-${Date.now()}`, res => res.on('data', c => events.push(String(c))))
-        await new Promise(r => setTimeout(r, 300))
+        const live = await liveStream()
         const sub = path.join(dir, 'rebuilt')
         mkdirSync(sub, { recursive: true }); writeFileSync(path.join(sub, 'a.html'), '1')
-        await new Promise(r => setTimeout(r, 500))
+        await live.settle()
         rmSync(sub, { recursive: true, force: true }); mkdirSync(sub)
-        await new Promise(r => setTimeout(r, 500)); events.length = 0
+        await live.settle()
         writeFileSync(path.join(sub, 'b.html'), '2')
-        await new Promise(r => setTimeout(r, 600))
-        sse.destroy()
-        const files = events.join('').split('\n').filter(l => l.startsWith('data:')).map(l => JSON.parse(l.slice(5))).filter(m => m.type === 'reload').flatMap(m => m.files.map(f => f.rel))
-        expect(files).toContain('rebuilt/b.html')
-    })
+        await live.until(m => live.names(m, 'rebuilt/b.html'), 'reload for rebuilt/b.html')
+    }, LIVE_TEST)
 
     it('SSE css messages carry the file and its new hash', async () => {
-        const events = []
-        const sse = http.get(`http://localhost:${port}/__mnfst_sse__?tabId=h-${Date.now()}`, res => res.on('data', c => events.push(String(c))))
-        await new Promise(r => setTimeout(r, 300))
+        const live = await liveStream()
+        await live.settle()
         const themeFile = path.join(dir, 'styles/core/manifest.theme.css')
         writeFileSync(themeFile, `:root {\n    --brand: teal;\n}\n`)
-        await new Promise(r => setTimeout(r, 800))
-        sse.destroy()
-        const msg = events.join('').split('\n').filter(l => l.startsWith('data:')).map(l => JSON.parse(l.slice(5))).find(m => m.type === 'css')
-        expect(msg).toMatchObject({ rel: 'styles/core/manifest.theme.css' })
+        const msg = await live.until(m => m.type === 'css' && m.rel === 'styles/core/manifest.theme.css', 'css message')
         expect(msg.hash).toMatch(/^[0-9a-f]{40}$/)
-    })
+        expect(msg.hash).toBe(createHash('sha1').update(readFileSync(themeFile)).digest('hex'))
+    }, LIVE_TEST)
 
     it('a container listed only as a path keeps the source\'s current order; a restructured one must match its base', async () => {
         const src = `<section x-edit="r"><p>Beta</p><p>Alpha</p><p>Gamma</p></section>`   // reordered since the page loaded
