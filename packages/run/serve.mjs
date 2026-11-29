@@ -1280,6 +1280,7 @@ function allSourceIds(files) {
     if (rel === 'index.html' || !/\.html$/i.test(rel)) continue;
     const names = [basename(rel, '.html'), rel.replace(/^components\//, '').replace(/\.html$/i, '')];
     if (names.some(n => resolveComponentFile(manifest, n) === rel)) { add(rel); paths[rel] = componentPathIds(join(root, rel)); }
+    else if (!inRenderOutput(join(root, rel), manifest)) add(rel);
   }
   return { ids, cids, paths };
 }
@@ -1403,7 +1404,7 @@ function writeStaticTrees(groups, manifest) {
     texts.push([w, r.next]);
   }
   for (const [w, next] of texts) if (next !== null) vwrite(w.file, next);
-  writers.forEach(w => w.patches.forEach(p => results.set(p, { region: p.region, status: 'written', file: basename(w.file) })));
+  writers.forEach(w => w.patches.forEach(p => results.set(p, { region: p.region, status: 'written', file: relKey(relative(root, w.file)) })));
   return results;
 }
 function staticWriter(file, patches, foreign, manifest) {
@@ -1663,6 +1664,53 @@ function staticWriter(file, patches, foreign, manifest) {
   };
   return self;
 }
+// Pages: the file the dev server serves for a URL path (a file, a directory's index.html,
+// else the SPA fallback), as the request handler resolves it.
+function servedFile(urlPath) {
+  if (typeof urlPath !== 'string' || urlPath[0] !== '/') return null;
+  const exact = safeResolve(urlPath);
+  if (exact && isFile(exact)) return exact;
+  const index = safeResolve(urlPath.replace(/\/$/, '') + '/index.html');
+  if (index && isFile(index)) return index;
+  const fallback = join(root, 'index.html');
+  return spa && isFile(fallback) ? fallback : null;
+}
+// Prerendered output: the render output folder, or a page the renderer baked.
+function inRenderOutput(file, manifest) {
+  const pre = (manifest && (manifest.render || manifest.prerender)) || {};
+  const out = resolve(root, typeof pre.output === 'string' ? pre.output : 'website');
+  return out !== root && (file === out || file.startsWith(out + sep));
+}
+function pageRefusal(file, manifest) {
+  const why = writeRefusal(file, 'html');
+  if (why) return why;
+  if (!isFile(file)) return 'no such file';
+  if (inRenderOutput(file, manifest)) return 'prerendered output';
+  try { if (/<meta[^>]*\sname=["']manifest:prerendered["']/i.test(readFileSync(file, 'utf8'))) return 'a prerendered page'; } catch { return 'unreadable'; }
+  return null;
+}
+// The project-relative page a URL path is served from, if it is a writable page.
+function pageOf(urlPath, manifest) {
+  const file = servedFile(urlPath);
+  return file && !pageRefusal(file, manifest) ? relKey(relative(root, file)) : null;
+}
+// The page a static or instance patch writes: the file it names, checked; a patch that names
+// none (an Edit module older than this server) writes index.html, unless its Referer is
+// served from another file.
+function pageTarget(p, manifest, referer) {
+  if (p.file !== undefined) {
+    if (typeof p.file !== 'string' || !p.file || /\0/.test(p.file)) return { error: `x-edit="${p.region}": this page is not a source file mnfst-run can write` };
+    const file = safeResolve('/' + p.file);
+    const why = file ? pageRefusal(file, manifest) : 'outside the project';
+    return why ? { error: `refused: ${p.file}: ${why}` } : { file };
+  }
+  const indexFile = join(root, 'index.html');
+  let from = null;
+  try { if (referer) from = servedFile(decodeURIComponent(new URL(referer).pathname)); } catch { }
+  if (from && from !== indexFile) return { error: `x-edit="${p.region}": this page is ${relKey(relative(root, from))}, but its Edit module writes every page into index.html; update mnfst and reload` };
+  const why = isFile(indexFile) && pageRefusal(indexFile, manifest);
+  return why ? { error: `refused: index.html: ${why}` } : { file: indexFile };
+}
 // Component files: the first top-level element, then paths through element children.
 function navigateToNode(html, path) {
   const doc = parseHTML(html);
@@ -1817,13 +1865,13 @@ const classOf = (openTag) => attrOf(openTag, 'class') || '';
 //   instance → set the $modify instance attr; AUTO-PROMOTE a plain node first
 //              (text → x-text="$modify('p_…') ?? 'orig'"; class → :class="$modify('c_…') ?? 'orig'")
 //   reverts  → remove the instance's $modify attrs so it falls back to the component default
-function writeComponentEdits(p, manifest) {
+function writeComponentEdits(p, manifest, pageFile) {
   const compRel = resolveComponentFile(manifest, p.component);
   if (!compRel) return { region: p.region, status: 'error', reason: `component '${p.component}' not registered` };
   const compFile = resolveRel(compRel);
   if (!compFile || !isFile(compFile)) return { region: p.region, status: 'error', reason: `component file not found: ${compRel}` };
   const refused = writeRefusal(compFile, 'html'); if (refused) return { region: p.region, status: 'error', reason: `refused: ${refused}` };
-  const indexFile = join(root, 'index.html'), instanceAttrs = {}, removeNames = new Set(), applied = [];
+  const instanceAttrs = {}, removeNames = new Set(), applied = [];
   // Checked against the file as it is on disk, before this batch's own writes to it
   vread(compFile);
   const stale = componentFpRefusal(p, readFileSync(compFile, 'utf8'));
@@ -1883,7 +1931,7 @@ function writeComponentEdits(p, manifest) {
       applied.push({ path: rp, status: 'reverted' });
     }
   }
-  const inst = (Object.keys(instanceAttrs).length || removeNames.size) ? writeComponentInstance(indexFile, p.region, instanceAttrs, [...removeNames]) : null;
+  const inst = (Object.keys(instanceAttrs).length || removeNames.size) ? writeComponentInstance(pageFile, p.region, instanceAttrs, [...removeNames]) : null;
   const failed = applied.find(x => x.status === 'error' || x.status === 'not-found') || (inst && inst.status === 'error' && inst);
   if (failed) return { region: p.region, status: 'error', reason: failed.reason || `node ${failed.path} not found`, applied };
   return { region: p.region, status: 'written', scope: p.scope, file: basename(compFile), applied, instance: inst && inst.status };
@@ -2188,7 +2236,9 @@ const server = createServer((req, res) => {
     if (listenPort && req.headers.origin && !isLocalOrigin(req.headers.origin, listenPort)) { res.writeHead(403); res.end(); return; }
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     const files = baseHashes();
-    res.end(JSON.stringify({ files, ...allSourceIds(Object.keys(files)) }));
+    let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch {}
+    const page = new URL(req.url, 'http://localhost').searchParams.get('page');
+    res.end(JSON.stringify({ files, ...allSourceIds(Object.keys(files)), ...(page != null ? { page: pageOf(page, manifest) } : {}) }));
     return;
   }
 
@@ -2206,18 +2256,21 @@ const server = createServer((req, res) => {
       if (patches && !Array.isArray(patches) && Array.isArray(patches.patches)) { base = patches.base && typeof patches.base === 'object' ? patches.base : null; patches = patches.patches; }
       if (!Array.isArray(patches)) patches = [patches];
       let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch {}
-      const indexFile = join(root, 'index.html');
       // All or nothing: every patch is prepared against an in-memory overlay; files are
       // written only if none of them failed.
       VFS = new Map(); READS = new Set();
       let results, written = null;
       try {
-        // Static areas: index.html, or the component file a region is authored in.
+        // Static areas: the page's file, or the component file a region is authored in.
         const trees = patches.filter(p => p && p.kind === 'static-tree');
         const treeResults = new Map(), byFile = new Map();
         for (const p of trees) {
-          let file = indexFile;
-          if (p.component != null) {
+          let file;
+          if (p.component == null) {
+            const t = pageTarget(p, manifest, req.headers.referer);
+            if (t.error) { treeResults.set(p, { region: p.region, status: 'error', reason: t.error }); continue; }
+            file = t.file;
+          } else {
             const rel = resolveComponentFile(manifest, p.component);
             if (!rel) { treeResults.set(p, { region: p.region, status: 'error', reason: `component '${p.component}' not registered` }); continue; }
             file = resolveRel(rel);
@@ -2244,7 +2297,10 @@ const server = createServer((req, res) => {
               return { region: p.region, status: reorderDataFile(file, p.order) ? 'written' : 'noop', file: rel };
             }
             if (p.kind === 'data-val') return writeDataValue(p, manifest);
-            if (p.kind === 'component') return writeComponentEdits(p, manifest);
+            if (p.kind === 'component') {
+              const t = p.scope === 'main' ? { file: null } : pageTarget(p, manifest, req.headers.referer);
+              return t.error ? { region: p.region, status: 'error', reason: t.error } : writeComponentEdits(p, manifest, t.file);
+            }
             if (p.kind === 'theme') return writeThemeVar(p);
             return { region: p.region, status: 'error', reason: `unknown kind ${p.kind}` };
           } catch (e) { return { region: p && p.region, status: 'error', reason: e.message }; }

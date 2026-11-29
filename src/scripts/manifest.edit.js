@@ -308,7 +308,9 @@
         const p = [...(mf.preloadedComponents || []), ...(mf.components || [])].find(x => String(x).split('/').pop().replace('.html', '') === name);
         return String(p || 'components/' + name + '.html').replace(/^\/+/, '');
     }
-    const sourceFile = (area) => { const c = sourceComponent(area); return c ? componentFile(c) : 'index.html'; };
+    // The page's own source file, as the dev server's base names it (null: not one it writes)
+    let pageFile = 'index.html';
+    const sourceFile = (area) => { const c = sourceComponent(area); return c ? componentFile(c) : pageFile || 'index.html'; };
     const topArea = (a) => !!a && areas().includes(a);
     const regionOf = (el) => el && areas().reduce((best, a) => (a === el || a.contains(el)) && (!best || best.contains(a)) ? a : best, null);
     const key = (area) => area._edit.key;
@@ -2784,13 +2786,11 @@
         const dvRegion = {}; log.slice(0, cursor).forEach(d => { if (d.kind === 'data-val') dvRegion[d.source] = d.region; });
         Object.entries(dv).forEach(([source, recs]) => Object.entries(recs).forEach(([id, fields]) => Object.entries(fields).forEach(([field, value]) => patches.push({ kind: 'data-val', region: dvRegion[source], source, id, field, value }))));
         const { main, inst, reverts } = componentState();
-        // Each path's fingerprint as the page loaded it
-        const fpsOf = (component, paths) => { const m = (basePaths && basePaths[componentFile(component)]) || {}, o = {}; paths.forEach(p => { if (p !== '*' && m[p]) o[p] = m[p]; }); return o; };
-        Object.entries(main).forEach(([component, paths]) => { const edits = toEdits(paths); if (edits.length) patches.push({ kind: 'component', scope: 'main', component, edits, fps: fpsOf(component, Object.keys(paths)) }); });
+        Object.entries(main).forEach(([component, paths]) => { const edits = toEdits(paths); if (edits.length) patches.push({ kind: 'component', scope: 'main', component, edits }); });
         new Set([...Object.keys(inst), ...Object.keys(reverts)]).forEach(region => {
             const area = areaByKey(region); if (!area) return;
             const edits = toEdits(inst[region] || {}), rv = [...(reverts[region] || [])];
-            if (edits.length || rv.length) patches.push({ kind: 'component', scope: 'instance', component: componentName(area), region, edits, reverts: rv, fps: fpsOf(componentName(area), [...Object.keys(inst[region] || {}), ...rv]) });
+            if (edits.length || rv.length) patches.push({ kind: 'component', scope: 'instance', component: componentName(area), region, edits, reverts: rv });
         });
         themePatches().forEach(p => patches.push(p));
         return patches;
@@ -2852,11 +2852,23 @@
         const a = areaByKey(decodeURIComponent(o.slice(1, o.indexOf('@', 1)))), m = baseCids && a && baseCids[sourceFile(a)];
         return m && m[o] || null;
     };
+    // The URL the document loaded from (an SPA route since pushed does not change its file)
+    const docPath = () => { try { const n = performance.getEntriesByType('navigation')[0]; if (n && n.name) return new URL(n.name).pathname; } catch { } return location.pathname; };
+    // An older mnfst-run names no page: the page's file is the one it would serve, from the base's files
+    const guessPage = (files, path) => {
+        const rel = decodeURIComponent(path).replace(/^\/+/, ''), index = (rel ? rel.replace(/\/?$/, '/') : '') + 'index.html';
+        return /\.html$/i.test(rel) && rel in files ? rel : index in files ? index : 'index.html';
+    };
+    let pageUnchecked = false;
     function loadBase(filesOnly) {
         if (!/^https?:$/.test(location.protocol) || typeof fetch !== 'function') return Promise.resolve(null);
-        const p = fetch('/__edit/base', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => {
+        const path = docPath();
+        const p = fetch('/__edit/base?page=' + encodeURIComponent(path), { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => {
             if (j && j.files) baseFiles = j.files;
-            if (j && j.ids && !filesOnly) { baseIds = j.ids; baseCids = j.cids || null; basePaths = j.paths || null; }
+            if (j && j.ids && !filesOnly) {
+                baseIds = j.ids; baseCids = j.cids || null; basePaths = j.paths || null;
+                pageUnchecked = !('page' in j); pageFile = pageUnchecked ? guessPage(j.files || {}, path) : j.page;
+            }
             return baseFiles;
         }).catch(() => null);
         if (!filesOnly) basePending = p;
@@ -3051,7 +3063,7 @@
             const patches = buildPatches();
             if (estore && typeof estore.onPublish === 'function') return Promise.resolve(estore.onPublish(patches, { log, cursor })).then(done);
             if (!patches.length) { takeHeldReload(); return Promise.resolve({ results: [] }); }   // nothing to send: a held reload goes now
-            const post = (ps) => { inFlight++; return fetch('/__edit/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ patches: ps, base: baseFiles }) }).then(r => r.json()).catch(err => { settled(null); throw err; }); };
+            const post = (ps) => { inFlight++; return fetch('/__edit/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ patches: ps.map(wire), base: baseFiles }) }).then(r => r.json()).catch(err => { settled(null); throw err; }); };
             const off = tie(new Set(patches.filter(unwritable).map(p => p.region)));
             const offResult = (p) => ({ region: p.region, status: 'error', reason: unwritableWhy.has(p.region) && unwritable(p) ? `x-edit="${p.region}": ${unwritableWhy.get(p.region)}`
                 : renderedBy(p.region) && unwritable(p) ? `x-edit="${p.region}" is inside content ${renderedBy(p.region)} renders, so mnfst-run can't write it to a source file`
@@ -3082,6 +3094,9 @@
         // fetched once more, else the publish is refused and the history kept.
         const refuse = (reason) => { const patches = buildPatches(); return patches.length ? done({ results: patches.map(p => ({ region: p.region, status: 'error', reason })) }) : { results: [] }; };
         const custom = estore && typeof estore.onPublish === 'function';
+        // An older mnfst-run writes every page into index.html
+        const pageGate = () => !custom && pageUnchecked && pageFile !== 'index.html' && buildPatches().some(pagePatch)
+            ? `this page is ${pageFile}, but this version of mnfst-run writes every page's edits into index.html; update mnfst-run to publish here` : null;
         const based = custom || (baseFiles && baseIds) ? Promise.resolve(null)
             : movedUnbased ? Promise.resolve('the source changed before this page could read its base from the dev server; reload to continue')
             : loadBase().then(() => baseFiles && baseIds ? null : 'the dev server\'s base (/__edit/base) could not be read, so nothing can be checked against the source; nothing was published');
@@ -3091,7 +3106,17 @@
             if (!basePaths && !custom && buildPatches().some(p => p.kind === 'component' && (p.edits.length || (p.reverts || []).some(x => x !== '*')))) return refuse('this version of mnfst-run cannot check component edits against a changed source; update mnfst-run, or reload to continue');
             return loadBase(true).then(() => { if (Object.keys(baseFiles || {}).some(f => /\.html?$/i.test(f) && was[f] !== baseFiles[f])) overNewer = true; return send(); });
         };
-        return based.then(why => why ? refuse(why) : opts && opts.rebase ? rebaseSend() : send());
+        return based.then(why => why || pageGate()).then(why => why ? refuse(why) : opts && opts.rebase ? rebaseSend() : send());
+    }
+    // What mnfst-run is sent: a page's patches name its file, and a component patch each path's
+    // fingerprint as the page loaded it
+    const pagePatch = (p) => (p.kind === 'static-tree' && p.component == null) || (p.kind === 'component' && p.scope !== 'main');
+    function wire(p) {
+        const o = pagePatch(p) ? Object.assign({}, p, { file: pageFile }) : p;
+        if (p.kind !== 'component') return o;
+        const m = (basePaths && basePaths[componentFile(p.component)]) || {}, fps = {};
+        [...p.edits.map(e => e.path), ...(p.reverts || [])].forEach(x => { if (x !== '*' && m[x]) fps[x] = m[x]; });
+        return Object.assign({}, o, { fps });
     }
     function on() { if (estore) estore.active = true; armAll(); }
     function off() {

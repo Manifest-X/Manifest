@@ -304,7 +304,9 @@
         const p = [...(mf.preloadedComponents || []), ...(mf.components || [])].find(x => String(x).split('/').pop().replace('.html', '') === name);
         return String(p || 'components/' + name + '.html').replace(/^\/+/, '');
     }
-    const sourceFile = (area) => { const c = sourceComponent(area); return c ? componentFile(c) : 'index.html'; };
+    // The page's own source file, as the dev server's base names it (null: not one it writes)
+    let pageFile = 'index.html';
+    const sourceFile = (area) => { const c = sourceComponent(area); return c ? componentFile(c) : pageFile || 'index.html'; };
     const topArea = (a) => !!a && areas().includes(a);
     const regionOf = (el) => el && areas().reduce((best, a) => (a === el || a.contains(el)) && (!best || best.contains(a)) ? a : best, null);
     const key = (area) => area._edit.key;
