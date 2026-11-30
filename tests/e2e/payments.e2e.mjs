@@ -2,7 +2,7 @@
  * Headless e2e for the payments plugin.
  *
  * Boots the dev server, loads src/index.html in real Chromium (puppeteer), and
- * asserts the in-page QA harness (window.__paymentsQA) reports zero failures.
+ * drives ManifestPayments, $pay and x-pay against a stubbed checkout endpoint.
  * This automates the browser layer the node unit tests can't cover: real Alpine,
  * real directive/magic registration, real DOM reactivity.
  *
@@ -57,7 +57,7 @@ async function main() {
         if (!up) throw new Error(`dev server never came up (tried ${baseUrl})`)
         const pageUrl = `${baseUrl}/index.html`
 
-        browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] })
+        browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox'] })
         const page = await browser.newPage()
 
         const payErrors = []
@@ -66,9 +66,58 @@ async function main() {
         })
         page.on('pageerror', (e) => { if (/pay|payment/i.test(String(e))) payErrors.push(String(e)) })
 
+        // Intercept manifest.json (inject payments config) and the checkout endpoint
+        const posts = []
+        await page.setRequestInterception(true)
+        page.on('request', async (req) => {
+            const u = new URL(req.url())
+            if (u.pathname === '/manifest.json') {
+                try {
+                    const r = await fetch(req.url())
+                    const m = await r.json()
+                    m.payments = { provider: 'stripe', endpoint: '/__pay/session', redirectHosts: ['pay.example.com'] }
+                    return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(m) })
+                } catch (_) { return req.continue() }
+            }
+            if (u.pathname === '/__pay/session') {
+                const body = JSON.parse(req.postData() || '{}')
+                posts.push(body)
+                const url = body.ref === 'evil' ? 'https://evil.example.net/x' : 'https://pay.example.com/c/' + body.ref
+                return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ mode: 'redirect', url }) })
+            }
+            req.continue()
+        })
+
         await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: 20000 })
-        await page.waitForFunction('window.__paymentsQA !== undefined', { timeout: 20000 })
-        const qa = await page.evaluate(() => window.__paymentsQA)
+        await page.waitForFunction('window.ManifestPayments && window.Alpine && Alpine.store("pay")', { timeout: 20000 })
+
+        const results = await page.evaluate(async () => {
+            const out = []
+            const t = (name, pass, note) => out.push({ name, pass: !!pass, note })
+            const nav = []
+            ManifestPayments.setNavigate((u) => nav.push(u))
+            const pay = Alpine.evaluate(document.body, '({ p: $pay })').p
+            t('$pay magic is callable', typeof pay === 'function' && typeof pay.portal === 'function')
+            const r = await pay('pro')
+            t('initiate redirects to checkout url', r.status === 'redirected' && nav[0] === 'https://pay.example.com/c/pro', nav[0])
+            t('loading resets after initiate', pay.loading === false)
+            let err = null
+            try { await pay('evil') } catch (e) { err = e }
+            t('redirectHosts blocks foreign host', !!err && nav.length === 1)
+            t('error surfaced on $pay.error', !!pay.error)
+            const btn = document.createElement('button')
+            btn.setAttribute('x-data', '')
+            btn.setAttribute('x-pay', "'dir'")
+            document.body.appendChild(btn)
+            await new Promise((res) => setTimeout(res, 100))
+            btn.click()
+            await new Promise((res) => setTimeout(res, 300))
+            t('x-pay directive initiates on click', nav[1] === 'https://pay.example.com/c/dir', nav[1])
+            t('x-pay clears aria-busy', !btn.hasAttribute('aria-busy'))
+            return out
+        })
+        const qa = { results, pass: results.filter((r) => r.pass).length, fail: results.filter((r) => !r.pass).length }
+        if (!posts.length) qa.fail++, qa.results.push({ pass: false, name: 'endpoint received POSTs' })
 
         console.log(`\nPayments e2e — ${qa.pass} passed, ${qa.fail} failed`)
         for (const r of qa.results) {
