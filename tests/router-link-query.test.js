@@ -16,6 +16,9 @@ function boot({ base = '', pathname = '/', locales = null } = {}) {
     let onClick
     const pushed = []
     const opened = []
+    const events = []
+    const listeners = {}
+    let timers = []
     const location = { pathname, origin: 'http://localhost', href: 'http://localhost' + pathname, hash: '', search: '' }
     const history = {
         pushState: (_s, _t, url) => {
@@ -32,10 +35,10 @@ function boot({ base = '', pathname = '/', locales = null } = {}) {
             location,
             ManifestComponentsRegistry: null,
             manifest,
-            dispatchEvent: () => {},
+            dispatchEvent: (e) => events.push(e),
             history,
-            addEventListener: () => {},
-            scrollTo: () => {},
+            addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn) },
+            scrollTo: (opts) => events.push({ type: 'scroll', detail: opts }),
             getComputedStyle: () => ({ overflowY: 'visible', overflow: 'visible' }),
             open: (url, name, features) => opened.push([url, name, features]),
         },
@@ -52,7 +55,7 @@ function boot({ base = '', pathname = '/', locales = null } = {}) {
         console,
         CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail } },
         Promise,
-        setTimeout: () => {},
+        setTimeout: (fn) => { timers.push(fn) },
         requestAnimationFrame: () => {},
     }
     vm.runInNewContext(source, ctx)
@@ -72,7 +75,15 @@ function boot({ base = '', pathname = '/', locales = null } = {}) {
             preventDefault: () => {}, stopPropagation: () => {}, stopImmediatePropagation: () => {},
         })
     }
-    return { click, pushed, opened }
+    const back = (url) => {
+        const u = new URL(url, location.href)
+        Object.assign(location, { pathname: u.pathname, href: u.href, search: u.search, hash: u.hash })
+        ;(listeners.popstate || []).forEach((fn) => fn())
+    }
+    const flush = () => { const t = timers; timers = []; t.forEach((fn) => fn()) }
+    const routeChanges = () => events.filter((e) => e.type === 'manifest:route-change')
+    const scrolls = () => events.filter((e) => e.type === 'scroll')
+    return { click, back, flush, pushed, opened, events, routeChanges, scrolls }
 }
 
 describe('router keeps the query string', () => {
@@ -113,6 +124,51 @@ describe('router keeps the query string', () => {
         const r = boot({ pathname: '/docs' })
         r.click({ href: '?q=2' })
         expect(r.pushed.at(-1)).toBe('?q=2')
+    })
+})
+
+describe('query-only changes are not route changes', () => {
+    it('a query-only link updates the URL without route-change or scroll', () => {
+        const r = boot({ pathname: '/docs' })
+        r.flush()
+        const before = r.routeChanges().length
+        r.click({ href: '?q=9' })
+        r.flush()
+        expect(r.pushed.at(-1)).toBe('?q=9')
+        expect(r.routeChanges().length).toBe(before)
+        expect(r.scrolls()).toEqual([])
+    })
+
+    it('a same-path link with a new query does not fire', () => {
+        const r = boot({ pathname: '/docs' })
+        const before = r.routeChanges().length
+        r.click({ href: '/docs?q=2' })
+        expect(r.routeChanges().length).toBe(before)
+    })
+
+    it('back/forward across a query-only entry does not fire', () => {
+        const r = boot({ pathname: '/docs' })
+        r.click({ href: '?q=9' })
+        const before = r.routeChanges().length
+        r.back('/docs')
+        expect(r.routeChanges().length).toBe(before)
+    })
+
+    it('a path change with a query still fires once', () => {
+        const r = boot({ pathname: '/docs' })
+        const before = r.routeChanges().length
+        r.click({ href: '/other?q=9' })
+        const fired = r.routeChanges().slice(before)
+        expect(fired.length).toBe(1)
+        expect(fired[0].detail).toEqual({ from: '/docs', to: '/other', normalizedPath: 'other' })
+    })
+
+    it('back to the previous path fires', () => {
+        const r = boot({ pathname: '/docs' })
+        r.click({ href: '/other' })
+        const before = r.routeChanges().length
+        r.back('/docs?q=1')
+        expect(r.routeChanges().slice(before).map((e) => e.detail.to)).toEqual(['/docs'])
     })
 })
 

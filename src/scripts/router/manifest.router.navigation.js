@@ -265,6 +265,7 @@ function routeConditionsMatch(routeCondition, normalizedPath, matches) {
 async function handleRouteChange() {
     const pathname = window.location.pathname;
     const newRoute = pathnameToLogical(pathname);
+    // Path-only: query changes belong to $url
     if (newRoute === currentRoute) return;
 
     const prevRoute = currentRoute;
