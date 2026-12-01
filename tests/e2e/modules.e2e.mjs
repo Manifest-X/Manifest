@@ -103,7 +103,7 @@ async function liveSpa(b, label) {
         await page.click('nav a[href="/about"]')
         await poll(page, () => document.querySelector('#starred')?.textContent === '1 task starred')
         check(`${label} live: store shared across screens`, await text(page, '#starred') === '1 task starred')
-        check(`${label} live: inline module in a component imports via the import map`, await page.evaluate(() => document.documentElement.dataset.statsModule) === '2 modules')
+        check(`${label} live: inline module in a component imports via the import map`, await poll(page, () => document.documentElement.dataset.statsModule === '2 modules'))
         check(`${label} live: no console errors`, relevant(errs).length === 0, relevant(errs).slice(0, 3).join(' | '))
     } catch (e) {
         check(`${label} live: run`, false, e.message)
@@ -210,7 +210,7 @@ async function loadPlaywright() {
 async function main() {
     const out = prerender()
 
-    const chrome = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] })
+    const chrome = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox'] })
     try {
         await liveSpa(chrome, 'chromium')
         await hydrated(chrome, 'chromium', out)

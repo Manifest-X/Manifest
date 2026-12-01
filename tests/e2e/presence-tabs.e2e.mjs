@@ -125,6 +125,20 @@ const server = http.createServer(async (req, res) => {
 await new Promise(r => server.listen(0, r))
 const BASE = `http://localhost:${server.address().port}`
 
+
+// Shell headless has no tab focus: visibility follows per-tab window state
+async function setWindow(p, windowState) {
+    const s = await p.createCDPSession()
+    const { windowId } = await s.send('Browser.getWindowForTarget')
+    await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState } })
+    await s.detach()
+}
+async function front(target) {
+    const pages = await target.browser().pages()
+    for (const p of pages) if (p !== target) await setWindow(p, 'minimized')
+    await setWindow(target, 'normal')
+}
+
 const errors = []
 async function openTabs(browser, ids, startOpts) {
     const pages = {}
@@ -160,7 +174,7 @@ const KEEP = BASELINE ? { heartbeatMs: 1000 } : { keepAliveMs: 12000 }
 // Load: writes and deliveries over a fixed window, then a burst from other users
 {
     reset()
-    const browser = await puppeteer.launch({ headless: true })
+    const browser = await puppeteer.launch({ headless: 'shell' })
     const pages = await openTabs(browser, TABS, KEEP)
     await sleep(500)
     const w0 = log.length
@@ -197,7 +211,7 @@ if (!BASELINE) {
     // Re-election: close the leader, then freeze the next one
     {
         reset()
-        const browser = await puppeteer.launch({ headless: true })
+        const browser = await puppeteer.launch({ headless: 'shell' })
         const pages = await openTabs(browser, ['A', 'B', 'C'], { keepAliveMs: 60000 })
         await sleep(300)
         const [first] = await leaders(pages)
@@ -248,7 +262,7 @@ if (!BASELINE) {
     // Follower clear(): deleted from the calling tab before it resolves; nobody rewrites
     {
         reset()
-        const browser = await puppeteer.launch({ headless: true })
+        const browser = await puppeteer.launch({ headless: 'shell' })
         const pages = await openTabs(browser, ['A', 'B'], { keepAliveMs: 60000 })
         await sleep(300)
         const m = log.length
@@ -265,7 +279,7 @@ if (!BASELINE) {
     // Suspended leader (Safari has no freeze event): followers take over
     {
         reset()
-        const browser = await puppeteer.launch({ headless: true })
+        const browser = await puppeteer.launch({ headless: 'shell' })
         const pages = await openTabs(browser, ['A', 'B', 'C'], { keepAliveMs: 2000 })
         await sleep(300)
         const cdp = await pages.A.createCDPSession()
@@ -296,7 +310,7 @@ if (!BASELINE) {
     // No-op sets never move leadership (Playcom: start({status}) + set(status) in every tab)
     {
         reset()
-        const browser = await puppeteer.launch({ headless: true })
+        const browser = await puppeteer.launch({ headless: 'shell' })
         const pages = await openTabs(browser, ['A', 'B', 'C'], { auto: false, status: 'available', keepAliveMs: 60000 })
         await sleep(300)
         for (const p of Object.values(pages)) await p.evaluate(() => window.ManifestPresence.set('available'))
@@ -307,17 +321,17 @@ if (!BASELINE) {
     }
     {
         reset()
-        const browser = await puppeteer.launch({ headless: true })
+        const browser = await puppeteer.launch({ headless: 'shell' })
         const pages = await openTabs(browser, ['A', 'B'], { keepAliveMs: 60000 })
         const other = await browser.newPage()
         await other.goto(`${BASE}/blank`)
-        await other.bringToFront()
+        await front(other)
         await waitFor(() => record?.status === 'away', 4000)
         const m = log.length
         await pages.B.evaluate(() => window.ManifestPresence.set('busy'))
         await sleep(3000)
         check('a status change while every tab is hidden is acked: no takeover, no write', JSON.stringify(await leaders(pages)) === '["A"]' && writes(m).length === 0, { leaders: await leaders(pages), w: writes(m) })
-        await pages.B.bringToFront()
+        await front(pages.B)
         await waitFor(() => record?.status === 'busy', 2000)
         check('…and lands from the leader once a tab is visible', record?.status === 'busy' && writes(m).length === 1 && writes(m)[0].tab === 'A', writes(m))
         await browser.close()
@@ -326,7 +340,7 @@ if (!BASELINE) {
     // A demoted leader never finishes a queued write
     {
         reset()
-        const browser = await puppeteer.launch({ headless: true })
+        const browser = await puppeteer.launch({ headless: 'shell' })
         const pages = await openTabs(browser, ['A', 'B'], { keepAliveMs: 60000 })
         await sleep(300)
         slow = { tab: 'A', ms: 4000 }
@@ -349,29 +363,29 @@ if (!BASELINE) {
     // Most-active tab: hidden tabs never mark away while one is visible
     {
         reset()
-        const browser = await puppeteer.launch({ headless: true })
+        const browser = await puppeteer.launch({ headless: 'shell' })
         const pages = await openTabs(browser, ['A', 'B', 'C'], { keepAliveMs: 60000 })
         const other = await browser.newPage()
         await other.goto(`${BASE}/blank`)
-        await pages.B.bringToFront()
+        await front(pages.B)
         await sleep(1800)
         const vis = await Promise.all(Object.values(pages).map(p => p.evaluate(() => document.visibilityState)))
         check('leader A hidden, B visible', vis.join() === 'hidden,visible,hidden', vis)
         check('status stays online while one tab is visible', record?.status === 'online' && !log.some(e => e.status === 'away'), { status: record?.status, log: log.map(e => e.status || e.op) })
         const mark = log.length
-        await other.bringToFront()
+        await front(other)
         const awayMs = await waitFor(() => record?.status === 'away', 4000)
         check('every tab hidden → away (after the settle debounce)', awayMs >= 0, record?.status)
         const awayWrites = writes(mark).length
-        await pages.C.bringToFront()
+        await front(pages.C)
         const backMs = await waitFor(() => record?.status === 'online', 2000)
         check('a tab visible again → online fast', backMs >= 0 && backMs < 1000, backMs)
         check('away + back = two writes', writes(mark).length === 2 && awayWrites === 1, log.slice(mark))
         // Tab switch inside the browser: no away blip
         const m2 = log.length
-        await pages.A.bringToFront()
+        await front(pages.A)
         await sleep(300)
-        await pages.B.bringToFront()
+        await front(pages.B)
         await sleep(1800)
         check('switching tabs writes nothing', log.length === m2, log.slice(m2))
         // set() from a follower lands browser-wide through the leader
