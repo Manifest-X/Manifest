@@ -194,48 +194,66 @@ function releaseMenuKeys(menu, el) {
 const MENU_ROW = 'li, a, button, label, [role=menuitem], [role=option]';
 const MENU_CONTROL = 'input, select, textarea, [contenteditable]:not([contenteditable=false]), [role=switch], .combobox, [x-dropdown], [popovertarget], [keep-open]';
 
+// Close the item's menu plus any menus it was nested in. The owned
+// popover isn't always a <menu> (e.g. .dropdown-menu on a div), so
+// fall back to it rather than relying on the ancestor lookup.
+function closeMenuFrom(menu, node) {
+    let m = node.closest('menu[popover]') || menu;
+    while (m) {
+        if (m.matches(':popover-open')) m.hidePopover();
+        m = m.parentElement?.closest('menu[popover]');
+    }
+    if (lastInputModality === 'keyboard') {
+        const trigger = menu.__mnfstTrigger || menu._triggerHost || document.querySelector(`[aria-controls="${menu.id}"]`);
+        trigger?.focus?.();
+    }
+}
+
+function onMenuClick(menu, e) {
+    // Explicit opt-in wins over every exclusion below
+    const opted = e.target.closest('[close]');
+    if (opted && menu.contains(opted)) return closeMenuFrom(menu, opted);
+    if (!menu.__mnfstAutoClose) return;
+
+    // Outermost row between the click target and the menu
+    let row = null;
+    for (let n = e.target; n && n !== menu; n = n.parentElement) {
+        if (n.matches?.(MENU_ROW)) row = n;
+    }
+    if (!row) return;
+
+    // A control that *is* the row is a menu item; one nested
+    // inside it is embedded UI, so leave the menu open
+    const hit = e.target.closest(MENU_CONTROL);
+    if (hit && hit !== row && row.contains(hit)) return;
+    if (row.querySelector(MENU_CONTROL)) return;
+    if (row.matches('[role=switch], [x-dropdown], [popovertarget], [keep-open]')) return;
+
+    closeMenuFrom(menu, row);
+}
+
 function bindMenuClose(menu) {
     if (menu.__mnfstCloseBound) return;
     menu.__mnfstCloseBound = true;
-
-    // Close the item's menu plus any menus it was nested in. The owned
-    // popover isn't always a <menu> (e.g. .dropdown-menu on a div), so
-    // fall back to it rather than relying on the ancestor lookup.
-    const closeFrom = (node) => {
-        let m = node.closest('menu[popover]') || menu;
-        while (m) {
-            if (m.matches(':popover-open')) m.hidePopover();
-            m = m.parentElement?.closest('menu[popover]');
-        }
-        if (lastInputModality === 'keyboard') {
-            const trigger = menu.__mnfstTrigger || menu._triggerHost || document.querySelector(`[aria-controls="${menu.id}"]`);
-            trigger?.focus?.();
-        }
-    };
-
     menu.addEventListener('click', (e) => {
-        // Explicit opt-in wins over every exclusion below
-        const opted = e.target.closest('[close]');
-        if (opted && menu.contains(opted)) return closeFrom(opted);
-        if (!menu.__mnfstAutoClose) return;
-
-        // Outermost row between the click target and the menu
-        let row = null;
-        for (let n = e.target; n && n !== menu; n = n.parentElement) {
-            if (n.matches?.(MENU_ROW)) row = n;
-        }
-        if (!row) return;
-
-        // A control that *is* the row is a menu item; one nested
-        // inside it is embedded UI, so leave the menu open
-        const hit = e.target.closest(MENU_CONTROL);
-        if (hit && hit !== row && row.contains(hit)) return;
-        if (row.querySelector(MENU_CONTROL)) return;
-        if (row.matches('[role=switch], [x-dropdown], [popovertarget], [keep-open]')) return;
-
-        closeFrom(row);
+        e.__mnfstMenuSeen = true;
+        onMenuClick(menu, e);
     });
 }
+
+// Router-claimed links (query-only ones fire no route change) never reach the
+// menu's click handler; close once the click has changed the URL.
+window.addEventListener('click', (e) => {
+    const target = e.target;
+    if (!target?.closest?.('a[href]')) return;
+    let menu = target;
+    while (menu && !menu.__mnfstCloseBound) menu = menu.parentElement;
+    if (!menu) return;
+    const before = location.href;
+    setTimeout(() => {
+        if (!e.__mnfstMenuSeen && location.href !== before && menu.matches(':popover-open')) onMenuClick(menu, { target });
+    }, 0);
+}, true);
 
 function initializeDropdownPlugin() {
     // Ensure an Alpine context exists. Keep the scope empty — seeding properties
