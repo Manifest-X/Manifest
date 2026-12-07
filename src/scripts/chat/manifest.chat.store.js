@@ -124,12 +124,12 @@
 
         // own echo beating the ack: claim the pending row by meta.clientId.
         // Live echoes may land in another conversation (rehome, aggregate routing);
-        // load pages only claim within the row's own conversation.
+        // single-chat load pages only claim within the row's own conversation.
         function claimPending(incoming, fromLoad) {
             const cid = incoming.meta && incoming.meta.clientId;
             if (cid == null || !state.me || !incoming.author || incoming.author.id !== state.me.id) return null;
-            const home = (m) => !fromLoad || incoming.conversationId == null || m.conversationId == null || incoming.conversationId === m.conversationId;
-            return _msgs.find(m => m._optimistic && m.status === 'pending' && m._clientId === cid && home(m)) || null;
+            const home = (m) => isAggregate || !fromLoad || incoming.conversationId == null || m.conversationId == null || incoming.conversationId === m.conversationId;
+            return _msgs.find(m => m._optimistic && m._clientId === cid && home(m)) || null;
         }
 
         // externalId is a platform id, unique only within a channel — scope it by meta.channel when present
@@ -160,6 +160,8 @@
                 _byId.delete(pending.id);
                 merge(pending, incoming);
                 pending._optimistic = false;
+                if (pending.status === 'failed') pending.status = incoming.status || 'sent';   // send threw, server stored it
+                delete pending.statusReason;
                 if (pending.id != null) _byId.set(pending.id, pending);
                 indexExt(pending);
             } else {

@@ -163,16 +163,19 @@ describe('$chat old messages never claim a pending bubble', () => {
         expect(h.messages.map((m) => m.id).sort()).toEqual(['m_new', 'm_old', 's1'])
     })
 
-    it('a failed (no longer pending) row is not claimed', async () => {
+    it('a late echo heals a failed row (send threw, server stored it)', async () => {
         const a = adapter()
         const h = await open(a)
-        a.send = async () => { throw new Error('offline') }
+        a.send = async (_cid, d) => { a.drafts.push(d); throw new Error('offline') }
         await h.send({ body: { text: 'hello' } }).catch(() => {})
-        const failed = h.messages[0]
-        expect(failed.status).toBe('failed')
-        a.emit({ id: 'm_x', conversationId: 'conv1', author: me, body: { text: 'other' }, ts: 9, meta: { clientId: failed._clientId } })
-        expect(h.messages).toHaveLength(2)
-        expect(h.messages.find((m) => m.status === 'failed').body.text).toBe('hello')
+        expect(h.messages[0].status).toBe('failed')
+        const cid = a.drafts[a.drafts.length - 1].clientId
+        a.emit({ id: 'm_srv', conversationId: 'conv1', author: me, body: { text: 'hello' }, ts: 9, meta: { clientId: cid } })
+        expect(h.messages).toHaveLength(1)
+        expect(h.messages[0].id).toBe('m_srv')
+        expect(h.messages[0].status).not.toBe('failed')
+        expect(h.messages[0].statusReason).toBeUndefined()
+        expect(h.messages[0]._optimistic).toBeFalsy()
     })
 })
 
@@ -226,6 +229,20 @@ describe('$chat own echo still claims its pending bubble', () => {
         await tick()
         expect(h.messages).toHaveLength(2)
         expect(h.messages.find((m) => m.id === 'm_new').body.text).toBe('hello')
+        a.ack('m_new')
+        await sending
+        expect(h.messages.map((m) => m.id).sort()).toEqual(['m_new', 's1'])
+    })
+
+    it('aggregate: backfill page with our clientId before the ack claims the row', async () => {
+        const a = adapter({ seed: [seedMsg('s1', 'c1')], ackConversationId: 'c1' })
+        const h = await open(a, 'agg:p1', { aggregate: true })
+        const sending = h.send({ body: { text: 'hello' } })
+        a.load = async () => ({ messages: [echo(a, 'c1')] })
+        a.gap({ since: 's1' })
+        await tick()
+        expect(h.messages).toHaveLength(2)
+        expect(h.messages.find((m) => m.id === 'm_new')._optimistic).toBeFalsy()
         a.ack('m_new')
         await sending
         expect(h.messages.map((m) => m.id).sort()).toEqual(['m_new', 's1'])
