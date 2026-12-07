@@ -177,6 +177,18 @@ describe('$chat old messages never claim a pending bubble', () => {
         expect(h.messages[0].statusReason).toBeUndefined()
         expect(h.messages[0]._optimistic).toBeFalsy()
     })
+
+    it('an echo that reports its own failure keeps its reason', async () => {
+        const a = adapter()
+        const h = await open(a)
+        a.send = async (_cid, d) => { a.drafts.push(d); throw new Error('offline') }
+        await h.send({ body: { text: 'hello' } }).catch(() => {})
+        const cid = a.drafts[a.drafts.length - 1].clientId
+        a.emit({ id: 'm_srv', conversationId: 'conv1', author: me, body: { text: 'hello' }, ts: 9, status: 'failed', statusReason: 'window', meta: { clientId: cid } })
+        expect(h.messages).toHaveLength(1)
+        expect(h.messages[0].status).toBe('failed')
+        expect(h.messages[0].statusReason).toBe('window')
+    })
 })
 
 describe('$chat own echo still claims its pending bubble', () => {
