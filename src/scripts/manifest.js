@@ -1941,8 +1941,10 @@ function routeConditionsMatch(routeCondition, normalizedPath, matches) {
 		return readings.every(codes => routeConditionsMatch(condition, path, (p, c) => routePathMatches(p, c, codes)) === false);
 	}
 
-	// Until Alpine starts, hide what it will decide on: x-show and :hidden inside an x-data scope, outside x-ignore; never on prerendered pages
-	const PENDING_RULE = ':root:not(:has(meta[name="manifest:prerendered"][content="1"])) :is([x-show], [x-show\\.important], [\\:hidden], [x-bind\\:hidden]):is([x-data], [x-data] *):not([x-ignore], [x-ignore] *) { display: none !important }';
+	// Until Alpine starts, hide what it will decide on: x-show and :hidden inside an x-data scope, outside x-ignore; never on prerendered pages.
+	// No :has() on :root: Chrome keeps its invalidation flags after the rule is gone, so every later DOM change restyles all ancestors
+	const PRERENDERED = 'meta[name="manifest:prerendered"][content="1"]';
+	const PENDING_RULE = ':is([x-show], [x-show\\.important], [\\:hidden], [x-bind\\:hidden]):is([x-data], [x-data] *):not([x-ignore], [x-ignore] *) { display: none !important }';
 	let pendingStyle = null;
 	const LAST_RESORT_MS = 10000;
 	let releaseOnLoad = null, armLastResort = null, lastResortTimer = null;
@@ -1961,11 +1963,20 @@ function routeConditionsMatch(routeCondition, normalizedPath, matches) {
 		if (tag && tag.tagName === 'SCRIPT' && (tag.src || '').includes('alpinejs') && !tag.hasAttribute('data-mnfst-loading')) releaseParseHides();
 	}
 	function holdUntilAlpine() {
-		if (window.__manifestRender === true || !document.head || window.Alpine) return;
+		if (window.__manifestRender === true || !document.head || window.Alpine || document.querySelector(PRERENDERED)) return;
 		if (alpineTagAhead()) { alpineAbsent = true; return; }
 		pendingStyle = document.createElement('style');
 		pendingStyle.textContent = PENDING_RULE;
 		document.head.appendChild(pendingStyle);
+		// A prerendered page's meta can follow the loader in the head: check again when the body starts, before it paints
+		if (!document.body) {
+			const headParsed = new MutationObserver(() => {
+				if (!document.body) return;
+				headParsed.disconnect();
+				if (pendingStyle && document.querySelector(PRERENDERED)) releaseUntilAlpine();
+			});
+			headParsed.observe(document.documentElement, { childList: true });
+		}
 		document.addEventListener('alpine:initialized', releaseUntilAlpine, { once: true });
 		document.addEventListener('error', onScriptError, true);
 		// Last resort, so the rule never outlives the boot: a start event missed, or no Alpine well after parsing

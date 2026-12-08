@@ -94,6 +94,7 @@ const PAGES = {
   tabsOnly: page({ modules: ' data-modules="tabs"' }),
   noTabs: page({ modules: ' data-modules="tooltips"' }),
   prerendered: page({ meta: '<meta name="manifest:prerendered" content="1">', body: PRERENDERED_BODY }),
+  prerenderedLate: page({ body: PRERENDERED_BODY }).replace('</script>\n</head>', '</script><meta name="manifest:prerendered" content="1">\n</head>'),
   large30k: page({ modules: ' data-modules="tooltips"', body: large(30000) }),
   large60k: page({ modules: ' data-modules="tooltips"', body: large(60000) }),
   large60kPlain: page({ modules: ' data-modules="tooltips"', body: large(60000, false) }),
@@ -128,10 +129,10 @@ async function run(kind) {
   const errors = []; p.on('pageerror', e => errors.push(e.message))
   await p.evaluateOnNewDocument((ids) => {
     window.__frames = []; window.__lcp = 0
-    // Document-wide observers started before the document is parsed
+    // Document-wide (subtree) observers started before the document is parsed; a childList-only watch on <html> sees just head and body
     window.__earlyObservers = 0
     const observe = MutationObserver.prototype.observe
-    MutationObserver.prototype.observe = function (target, opts) { if (document.readyState === 'loading' && target === document.documentElement) window.__earlyObservers++; return observe.call(this, target, opts) }
+    MutationObserver.prototype.observe = function (target, opts) { if (document.readyState === 'loading' && target === document.documentElement && opts && opts.subtree) window.__earlyObservers++; return observe.call(this, target, opts) }
     document.addEventListener('alpine:init', () => { window.__alpineAt = performance.now() })
     document.addEventListener('DOMContentLoaded', () => { window.__dcl = performance.now() })
     new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__lcp = Math.round(e.startTime) }).observe({ type: 'largest-contentful-paint', buffered: true })
@@ -251,6 +252,8 @@ for (const [name, d] of [['slowAlpine', SCENARIOS.slowAlpine], ['slowModules', S
 delay = SCENARIOS.slowModules
 const pre = await run('prerendered')
 check(pre.per.main.first && pre.per.plain.first && !pre.per.xs.frames && pre.cloaked.length === 0, 'prerendered: baked state from the first frame, never cloaked', { per: pre.per, cloaked: pre.cloaked })
+const late = await run('prerenderedLate')
+check(late.per.main.first && late.per.plain.first && !late.per.xs.frames && late.cloaked.length === 0, 'prerendered, meta after the loader: baked state from the first frame', { per: late.per, cloaked: late.cloaked })
 if (LARGE) {
   delay = SCENARIOS.fast
   for (const kind of ['large30k', 'large60k', 'large60kPlain', 'large30kRouter', 'large60kRouter']) {
