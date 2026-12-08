@@ -94,6 +94,7 @@
         const _participants = new Map();  // id -> participant
         const _typing = new Map();        // id -> participant
         let cursorOlder = null, cursorNewer = null, lastSeen = null, unsub = null;
+        let openGen = 0;                  // bumped by close() and reset(): a load that lands after either is dropped
 
         const state = A.reactive({
             messages: [], participants: [], me: null, typing: [],
@@ -248,7 +249,7 @@
         // Scope change / logout: drop the window, go idle (the app re-opens for the new scope)
         function reset() {
             try { unsub && unsub(); } catch (_) { }
-            unsub = null; landed = false;
+            unsub = null; landed = false; openGen++;
             _msgs.length = 0; _byId.clear(); _byExt.clear(); _participants.clear(); _typing.clear();
             cursorOlder = null; cursorNewer = null; lastSeen = null;
             state.stale = false; state.live = false; state.status = 'idle'; state.error = null; state.atStart = false; state.atEnd = false;
@@ -258,6 +259,7 @@
         if (P() && !isAggregate && opts.persistWindow !== false) detach = P().attach(conversationId, { snapshot, reset, hydrate: hydrateWindow, stale: () => state.stale, count: () => _msgs.length });
 
         async function open() {
+            const gen = ++openGen;
             state.status = 'loading';
             if (detach) {
                 const known = P().peek(conversationId);   // re-open or handle swap: window already in memory, no read to lose the race
@@ -269,6 +271,8 @@
                 state.me = adapter.identity ? adapter.identity() : null;
                 if (state.me) seenAuthor(state.me);
                 const res = await adapter.load(conversationId, opts.around ? { around: opts.around } : undefined);
+                // Closed or reset while loading: subscribing now would leave a live connection nothing can stop
+                if (gen !== openGen) return;
                 landed = true;
                 if (state.stale) reconcile(res); else ingestLoad(res);
                 if (adapter.subscribe) { unsub = adapter.subscribe(conversationId, handlers); state.live = true; }
@@ -277,7 +281,7 @@
                 // transition flush; one macrotask commit re-triggers any effect
                 // whose mid-transition run raced it.
                 setTimeout(() => commit(), 0);
-            } catch (e) { state.status = 'error'; state.error = String(e && e.message || e); }
+            } catch (e) { if (gen === openGen) { state.status = 'error'; state.error = String(e && e.message || e); } }
         }
 
         async function send(draft) {
@@ -360,7 +364,7 @@
             loadReplies: (parentId) => adapter.loadReplies && adapter.loadReplies(conversationId, parentId),
             loadReactions: (id) => adapter.loadReactions && adapter.loadReactions(conversationId, id),
             clearRehome: () => { state.lastRehome = null; },
-            close() { try { unsub && unsub(); } catch (_) { } if (detach) { detach(); detach = null; } }
+            close() { openGen++; try { unsub && unsub(); } catch (_) { } unsub = null; state.live = false; if (detach) { detach(); detach = null; } }
         };
         open();
         return handle;
