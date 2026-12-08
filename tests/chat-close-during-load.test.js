@@ -14,8 +14,9 @@ import { fileURLToPath } from 'url'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const STORE_SRC = readFileSync(path.join(__dirname, '../src/scripts/chat/manifest.chat.store.js'), 'utf8')
 
-function loadStore() {
+function loadStore(persist) {
     const win = { Alpine: { reactive: (o) => o } }
+    if (persist) win.ManifestChatPersist = persist
     const ctx = { window: win, console, Promise, Object, Array, Map, Set, Number, Date, JSON, setTimeout, queueMicrotask, isNaN, performance, crypto: { randomUUID: () => webcrypto.randomUUID(), getRandomValues: (a) => webcrypto.getRandomValues(a) } }
     ctx.globalThis = ctx
     vm.runInNewContext(STORE_SRC, ctx)
@@ -30,7 +31,7 @@ function adapter() {
     const a = {
         live: 0, made: 0,
         load: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
-        subscribe: () => { a.live++; a.made++; let done = false; return () => { if (!done) { done = true; a.live-- } } },
+        subscribe: (cid, handlers) => { a.handlers = handlers; a.live++; a.made++; let done = false; return () => { if (!done) { done = true; a.live-- } } },
         identity: () => ({ id: 'me' }),
         land: (i = 0) => pending[i].resolve({ messages: [] }),
         fail: (i = 0) => pending[i].reject(new Error('offline')),
@@ -89,5 +90,29 @@ describe('chat handle closed during its first load', () => {
         await tick()
         expect(h.status).not.toBe('error')
         expect(h.error).toBe(null)
+    })
+
+    it('a late connection signal does not mark a closed handle live', async () => {
+        const store = loadStore()
+        const a = adapter()
+        const h = store.createHandle(a, 'c1')
+        a.land()
+        await tick()
+        h.close()
+        a.handlers.onConnection(true)
+        expect(h.live).toBe(false)
+    })
+
+    it('a scope reset during the first load never subscribes', async () => {
+        let hooks = null
+        const persist = { attach: (id, hk) => { hooks = hk; return () => {} }, peek: () => null, hydrate: () => Promise.resolve(null), opened: () => {}, touch: () => {}, anyStale: () => false }
+        const store = loadStore(persist)
+        const a = adapter()
+        const h = store.createHandle(a, 'c1')
+        hooks.reset()
+        a.land()
+        await tick()
+        expect(a.made).toBe(0)
+        expect(h.status).toBe('idle')
     })
 })
