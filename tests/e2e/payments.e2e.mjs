@@ -113,7 +113,7 @@ async function main() {
             btn.click()
             await new Promise((res) => setTimeout(res, 300))
             t('x-pay directive initiates on click', nav[1] === 'https://pay.example.com/c/dir', nav[1])
-            t('x-pay clears aria-busy', !btn.hasAttribute('aria-busy'))
+            t('x-pay holds aria-busy while the redirect navigates', btn.getAttribute('aria-busy') === 'true')
             return out
         })
         const qa = { results, pass: results.filter((r) => r.pass).length, fail: results.filter((r) => !r.pass).length }
