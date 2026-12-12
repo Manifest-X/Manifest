@@ -1554,3 +1554,254 @@ immediately found two more parser bugs (hex-escaped leading-digit classes like
 `2xl:`, and quotes inside arbitrary values truncating the class scan).
 **Law: parsers are tested against published artefacts, never hand-written
 fixtures** — three separate coverage bugs shipped past fixtures that passed.
+
+## 16. P8 — suspended subtrees: closed containers pause their effects (decided 2026-12-11)
+
+**Status: DECIDED (design), nothing built.** Origin: WORK.md "hidden-but-mounted
+subtrees keep every effect live". It weighed two options: (a) make combobox
+and dropdown option sources lazy until open and suspended while closed, or
+(b) a general primitive that pauses effects in an inactive subtree. Playcom measured 140–645 ms per realtime
+event from a closed combobox's `x-for` and fixed it by hand (open-gating the
+`x-for` expression). P2 covers a closed container until its first open; after
+that it is keep-alive, and so are the up-to-48 prewarmed containers nobody has
+opened. Every binding inside them re-runs on every landing.
+
+### Decision
+
+Keep-alive becomes **keep-alive, suspended**. P2's lifecycle gains a third
+state: *stashed → rendered (live) ⇄ suspended*. When a deferred container
+closes (and right after a prewarm render), every Alpine effect in its subtree
+is **paused**. When it opens, they **resume** and run once, before paint, with
+whatever changed while closed. Same containers, same open signals, same
+modifiers as P2. One new modifier (`x-defer.live`) opts out. The combobox
+uses the same mechanism through a cooperative API for its option source:
+that source is a P2 container, but the user never opens it, because the
+combobox renders a separate generated menu. So the one best way is "closed means
+paused", and it lives in the defer module. It is not a second directive and
+not a per-plugin trick.
+
+### Why this is feasible without patching Alpine
+
+§6 says Alpine's scheduler can't be patched, and that still holds. But
+suspension doesn't need the scheduler. Checked against the pinned 3.17.5
+build (`node_modules/alpinejs/dist/module.esm.js`; the CDN build bundles the
+same code):
+
+1. Alpine bundles `@vue/reactivity` 3.5. Its `ReactiveEffect` has native
+   `pause()` / `resume()` (flag 64). A trigger while paused only records
+   the effect in a WeakSet. `resume()` re-triggers it **once** if anything
+   changed, through the effect's own scheduler, which is Alpine's
+   `queueJob`. So the flush on reactivation is Alpine's normal flush, with
+   its depth sort (structural `x-for`/`x-if` parents run first) and its
+   `dequeueJob` of clones destroyed mid-flush.
+2. Every directive effect is element-bound. `elementBoundEffect` adds the
+   runner to `el._x_effects` and removes it on cleanup. The runner is
+   Vue's `ReactiveEffectRunner`, so `runner.effect` is the instance with
+   `pause`/`resume`. P2 already reads Alpine element expandos
+   (`_x_currentIfEl`).
+3. Spike (happy-dom, real Alpine 3.17.5, throwaway): an `x-text` and a keyed
+   `x-for` were paused under a panel. Five state changes left the DOM
+   untouched (3 rows). One `resume` sweep produced the final state in one
+   flush (8 rows, correct text).
+
+Rejected route: replacing the engine through `Alpine.setReactivityEngine`
+(§6). It would bundle a second `@vue/reactivity` copy and bring loader
+ordering risk, and the bundled engine already has the primitive.
+
+### Mechanics sketch (`manifest.defer.js`)
+
+- `pauseTree(root)`: walk `root`'s element descendants and call
+  `r.effect.pause()` for every runner in `e._x_effects`. Two things are
+  skipped. `root` itself, because the container's own
+  `x-show`/`:class`/open wiring must stay live. And `rec.summary` with its
+  subtree, because a closed `<details>` still shows its summary (P2 keeps it
+  out of the stash for the same reason). Follow `template._x_teleport` into
+  teleported content. Add `root` to the `suspended` set.
+  On 3.17.5, directive effects run synchronously inside `initTree`, so after
+  a prewarm render `pauseTree` can run as soon as `initTree` returns, with no
+  `nextTick` needed.
+- `resumeTree(root)`: re-walk the **live** DOM. Never use a cached runner
+  list: a runner stopped while paused would run its raw `fn` untracked on
+  `resume`. Skip any nested container that is itself still suspended. Call
+  `resume()`.
+- **`resumeTree` is always scheduled with `queueMicrotask`. There are no
+  exceptions, including event and observer callbacks.** `resume()` queues
+  the effect with `queueJob`. During a flush, Alpine drops a job that is
+  already in the run part of the queue (`queue.includes`, the §6 swallow),
+  so that update would be lost. No caller can rule out being inside a
+  flush, and plugin code can't detect one: `beforetoggle` fires
+  synchronously from `showPopover()`, which an effect or `$watch` may call.
+  A microtask always runs after the current flush finishes, and still
+  before paint, so this costs nothing visible. It applies to `beforetoggle`,
+  `toggle`, the `hidden`/`open`/style observers and `manifest:route-activate`
+  alike.
+- Triggers: suspend on the same close signals `.discard` uses today
+  (popover `toggle` closed, `<details>`/`<dialog>` close, `hidden` added, a
+  tab panel hidden, an explicit `x-defer` x-show container hidden), and
+  right after a prewarm render. Resume on the open signals that call
+  `render()` now. `render()` on an already-rendered record becomes "resume
+  if suspended".
+- Late inits under a suspended subtree (a live global effect or plugin
+  `initTree` inserting nodes into a paused pane): the module keeps a Set of
+  suspended roots. Each root is registered together with its
+  `template._x_teleport` targets, because a teleported clone is not a DOM
+  descendant of its root. While the Set is non-empty, the existing
+  interceptor checks each initializing element against it with
+  `root.contains(el)` and collects matches. A matching element is
+  re-paused with **`repauseTree(el)`**, a separate walk that **includes
+  `el` itself**. `pauseTree` skips its root, so reusing it would leave the
+  inserted element's own bindings live. The matches are deduped per
+  microtask to the top-most inserted nodes (drop any whose ancestor is
+  already collected), so one 100-row insert costs one walk per row, not one
+  per element, and walks never overlap. The pass runs in that microtask,
+  after the inserting `initTree` has finished.
+  Limit: `contains` does not cross shadow roots. Content inside a shadow
+  root under a suspended container is not re-paused on late insert; it is
+  still paused by the next close sweep, and `pauseTree` itself does not
+  descend into shadow roots either. Manifest components render in light DOM,
+  so this is documented rather than solved. This is free only when nothing is
+  suspended. Once prewarmed containers are suspended, the Set is usually
+  non-empty, and every later init pays one `contains` per suspended root.
+  That is cheap, but P8.1 must measure it on the probe's dynamic-insert
+  paths (an `x-for` landing 100 rows with ~48 suspended roots). If it shows
+  up, index the check by the element's nearest stashed or deferred ancestor.
+- Fail open: if `runner.effect?.pause` is not a function (a future Alpine
+  pin with a different engine), suspension is a no-op and behaviour is
+  today's. A unit test asserts the shape against the pinned Alpine, so a pin
+  bump that breaks it fails CI (CLAUDE.md "Alpine version").
+- API: the only plugin API is `ManifestDefer.hold(el)` / `release(el)`
+  (the hold count, see Combobox below) and `isSuspended(el)`.
+  `pauseTree`/`resumeTree`/`repauseTree` are internal, so one state has one
+  public door. `stats().suspended`. Flag during soak:
+  `data-defer-suspend` on the loader or `ManifestDeferConfig.suspend = true`.
+  `data-defer="off"` kills it with the rest.
+
+### Combobox (option (a), built on the primitive)
+
+The source is usually an authored `<menu popover>` with an `x-for` over `$x`.
+That makes it a P2 container: `readOptions` already calls
+`ManifestDefer.isPending`/`render` on it (`manifest.combobox.js` 104–106),
+and the combobox also sets `display:none` on it. The user never opens it,
+because the combobox shows its own generated listbox, and it stays live
+after its first render. Each landing re-runs its `x-for`, then the source
+MutationObserver runs `reread()` (clone + strip every row, rebuild the
+listbox, re-render chips). That is Playcom's 140–645 ms.
+With P8 the combobox holds `src` while its generated menu is open (a hold in
+`openMenu()`, released on close), so the source is suspended whenever no
+field is using it.
+
+**Who controls the pause state.** Several comboboxes can share one source by
+id, and the source is a P2 record of its own. So `ManifestDefer` keeps a
+per-record **hold count**. `ManifestDefer.hold(el)` / `release(el)` are the
+cooperative API, and the existing open signals count as one hold. The
+source's effects run while the count is above zero, and the record suspends
+when it drops back to zero. A combobox takes a hold on open and releases it
+on close, so two fields sharing a source never pause each other mid-open.
+A peek (below) is a short hold. P2's own render/stash logic stays the
+source's owner. Holds only decide whether a rendered source is live or
+suspended. While suspended, the source doesn't mutate, so
+`reread()` doesn't fire. On open, resume and await `Alpine.nextTick`; the
+observer then delivers one coalesced `reread`, and `filter()` runs on the
+fresh list. The combobox's own model/locked effects are global
+`Alpine.effect`s (not element-bound), so they stay live and chips keep
+tracking `x-model`. However, **rich chips** cloned from the source's
+`[data-chip]` rows show the snapshot from the last `reread`, so a bound
+colour or text inside a chip goes stale while the source is suspended. That
+is acceptable for P8.2 (it refreshes on open or on a peek), but it must be
+documented. If it matters in practice, the chip-change path can take a peek.
+
+**Label resolution (Playcom's "label-as-value" fragility).** `labelFor(v)`
+falls back to `String(v)` when no option matches yet (async `$x` labels, or a
+suspended source). For a single field that raw value is written into the
+editor as if it were the label, and it is never marked as provisional. Fix
+with the same work: a selection whose label did not resolve is flagged
+`unresolved`. A model value that misses the current options triggers a
+one-shot **peek** (resume the source, one flush, `reread`, re-suspend),
+throttled to one per flush. Every `reread` re-resolves flagged selections,
+and an unresolved display string is never committed back as typed text.
+
+### What it costs
+
+- A subtree walk on each close and open: about one `querySelectorAll('*')`
+  plus a Set iteration. That is ~2.5k elements for a 243-row menu, low single
+  ms, against hundreds of ms per landing today.
+- Opening pays the accumulated work once (one `x-for` reconcile, not N). It
+  sits inside the existing ≤100 ms first-open budget and is measured by the
+  `menu-open` probe scenario.
+- Semantic change, to document plainly. While closed:
+  - `x-effect` side effects, `x-init`-started intervals that read reactive
+    state through bindings, and `x-model`/`:value` mirrors in the subtree
+    stop updating until reopen.
+  - DOM read from outside (`$refs` text, `querySelector`, form data of bound
+    hidden inputs) is as of close.
+  - Suspension covers element-bound effects only, meaning directive effects
+    in `_x_effects`. Global effects keep running inside a closed container:
+    `$watch`, `$computed` consumers outside it, and the plugins that call
+    `Alpine.effect` directly (charts, colorpicker, datepicker, combobox).
+    Their per-landing cost is not removed by P8. Moving them onto
+    element-bound effects, or teaching them `ManifestDefer.isSuspended`, is
+    per-plugin follow-up, done only when a profile shows it matters.
+  This is why it soaks behind a flag before it becomes the default, as
+  route deferral did (§11.5).
+
+### Rejected alternatives
+
+- **Combobox-only laziness (option (a) alone).** It fixes one consumer.
+  The next Playcom hit would be a closed dialog, tab or menu holding a
+  realtime list. The combobox still gets its fix, through the general
+  primitive.
+- **Teardown on close (`.discard` by default).** It loses keep-alive
+  state, and re-initializing a 243-row menu on every open costs ~55 ms+.
+  It stays an opt-in.
+- **Author open-gating (`x-for="o in open ? list : []"`).** That is
+  Playcom's hand fix. It works, but it is per-site and rebuilds rows on
+  every open. It becomes deleted code.
+- **Gating in the evaluator (`setEvaluator`, expressions short-circuit
+  while hidden).** An effect that returns early tracks no dependencies, so
+  it never re-triggers on reopen and stays stale for good.
+- **Replacement reactivity engine / scheduler (§6).** It has the risks
+  above and isn't needed.
+- **`content-visibility` / CSS.** It only affects paint. Bindings still run.
+
+### Open questions
+
+1. Default-on after one clean Playcom soak, or keep it opt-in for explicit
+   `x-defer` on `x-show` (where hidden state is more often load-bearing)?
+   Proposal: default-on for the automatic containers, explicit `x-show`
+   stays opt-in because it already requires `x-defer`.
+2. `x-effect` inside a closed container. Leave it paused (consistent, and
+   `.live` exists), or exempt it by re-registering the `effect` directive to
+   tag its runner? Proposal: paused, documented.
+3. Forms. On `submit`/`formdata` capture, resume any suspended subtree
+   inside the form synchronously (`Alpine.disableEffectScheduling`) so
+   submitted values are current? Only if the soak finds a real case.
+4. Should inactive keep-alive **routes** (§11.5) suspend on leave? This
+   is the natural extension and probably the largest win (pages visited once
+   keep running today). Same flag, same soak, own acceptance pass.
+5. With warm containers suspended, `PREWARM_CAP` (48) is mostly a memory
+   bound. Re-measure before raising it.
+
+### Out of scope here (filed as their own items): chat store
+
+Two chat-store costs, unrelated to visibility:
+- `commit()` re-clones every message (`Object.assign` of the message and its
+  body) on every change, so a keyed `x-for` re-evaluates every row's bindings
+  for one streamed token or receipt.
+- The shared `rev().n` bump re-runs every chat effect on every handle.
+
+The fix direction is structural sharing: cache snapshots by id and re-clone
+only messages touched since the last commit. Bump a **per-handle** revision
+for list getters, and keep the global `$chat.version` only as the explicit
+pin. The global bump is the §6 swallow mitigation, so narrowing it needs the
+swallow regression (`reference_alpine_scheduler_swallow`) as its gate. P8
+helps chat only when the pane is closed.
+
+### Follow-up implementation items
+
+| # | Item | Close criteria |
+|---|---|---|
+| P8.1 | Suspension in `manifest.defer.js` behind `data-defer-suspend`: pause/resume sweep, close/open triggers, suspend after prewarm, late-init re-pause, teleport-target registration, `repauseTree` (element included, top-most dedupe), always-microtask resume, nested skip, fail-open, `hold/release/isSuspended` as the only plugin API, `.live`, `stats().suspended` | happy-dom tests on real Alpine: paused bindings untouched across N changes; one flush on open with final state; nested and teleport cases; destroyed-while-paused clone never runs; `<details>` summary stays live while closed; resume requested from inside a flush (including `beforetoggle` from a `showPopover()` called in an effect) is deferred and the update is not dropped (swallow regression); a late-inserted element's own bindings are paused; a teleported late insert is re-paused; pin-shape assertion; late-init `contains` cost measured on a 100-row landing with ~48 suspended roots. Probe: landing cost with closed menus ≈ 0 while closed; `menu-open` ≤100 ms. Real-Chrome check on `/perf`, `/dropdowns`, `/combobox` |
+| P8.2 | Combobox: hold/release on the shared source (hold count), resume and one `reread` on open, `unresolved` labels plus throttled peek, never commit an unresolved display | Tests: no `reread` while closed under source churn; two comboboxes sharing one source never suspend it while either is open; label resolves after async landing (closed and open); single-field blur does not commit raw value. Playcom's hand gate reverted on an A/B branch with per-event cost at parity or better |
+| P8.3 | Playcom soak with the flag on, then the default-on decision (open question 1) and docs (x-defer article: lifecycle, `.live`, the semantic list) | Soak table (boot / idle / per-landing / menu-open) captured; no stale-on-open reports; Andrew's go for default-on |
+| P8.4 | Route suspension on leave (open question 4), same flag | Activation paints complete and current on every Playcom top-level route; idle landing cost with N visited routes flat |
+| P8.5 | Chat store: per-message structural sharing in `commit()`; per-handle revision | Streaming one message re-runs only that row's bindings (counted in a test); swallow regression test still green; Playcom chat A/B |
