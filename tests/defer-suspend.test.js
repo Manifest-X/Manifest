@@ -378,6 +378,26 @@ describe('an open container whose home is suspended', () => {
         await settle()
     })
 
+    it('(g) an element paused while plain that later gains popover resumes with its container', async () => {
+        mount(`<div x-data><div hidden id="hg"><p>home</p><menu id="hg-m" :data-n="S.n"><li id="hg-li" x-text="S.n"></li></menu></div></div>`)
+        const home = $('#hg')
+        home.removeAttribute('hidden')
+        await settle()
+        home.setAttribute('hidden', '')
+        await settle()
+        S.n = 70
+        await settle()
+        const m = $('#hg-m')
+        expect(m.getAttribute('data-n')).toBe('10')
+        m.setAttribute('popover', '')
+        home.removeAttribute('hidden')
+        await settle()
+        expect(m.getAttribute('data-n')).toBe('70')
+        expect($('#hg-li').textContent).toBe('70')
+        S.n = 10
+        await settle()
+    })
+
     it('(c) isSuspended is false for an open container and its content', async () => {
         mount(homeHtml('hc'))
         const home = $('#hc')

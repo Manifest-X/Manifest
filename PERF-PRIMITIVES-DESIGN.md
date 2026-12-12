@@ -1678,6 +1678,9 @@ ordering risk, and the bundled engine already has the primitive.
   at runtime takes effect only on each container's next open or close (soak flag).
   Popovers and dialogs without a defer record (`x-defer.off`, open at init,
   plugin-owned) are boundaries: a closed container around them never pauses them.
+  So a plain, non-deferred popover nested in a closed panel stays live, as on
+  master, giving up that suspension. Resume still walks into them, so an element
+  paused while plain that later gains `popover` resumes with its container.
 
 ### Combobox (option (a), built on the primitive)
 
