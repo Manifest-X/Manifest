@@ -1,0 +1,351 @@
+/**
+ * @vitest-environment happy-dom
+ *
+ * P8.1 suspended subtrees (PERF-PRIMITIVES-DESIGN.md §16) on real Alpine:
+ * closed defer containers pause their element-bound effects and resume once on open.
+ * Popover polyfill: beforetoggle fires synchronously, toggle in a later task (as in browsers).
+ */
+import { readFileSync } from 'fs'
+import { describe, it, expect, beforeAll } from 'vitest'
+import path from 'path'
+import { fileURLToPath } from 'url'
+import Alpine from 'alpinejs'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+const openPopovers = new WeakSet()
+const origMatches = Element.prototype.matches
+const fire = (el, type, oldState, newState) => el.dispatchEvent(Object.assign(new Event(type), { oldState, newState }))
+HTMLElement.prototype.showPopover = function () {
+    if (openPopovers.has(this)) return
+    fire(this, 'beforetoggle', 'closed', 'open')
+    openPopovers.add(this)
+    setTimeout(() => fire(this, 'toggle', 'closed', 'open'))
+}
+HTMLElement.prototype.hidePopover = function () {
+    if (!openPopovers.has(this)) return
+    fire(this, 'beforetoggle', 'open', 'closed')
+    openPopovers.delete(this)
+    setTimeout(() => fire(this, 'toggle', 'open', 'closed'))
+}
+Element.prototype.matches = function (sel) {
+    if (sel === ':popover-open') return openPopovers.has(this)
+    return origMatches.call(this, sel)
+}
+
+window.__manifestLoaderStarted = true
+window.Alpine = Alpine
+window.ManifestDeferConfig = { suspend: true }
+// Expression globals resolve on globalThis; n never 0 (happy-dom renders textContent = 0 as empty)
+const S = globalThis.S = Alpine.reactive({ n: 10, list: ['a', 'b', 'c'], go: false })
+const runs = {}
+globalThis.count = (k, v) => { runs[k] = (runs[k] || 0) + 1; return v }
+
+await import(/* @vite-ignore */ 'data:text/javascript,' + encodeURIComponent(
+    readFileSync(path.join(__dirname, '../src/scripts/manifest.defer.js'), 'utf8')
+))
+
+const D = window.ManifestDefer
+const tick = () => new Promise((r) => setTimeout(r, 0))
+const settle = async (n = 3) => { for (let i = 0; i < n; i++) await tick() }
+
+function mount(html) {
+    const host = document.createElement('div')
+    host.innerHTML = html
+    document.body.appendChild(host)
+    Alpine.initTree(host)
+    return host
+}
+const $ = (sel) => document.querySelector(sel)
+
+beforeAll(() => { Alpine.start() })
+
+describe('suspension: closed containers pause their subtree', () => {
+    it('leaves paused bindings untouched across N changes, then flushes once with the final state on open', async () => {
+        mount(`<div x-data><menu popover id="p1"><span id="p1s" x-text="count('p1s', S.n)"></span><template x-for="i in S.list" :key="i"><li x-text="count('p1row', i + S.n)"></li></template></menu></div>`)
+        const p = $('#p1')
+        p.showPopover()
+        await settle()
+        expect($('#p1s').textContent).toBe('10')
+        p.hidePopover()
+        await settle()
+        expect(D.isSuspended(p)).toBe(true)
+        expect(D.isSuspended($('#p1s'))).toBe(true)
+        const spanRuns = runs.p1s, rowRuns = runs.p1row
+        for (let i = 1; i <= 5; i++) { S.n = i; S.list = [...S.list, 'x' + i]; await settle(1) }
+        expect($('#p1s').textContent).toBe('10')
+        expect(p.querySelectorAll('li').length).toBe(3)
+        expect(runs.p1s).toBe(spanRuns)
+        expect(runs.p1row).toBe(rowRuns)
+        p.showPopover()
+        await settle()
+        expect(D.isSuspended(p)).toBe(false)
+        expect($('#p1s').textContent).toBe('5')
+        expect(runs.p1s).toBe(spanRuns + 1)
+        expect(p.querySelectorAll('li').length).toBe(8)
+        expect(p.querySelector('li').textContent).toBe('a5')
+        S.list = ['a', 'b', 'c']
+        S.n = 10
+        p.hidePopover()
+        await settle()
+    })
+
+    it('keeps the container itself and a closed <details> summary live', async () => {
+        mount(`<div x-data><details id="d1" :data-n="S.n"><summary id="d1s" x-text="'S' + S.n"></summary><p id="d1p" x-text="S.n"></p></details></div>`)
+        const d = $('#d1')
+        d.setAttribute('open', '')
+        await settle()
+        expect($('#d1p').textContent).toBe('10')
+        d.removeAttribute('open')
+        await settle()
+        expect(D.isSuspended(d)).toBe(true)
+        expect(D.isSuspended($('#d1s'))).toBe(false)
+        S.n = 7
+        await settle()
+        expect($('#d1s').textContent).toBe('S7')
+        expect(d.getAttribute('data-n')).toBe('7')
+        expect($('#d1p').textContent).toBe('10')
+        d.setAttribute('open', '')
+        await settle()
+        expect($('#d1p').textContent).toBe('7')
+        S.n = 10
+        await settle()
+    })
+
+    it('nested: reopening the outer container leaves a still-closed inner one paused', async () => {
+        mount(`<div x-data><details id="o"><summary>o</summary><span id="os" x-text="S.n"></span><div popover id="in"><b id="ib" x-text="S.n"></b></div></details></div>`)
+        const o = $('#o')
+        o.setAttribute('open', '')
+        await settle()
+        const inner = $('#in')
+        inner.showPopover()
+        await settle()
+        expect($('#ib').textContent).toBe('10')
+        inner.hidePopover()
+        o.removeAttribute('open')
+        await settle()
+        S.n = 3
+        await settle()
+        expect($('#os').textContent).toBe('10')
+        expect($('#ib').textContent).toBe('10')
+        o.setAttribute('open', '')
+        await settle()
+        expect($('#os').textContent).toBe('3')
+        expect($('#ib').textContent).toBe('10')
+        expect(D.isSuspended(inner)).toBe(true)
+        inner.showPopover()
+        await settle()
+        expect($('#ib').textContent).toBe('3')
+        inner.hidePopover()
+        S.n = 10
+        await settle()
+    })
+
+    it('teleported content pauses with its container', async () => {
+        mount(`<div id="tgt"></div><div x-data><div popover id="tp"><template x-teleport="#tgt"><i id="ti" x-text="S.n"></i></template></div></div>`)
+        const p = $('#tp')
+        p.showPopover()
+        await settle()
+        expect($('#ti').textContent).toBe('10')
+        p.hidePopover()
+        await settle()
+        expect(D.isSuspended($('#ti'))).toBe(true)
+        S.n = 4
+        await settle()
+        expect($('#ti').textContent).toBe('10')
+        p.showPopover()
+        await settle()
+        expect($('#ti').textContent).toBe('4')
+        p.hidePopover()
+        S.n = 10
+        await settle()
+    })
+
+    it('re-pauses late inserts, including the inserted element itself and a teleported late insert', async () => {
+        mount(`<div id="tgt2"></div><div x-data><div popover id="lp"><div id="lphost"><em>x</em></div></div></div>`)
+        const p = $('#lp')
+        p.showPopover()
+        await settle()
+        p.hidePopover()
+        await settle()
+        const host = $('#lphost')
+        const add = document.createElement('div')
+        add.innerHTML = `<b id="lb" x-text="S.n"><u></u></b><template x-teleport="#tgt2"><s id="ls" x-text="S.n"></s></template>`
+        const b = add.firstElementChild, t = add.lastElementChild
+        host.appendChild(b); host.appendChild(t)
+        Alpine.initTree(b); Alpine.initTree(t)
+        await settle()
+        expect($('#lb').textContent).toBe('10')
+        expect($('#ls').textContent).toBe('10')
+        S.n = 9
+        await settle()
+        expect($('#lb').textContent).toBe('10')
+        expect($('#ls').textContent).toBe('10')
+        p.showPopover()
+        await settle()
+        expect($('#lb').textContent).toBe('9')
+        expect($('#ls').textContent).toBe('9')
+        p.hidePopover()
+        S.n = 10
+        await settle()
+    })
+
+    it('never runs a clone destroyed while paused, nor a stopped runner', async () => {
+        mount(`<div x-data><div popover id="dp"><template x-for="i in S.list" :key="i"><p :id="'dp-' + i" x-text="count('dp-' + i, i + S.n)"></p></template><span id="dps" x-text="count('dps', S.n)"></span></div></div>`)
+        const p = $('#dp')
+        p.showPopover()
+        await settle()
+        p.hidePopover()
+        await settle()
+        const bRuns = runs['dp-b'], sRuns = runs.dps
+        const runner = Array.from($('#dps')._x_effects)[0]
+        S.n = 2
+        S.list = ['a', 'c']
+        await settle()
+        Alpine.release(runner)
+        p.showPopover()
+        await settle()
+        expect($('#dp-b')).toBeNull()
+        expect($('#dp-a').textContent).toBe('a2')
+        expect(runs['dp-b']).toBe(bRuns)
+        expect(runs.dps).toBe(sRuns)
+        p.hidePopover()
+        S.list = ['a', 'b', 'c']
+        S.n = 10
+        await settle()
+    })
+
+    it('swallow regression: a resume requested by beforetoggle from showPopover() inside an effect keeps its update', async () => {
+        globalThis.flip = () => {
+            if (!S.go) return
+            const p = document.getElementById('sw')
+            p.hidePopover()
+            S.n = 2
+            p.showPopover()
+        }
+        mount(`<div x-data><div popover id="sw"><span id="sws" x-text="S.n"></span></div><div x-effect="flip()"></div></div>`)
+        const p = $('#sw')
+        p.showPopover()
+        await settle()
+        S.n = 1
+        S.go = true
+        await settle()
+        expect(openPopovers.has(p)).toBe(true)
+        expect($('#sws').textContent).toBe('2')
+        S.go = false
+        p.hidePopover()
+        S.n = 10
+        await settle()
+    })
+})
+
+describe('suspension API and switches', () => {
+    it('hold keeps a closed container live; release suspends it; stats counts it', async () => {
+        mount(`<div x-data><div popover id="hp"><span id="hs" x-text="S.n"></span></div></div>`)
+        const p = $('#hp')
+        D.hold(p)
+        p.showPopover()
+        await settle()
+        p.hidePopover()
+        await settle()
+        expect(D.isSuspended(p)).toBe(false)
+        S.n = 1
+        await settle()
+        expect($('#hs').textContent).toBe('1')
+        const before = D.stats().suspended
+        D.release(p)
+        expect(D.isSuspended(p)).toBe(true)
+        expect(D.stats().suspended).toBe(before + 1)
+        S.n = 2
+        await settle()
+        expect($('#hs').textContent).toBe('1')
+        D.hold(p)
+        await settle()
+        expect($('#hs').textContent).toBe('2')
+        D.release(p)
+        S.n = 10
+        await settle()
+    })
+
+    it('x-defer.live opts a container out', async () => {
+        mount(`<div x-data><div popover x-defer.live id="lv"><span id="lvs" x-text="S.n"></span></div></div>`)
+        const p = $('#lv')
+        p.showPopover()
+        await settle()
+        p.hidePopover()
+        await settle()
+        S.n = 5
+        await settle()
+        expect(D.isSuspended(p)).toBe(false)
+        expect($('#lvs').textContent).toBe('5')
+        S.n = 10
+        await settle()
+    })
+
+    it('flag off: closing does not pause', async () => {
+        window.ManifestDeferConfig.suspend = false
+        mount(`<div x-data><div popover id="off"><span id="offs" x-text="S.n"></span></div></div>`)
+        const p = $('#off')
+        p.showPopover()
+        await settle()
+        p.hidePopover()
+        await settle()
+        S.n = 6
+        await settle()
+        expect($('#offs').textContent).toBe('6')
+        expect(D.stats().suspend).toBe(false)
+        window.ManifestDeferConfig.suspend = true
+        S.n = 10
+        await settle()
+    })
+
+    it('late-init cost: a 100-row landing with ~48 suspended roots', async () => {
+        const base = D.stats().suspended
+        const menus = Array.from({ length: 48 }, (_, i) => `<div popover id="c${i}"><span x-text="S.n"></span></div>`).join('')
+        mount(`<div x-data>${menus}</div>`)
+        for (let i = 0; i < 48; i++) { const m = $('#c' + i); m.showPopover(); m.hidePopover() }
+        await settle()
+        expect(D.stats().suspended).toBe(base + 48)
+        const L = Alpine.reactive({ rows: [] })
+        globalThis.L = L
+        mount(`<div x-data><template x-for="r in L.rows" :key="r"><div><b x-text="r"></b><i :class="'r' + r"></i></div></template></div>`)
+        const land = async (base) => {
+            const t0 = performance.now()
+            L.rows = Array.from({ length: 100 }, (_, i) => base + i)
+            await settle(1)
+            return performance.now() - t0
+        }
+        const withSuspended = []
+        for (let k = 0; k < 5; k++) { withSuspended.push(await land(k * 1000)); L.rows = []; await settle(1) }
+        window.ManifestDeferConfig.suspend = false
+        for (let i = 0; i < 48; i++) D.hold($('#c' + i))
+        await settle()
+        expect(D.stats().suspended).toBe(base)
+        const without = []
+        for (let k = 0; k < 5; k++) { without.push(await land(100000 + k * 1000)); L.rows = []; await settle(1) }
+        window.ManifestDeferConfig.suspend = true
+        for (let i = 0; i < 48; i++) D.release($('#c' + i))
+        await settle()
+        const med = (a) => a.slice().sort((x, y) => x - y)[2]
+        console.log(`[P8.1] 100-row landing median: ${med(withSuspended).toFixed(1)} ms with 48 suspended roots, ${med(without).toFixed(1)} ms with none`)
+        expect(med(withSuspended)).toBeLessThan(med(without) * 2 + 20)
+    })
+
+    it('suspends right after a prewarm render', async () => {
+        mount(`<div x-data><div popover id="pw"><span id="pws" x-text="S.n"></span></div></div>`)
+        const p = $('#pw')
+        expect(D.isPending(p)).toBe(true)
+        window.dispatchEvent(new Event('manifest:ready'))
+        for (let i = 0; i < 100 && D.isPending(p); i++) await new Promise((r) => setTimeout(r, 25))
+        expect(D.isPending(p)).toBe(false)
+        const r = p.__mnfstDefer
+        expect({ open: r.open, rendered: r.rendered, paused: r.paused }).toEqual({ open: false, rendered: true, paused: true })
+        expect(D.isSuspended(p)).toBe(true)
+        S.n = 8
+        await settle()
+        expect($('#pws').textContent).toBe('10')
+        p.showPopover()
+        await settle()
+        expect($('#pws').textContent).toBe('8')
+    })
+})
