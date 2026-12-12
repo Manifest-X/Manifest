@@ -398,11 +398,13 @@ const resumeFx = (fx) => { if (fx.flags === undefined || fx.flags & 1) fx.resume
 
 // An open nested container (rendered, not paused) keeps its whole subtree live
 const openNested = (e, rec) => { const n = e.__mnfstDefer; return !!n && n !== rec && n.rendered && !n.paused; };
+// A popover or dialog the module doesn't manage can open on its own: never paused by a container around it
+const unmanaged = (e) => !e.__mnfstDefer && (e.tagName === 'DIALOG' || e.hasAttribute('popover'));
 
 function pauseFrom(rec, start) {
     walk(start, (e) => {
         if (e === rec.el) return true;
-        if (e === rec.summary || e.__mnfstDeferLive || openNested(e, rec)) return false;
+        if (e === rec.summary || e.__mnfstDeferLive || openNested(e, rec) || unmanaged(e)) return false;
         eachEffect(e, pauseFx);
     });
 }
@@ -419,7 +421,7 @@ function resume(rec) {
     unsuspend(rec);
     walk(rec.el, (e) => {
         if (e === rec.el) { eachEffect(e, resumeFx); return true; }
-        if (e === rec.summary || e.__mnfstDeferLive) return false;
+        if (e === rec.summary || e.__mnfstDeferLive || unmanaged(e)) return false;
         eachEffect(e, resumeFx);
         const n = e.__mnfstDefer;
         if (n && n !== rec && n.paused) {
@@ -434,15 +436,14 @@ function unsuspend(rec) {
     suspended.delete(rec);
 }
 
-// Nearest suspended container above el (teleports followed back); a .live subtree or a summary is not in scope
 // Nearest suspended container above el (teleports followed back); stops at an open container,
-// a .live subtree, or a summary's own container
+// an unmanaged popover/dialog, a .live subtree, or a summary's own container
 function scopeOf(el) {
     const own = el.__mnfstDefer;
-    if (own && own.rendered && !own.paused) return null;
+    if ((own && own.rendered && !own.paused) || unmanaged(el)) return null;
     let child = el;
     for (let p = el._x_teleportBack || el.parentElement; p; child = p, p = p._x_teleportBack || p.parentElement) {
-        if (p.__mnfstDeferLive) return null;
+        if (p.__mnfstDeferLive || unmanaged(p)) return null;
         const rec = p.__mnfstDefer;
         if (!rec) continue;
         if (rec.rendered && !rec.paused) return null;

@@ -321,6 +321,63 @@ describe('an open container whose home is suspended', () => {
         await settle()
     })
 
+    it('(e) hold on it while it and its home are closed resumes its own bindings', async () => {
+        mount(homeHtml('he'))
+        const home = $('#he')
+        home.removeAttribute('hidden')
+        await settle()
+        const pop = $('#he-pop')
+        pop.showPopover()
+        await settle()
+        pop.hidePopover()
+        home.setAttribute('hidden', '')
+        await settle()
+        S.n = 60
+        await settle()
+        expect(pop.getAttribute('data-n')).toBe('10')
+        D.hold(pop)
+        await settle()
+        expect(pop.getAttribute('data-n')).toBe('60')
+        expect($('#he-s').textContent).toBe('60')
+        D.release(pop)
+        S.n = 10
+        await settle()
+    })
+
+    it('(f) unmanaged teleported popovers (plain x-text, x-defer.off) are never paused by their home', async () => {
+        mount(`<div x-data><div hidden id="hf"><p>home</p>
+            <template x-teleport="body"><div popover id="hf-text" x-text="S.n"></div></template>
+            <template x-teleport="body"><div popover x-defer.off id="hf-off"><span id="hf-off-s" x-text="S.n"></span></div></template>
+        </div></div>`)
+        const home = $('#hf')
+        home.removeAttribute('hidden')
+        await settle()
+        home.setAttribute('hidden', '')
+        await settle()
+        expect(D.isSuspended(home)).toBe(true)
+        const text = $('#hf-text'), off = $('#hf-off')
+        expect(text.__mnfstDefer).toBeFalsy()
+        expect(off.__mnfstDefer).toBeFalsy()
+        text.showPopover(); off.showPopover()
+        S.n = 61
+        await settle()
+        expect(text.textContent).toBe('61')
+        expect($('#hf-off-s').textContent).toBe('61')
+        expect(D.isSuspended(text)).toBe(false)
+        expect(D.isSuspended($('#hf-off-s'))).toBe(false)
+        // Late insert inside an unmanaged popover stays live too
+        const b = document.createElement('b')
+        b.setAttribute('x-text', 'S.n')
+        off.appendChild(b)
+        Alpine.initTree(b)
+        S.n = 62
+        await settle()
+        expect(b.textContent).toBe('62')
+        text.hidePopover(); off.hidePopover()
+        S.n = 10
+        await settle()
+    })
+
     it('(c) isSuspended is false for an open container and its content', async () => {
         mount(homeHtml('hc'))
         const home = $('#hc')

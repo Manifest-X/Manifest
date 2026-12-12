@@ -1674,7 +1674,10 @@ ordering risk, and the bundled engine already has the primitive.
   `pauseTree`/`resumeTree`/`repauseTree` are internal, so one state has one
   public door. `stats().suspended`. Flag during soak:
   `data-defer-suspend` on the loader or `ManifestDeferConfig.suspend = true`.
-  `data-defer="off"` kills it with the rest.
+  `data-defer="off"` kills it with the rest. Flipping `ManifestDeferConfig.suspend`
+  at runtime takes effect only on each container's next open or close (soak flag).
+  Popovers and dialogs without a defer record (`x-defer.off`, open at init,
+  plugin-owned) are boundaries: a closed container around them never pauses them.
 
 ### Combobox (option (a), built on the primitive)
 
