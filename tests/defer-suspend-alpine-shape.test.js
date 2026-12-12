@@ -49,6 +49,7 @@ describe('Alpine pin: effect internals P8 relies on', () => {
         // Paused: a trigger records instead of running
         const before = runs
         fx.pause()
+        expect(fx.flags & 64).toBe(64)
         P.n = 2
         await flush()
         expect(runs).toBe(before)

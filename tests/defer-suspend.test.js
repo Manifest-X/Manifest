@@ -239,6 +239,107 @@ describe('suspension: closed containers pause their subtree', () => {
     })
 })
 
+describe('an open container whose home is suspended', () => {
+    const homeHtml = (id) => `<div x-data><div hidden id="${id}"><p>home</p><template x-teleport="body"><div popover id="${id}-pop" :data-n="S.n"><span id="${id}-s" x-text="S.n"></span></div></template></div></div>`
+
+    it('(a) already rendered: reopening it from elsewhere resumes its own bindings too', async () => {
+        mount(homeHtml('ha'))
+        const home = $('#ha')
+        home.removeAttribute('hidden')
+        await settle()
+        const pop = $('#ha-pop')
+        pop.showPopover()
+        await settle()
+        pop.hidePopover()
+        home.setAttribute('hidden', '')
+        await settle()
+        expect(D.isSuspended(home)).toBe(true)
+        expect(D.isSuspended(pop)).toBe(true)
+        S.n = 42
+        await settle()
+        expect(pop.getAttribute('data-n')).toBe('10')
+        pop.showPopover()
+        await settle()
+        expect($('#ha-s').textContent).toBe('42')
+        expect(pop.getAttribute('data-n')).toBe('42')
+        S.n = 43
+        await settle()
+        expect(pop.getAttribute('data-n')).toBe('43')
+        // Closed again with its home still closed: its own bindings pause with it
+        pop.hidePopover()
+        await settle()
+        S.n = 44
+        await settle()
+        expect(pop.getAttribute('data-n')).toBe('43')
+        expect($('#ha-s').textContent).toBe('43')
+        home.removeAttribute('hidden')
+        await settle()
+        expect(pop.getAttribute('data-n')).toBe('44')
+        expect($('#ha-s').textContent).toBe('43')
+        S.n = 10
+        await settle()
+    })
+
+    it('(b) first render while its home is closed: fresh content stays live', async () => {
+        mount(homeHtml('hb'))
+        const home = $('#hb')
+        home.removeAttribute('hidden')
+        await settle()
+        home.setAttribute('hidden', '')
+        await settle()
+        expect(D.isSuspended(home)).toBe(true)
+        const pop = $('#hb-pop')
+        expect(D.isPending(pop)).toBe(true)
+        pop.showPopover()
+        await settle()
+        S.n = 6
+        await settle()
+        expect($('#hb-s').textContent).toBe('6')
+        expect(pop.getAttribute('data-n')).toBe('6')
+        pop.hidePopover()
+        S.n = 10
+        await settle()
+    })
+
+    it('(d) closing its home while it is open leaves it live', async () => {
+        mount(homeHtml('hd'))
+        const home = $('#hd')
+        home.removeAttribute('hidden')
+        await settle()
+        const pop = $('#hd-pop')
+        pop.showPopover()
+        await settle()
+        home.setAttribute('hidden', '')
+        await settle()
+        expect(D.isSuspended(home)).toBe(true)
+        S.n = 12
+        await settle()
+        expect(pop.getAttribute('data-n')).toBe('12')
+        expect($('#hd-s').textContent).toBe('12')
+        pop.hidePopover()
+        S.n = 10
+        await settle()
+    })
+
+    it('(c) isSuspended is false for an open container and its content', async () => {
+        mount(homeHtml('hc'))
+        const home = $('#hc')
+        home.removeAttribute('hidden')
+        await settle()
+        home.setAttribute('hidden', '')
+        await settle()
+        const pop = $('#hc-pop')
+        pop.showPopover()
+        await settle()
+        expect(D.isSuspended(home)).toBe(true)
+        expect(D.isSuspended(pop)).toBe(false)
+        expect(D.isSuspended($('#hc-s'))).toBe(false)
+        pop.hidePopover()
+        await settle()
+        expect(D.isSuspended($('#hc-s'))).toBe(true)
+    })
+})
+
 describe('suspension API and switches', () => {
     it('hold keeps a closed container live; release suspends it; stats counts it', async () => {
         mount(`<div x-data><div popover id="hp"><span id="hs" x-text="S.n"></span></div></div>`)
