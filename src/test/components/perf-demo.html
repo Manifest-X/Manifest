@@ -33,6 +33,9 @@
 <div class="pdemo col gap-8" x-data="{
     // ---- params (URL query string overrides; ?menus=&rows=&emoji=&getters=&pages=&pageSize=&cadenceMs=&upsertEveryMs=&source=x&reload=p5|legacy) ----
     // ?routes=N (N inactive inline pages) and ?deferRoutes=1 (route deferral flag) are handled in index.html
+    // ?menuSource=x (with source=x): closed menus list the newest `rows` rows of $x.feed;
+    // ?landAfter=warm holds landing until the defer prewarm queue drains (closed-menu probe, P8)
+    menuSourceX: false, landAfterWarm: false,
     menus: 4, rowsPerMenu: 243, emojiPerGrid: 169, gettersPerRow: 40,
     pages: 10, pageSize: 100, cadenceMs: 80, upsertEveryMs: 200,
     // ?reload=legacy reproduces the pre-P5 cache-miss reload (null + loading:true, then land)
@@ -71,6 +74,8 @@
       this.persistMode = this.sourceX && qs.get('persist') === '1';
       this.netMs = num('netMs', this.netMs);
       this.navSearch = this.sourceX && qs.get('search') === '1';
+      this.menuSourceX = this.sourceX && qs.get('menuSource') === 'x';
+      this.landAfterWarm = qs.get('landAfter') === 'warm';
       if (qs.get('q')) this.navQuery = qs.get('q');
       this.reloadShape = qs.get('reload') === 'legacy' ? 'legacy' : 'p5';
       window.__perfFeedResponse = (ws) => this.feedResponse(ws);
@@ -88,7 +93,7 @@
         this.landContacts();
       }
 
-      if (!this.persistMode) this.startLanding();
+      if (!this.persistMode) this.landAfterWarm ? this.landWhenWarm() : this.startLanding();
       this.startUpserts();
     },
 
@@ -148,6 +153,19 @@
       }));
       this._menuCache[m] = rows;
       return rows;
+    },
+
+    menuList(m) { return this.menuSourceX ? this.feedRows.slice(-this.rowsPerMenu) : this.menuRows(m); },
+
+    // prewarm drained (or at the cap) → land; 15s fallback
+    landWhenWarm() {
+      const started = Date.now();
+      const go = () => {
+        const s = window.ManifestDefer?.stats?.();
+        if ((s && s.ready && (s.pending === 0 || s.warm >= s.cap)) || Date.now() - started > 15000) this.startLanding();
+        else setTimeout(go, 50);
+      };
+      go();
     },
 
     // ---- fake paged data source: APPEND shape, lands pageSize rows every cadenceMs ----
@@ -369,7 +387,7 @@
         <div>
           <button :id="m === 0 ? 'perf-open-menu' : null" x-dropdown="`perf-menu-${m}`" class="ghost sm" x-text="'Menu ' + (m + 1)"></button>
           <menu popover :id="'perf-menu-' + m" class="w-64" style="max-height: 20rem; overflow: auto">
-            <template x-for="row in menuRows(m)" :key="row.id">
+            <template x-for="row in menuList(m)" :key="row.id">
               <li class="menu-row">
                 <span x-text="row.emoji"></span>
                 <span class="flex-1" x-text="row.name"></span>
