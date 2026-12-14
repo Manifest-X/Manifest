@@ -609,7 +609,10 @@ function projectCliDeclaresTailwind(rootDir) {
 /** Project Tailwind runs via `npx @tailwindcss/cli@4`; a global v4 runs its own CLI with NODE_PATH set. */
 function locateTailwind(rootDir, roots = globalModuleRoots) {
   const tw = resolveDependency('tailwindcss', rootDir, roots);
-  if (!tw) return projectCliDeclaresTailwind(rootDir) ? { scope: 'project' } : null;
+  if (!tw || tw.scope !== 'project') {
+    if (projectCliDeclaresTailwind(rootDir)) return { scope: 'project' };
+    if (!tw) return null;
+  }
   if (tw.scope === 'project') return { scope: 'project' };
   const twPkg = resolveDependency('tailwindcss/package.json', rootDir, roots);
   // The v4 CLI can't compile against a global v3.
