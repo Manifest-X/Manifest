@@ -274,7 +274,8 @@ twin (`src/test-prerender`).
 - `x-virtual` inside a deferred container initializes on open; its
   "defer until sized" logic already tolerates late mount.
 - `x-teleport`ed popovers: the teleported clone goes through `initTree`, so
-  the interceptor applies.
+  the interceptor applies. Under P8 suspension a teleported clone is a
+  boundary: it is not paused with its home (§16).
 - Edit plugin: a deferred subtree is not editable until opened — matches the
   user's expectation (you edit what you can see); the editor canvas opens
   containers to edit them.
@@ -1615,11 +1616,28 @@ ordering risk, and the bundled engine already has the primitive.
   skipped. `root` itself, because the container's own
   `x-show`/`:class`/open wiring must stay live. And `rec.summary` with its
   subtree, because a closed `<details>` still shows its summary (P2 keeps it
-  out of the stash for the same reason). Follow `template._x_teleport` into
-  teleported content. Add `root` to the `suspended` set.
+  out of the stash for the same reason). Do **not** follow
+  `template._x_teleport`: teleported content is a boundary (below). Add
+  `root` to the `suspended` set.
   On 3.17.5, directive effects run synchronously inside `initTree`, so after
   a prewarm render `pauseTree` can run as soon as `initTree` returns, with no
   `nextTick` needed.
+- **Boundaries: a sweep never crosses into content that can be visible while
+  its container is closed.** Three kinds: an open nested container (its
+  whole subtree stays live), a `<dialog>` or `[popover]` the module does not
+  manage (`x-defer.off`, or an `x-text` popover with no defer record), and
+  **`x-teleport`ed content**. Teleported content lives outside its home in
+  the DOM and is rendered and shown there, so its home closing says nothing
+  about whether it is visible. The common case is a menu item that opens a
+  teleported confirm modal and then closes its own popover: pausing the
+  modal with the menu leaves its text stale and its close button dead (its
+  `@click` still writes state, but the `x-show` that would hide it is
+  paused). A never-opened popover that prewarm suspends would likewise
+  never show a teleported banner. Review round 4 (F1, 2026-12-14) found both;
+  the earlier design of following `_x_teleport` is reversed. Cost: bindings
+  inside teleported content stay live while their home is closed. A
+  teleported clone that is itself a defer container still suspends on its
+  own close; only its link to its home is cut.
 - `resumeTree(root)`: re-walk the **live** DOM. Never use a cached runner
   list: a runner stopped while paused would run its raw `fn` untracked on
   `resume`. Skip any nested container that is itself still suspended. Call
@@ -1643,9 +1661,10 @@ ordering risk, and the bundled engine already has the primitive.
   if suspended".
 - Late inits under a suspended subtree (a live global effect or plugin
   `initTree` inserting nodes into a paused pane): the module keeps a Set of
-  suspended roots. Each root is registered together with its
-  `template._x_teleport` targets, because a teleported clone is not a DOM
-  descendant of its root. While the Set is non-empty, the existing
+  suspended roots. Teleported clones are not registered with their home
+  root (boundary, below), so the scope lookup stops at a clone's
+  `_x_teleportBack` instead of following it home. While the Set is
+  non-empty, the existing
   interceptor checks each initializing element against it with
   `root.contains(el)` and collects matches. A matching element is
   re-paused with **`repauseTree(el)`**, a separate walk that **includes
@@ -1800,7 +1819,7 @@ helps chat only when the pane is closed.
 
 | # | Item | Close criteria |
 |---|---|---|
-| P8.1 | Suspension in `manifest.defer.js` behind `data-defer-suspend`: pause/resume sweep, close/open triggers, suspend after prewarm, late-init re-pause, teleport-target registration, `repauseTree` (element included, top-most dedupe), always-microtask resume, nested skip, fail-open, `hold/release/isSuspended` as the only plugin API, `.live`, `stats().suspended` | happy-dom tests on real Alpine: paused bindings untouched across N changes; one flush on open with final state; nested and teleport cases; destroyed-while-paused clone never runs; `<details>` summary stays live while closed; resume requested from inside a flush (including `beforetoggle` from a `showPopover()` called in an effect) is deferred and the update is not dropped (swallow regression); a late-inserted element's own bindings are paused; a teleported late insert is re-paused; pin-shape assertion; late-init `contains` cost measured on a 100-row landing with ~48 suspended roots. Probe: landing cost with closed menus ≈ 0 while closed; `menu-open` ≤100 ms. Real-Chrome check on `/perf`, `/dropdowns`, `/combobox` |
+| P8.1 | Suspension in `manifest.defer.js` behind `data-defer-suspend`: pause/resume sweep, close/open triggers, suspend after prewarm, late-init re-pause, teleported clones as boundaries, `repauseTree` (element included, top-most dedupe), always-microtask resume, nested skip, fail-open, `hold/release/isSuspended` as the only plugin API, `.live`, `stats().suspended` | happy-dom tests on real Alpine: paused bindings untouched across N changes; one flush on open with final state; nested cases; teleported content stays live while its home is closed (F1: teleported modal opened from a menu item that closes its popover; teleported banner from a prewarm-suspended popover); destroyed-while-paused clone never runs; `<details>` summary stays live while closed; resume requested from inside a flush (including `beforetoggle` from a `showPopover()` called in an effect) is deferred and the update is not dropped (swallow regression); a late-inserted element's own bindings are paused; a teleported late insert stays live; pin-shape assertion; late-init `contains` cost measured on a 100-row landing with ~48 suspended roots. Probe: landing cost with closed menus ≈ 0 while closed; `menu-open` ≤100 ms. Real-Chrome check on `/perf`, `/dropdowns`, `/combobox` |
 | P8.2 | Combobox: hold/release on the shared source (hold count), resume and one `reread` on open, `unresolved` labels plus throttled peek, never commit an unresolved display | Tests: no `reread` while closed under source churn; two comboboxes sharing one source never suspend it while either is open; label resolves after async landing (closed and open); single-field blur does not commit raw value. Playcom's hand gate reverted on an A/B branch with per-event cost at parity or better |
 | P8.3 | Playcom soak with the flag on, then the default-on decision (open question 1) and docs (x-defer article: lifecycle, `.live`, the semantic list) | Soak table (boot / idle / per-landing / menu-open) captured; no stale-on-open reports; Andrew's go for default-on |
 | P8.4 | Route suspension on leave (open question 4), same flag | Activation paints complete and current on every Playcom top-level route; idle landing cost with N visited routes flat |
