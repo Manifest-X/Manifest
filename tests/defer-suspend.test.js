@@ -141,7 +141,7 @@ describe('suspension: closed containers pause their subtree', () => {
         await settle()
     })
 
-    it('teleported content pauses with its container', async () => {
+    it('teleported content is a boundary: it stays live while its container is closed', async () => {
         mount(`<div id="tgt"></div><div x-data><div popover id="tp"><template x-teleport="#tgt"><i id="ti" x-text="S.n"></i></template></div></div>`)
         const p = $('#tp')
         p.showPopover()
@@ -149,10 +149,11 @@ describe('suspension: closed containers pause their subtree', () => {
         expect($('#ti').textContent).toBe('10')
         p.hidePopover()
         await settle()
-        expect(D.isSuspended($('#ti'))).toBe(true)
+        expect(D.isSuspended(p)).toBe(true)
+        expect(D.isSuspended($('#ti'))).toBe(false)
         S.n = 4
         await settle()
-        expect($('#ti').textContent).toBe('10')
+        expect($('#ti').textContent).toBe('4')
         p.showPopover()
         await settle()
         expect($('#ti').textContent).toBe('4')
@@ -161,7 +162,7 @@ describe('suspension: closed containers pause their subtree', () => {
         await settle()
     })
 
-    it('re-pauses late inserts, including the inserted element itself and a teleported late insert', async () => {
+    it('re-pauses late inserts, including the inserted element itself; a teleported late insert stays live', async () => {
         mount(`<div id="tgt2"></div><div x-data><div popover id="lp"><div id="lphost"><em>x</em></div></div></div>`)
         const p = $('#lp')
         p.showPopover()
@@ -180,7 +181,7 @@ describe('suspension: closed containers pause their subtree', () => {
         S.n = 9
         await settle()
         expect($('#lb').textContent).toBe('10')
-        expect($('#ls').textContent).toBe('10')
+        expect($('#ls').textContent).toBe('9')
         p.showPopover()
         await settle()
         expect($('#lb').textContent).toBe('9')
@@ -242,7 +243,7 @@ describe('suspension: closed containers pause their subtree', () => {
 describe('an open container whose home is suspended', () => {
     const homeHtml = (id) => `<div x-data><div hidden id="${id}"><p>home</p><template x-teleport="body"><div popover id="${id}-pop" :data-n="S.n"><span id="${id}-s" x-text="S.n"></span></div></template></div></div>`
 
-    it('(a) already rendered: reopening it from elsewhere resumes its own bindings too', async () => {
+    it('(a) already rendered: its own bindings stay live (teleported clone); content resumes on reopen', async () => {
         mount(homeHtml('ha'))
         const home = $('#ha')
         home.removeAttribute('hidden')
@@ -257,7 +258,8 @@ describe('an open container whose home is suspended', () => {
         expect(D.isSuspended(pop)).toBe(true)
         S.n = 42
         await settle()
-        expect(pop.getAttribute('data-n')).toBe('10')
+        expect(pop.getAttribute('data-n')).toBe('42')
+        expect($('#ha-s').textContent).toBe('10')
         pop.showPopover()
         await settle()
         expect($('#ha-s').textContent).toBe('42')
@@ -265,12 +267,12 @@ describe('an open container whose home is suspended', () => {
         S.n = 43
         await settle()
         expect(pop.getAttribute('data-n')).toBe('43')
-        // Closed again with its home still closed: its own bindings pause with it
+        // Closed again with its home still closed: content pauses, its own bindings stay live
         pop.hidePopover()
         await settle()
         S.n = 44
         await settle()
-        expect(pop.getAttribute('data-n')).toBe('43')
+        expect(pop.getAttribute('data-n')).toBe('44')
         expect($('#ha-s').textContent).toBe('43')
         home.removeAttribute('hidden')
         await settle()
@@ -321,7 +323,7 @@ describe('an open container whose home is suspended', () => {
         await settle()
     })
 
-    it('(e) hold on it while it and its home are closed resumes its own bindings', async () => {
+    it('(e) hold on it while it and its home are closed resumes its content', async () => {
         mount(homeHtml('he'))
         const home = $('#he')
         home.removeAttribute('hidden')
@@ -334,7 +336,8 @@ describe('an open container whose home is suspended', () => {
         await settle()
         S.n = 60
         await settle()
-        expect(pop.getAttribute('data-n')).toBe('10')
+        expect(pop.getAttribute('data-n')).toBe('60')
+        expect($('#he-s').textContent).toBe('10')
         D.hold(pop)
         await settle()
         expect(pop.getAttribute('data-n')).toBe('60')
@@ -525,5 +528,52 @@ describe('suspension API and switches', () => {
         p.showPopover()
         await settle()
         expect($('#pws').textContent).toBe('8')
+    })
+})
+
+describe('F1: teleported content whose home is closed stays live', () => {
+    const visible = (el) => !!el && el.style.display !== 'none'
+
+    it('a menu item opens a teleported modal, then hides its popover: the modal updates and closes', async () => {
+        mount(`<div x-data="{ confirm: false }"><div popover id="f1m">
+            <button id="f1mi" @click="confirm = true; $el.closest('[popover]').hidePopover()">Delete</button>
+            <template x-teleport="body"><div id="f1c" x-show="confirm"><span id="f1cs" x-text="S.n"></span><button id="f1cx" @click="confirm = false">Close</button></div></template>
+        </div></div>`)
+        const m = $('#f1m')
+        m.showPopover()
+        await settle()
+        $('#f1mi').click()
+        await settle()
+        expect(D.isSuspended(m)).toBe(true)
+        expect(visible($('#f1c'))).toBe(true)
+        S.n = 5
+        await settle()
+        expect($('#f1cs').textContent).toBe('5')
+        $('#f1cx').click()
+        await settle()
+        expect(visible($('#f1c'))).toBe(false)
+        S.n = 10
+        await settle()
+    })
+
+    it('a never-opened popover suspended by prewarm leaves its teleported banner live', async () => {
+        const B = globalThis.B = Alpine.reactive({ on: false })
+        mount(`<div x-data><div popover id="f1w"><span>never opened</span>
+            <template x-teleport="body"><div id="f1b" x-show="B.on"><b id="f1bn" x-text="S.n"></b></div></template>
+        </div></div>`)
+        const w = $('#f1w')
+        window.dispatchEvent(new Event('manifest:ready'))
+        for (let i = 0; i < 100 && D.isPending(w); i++) await new Promise((r) => setTimeout(r, 25))
+        expect(D.isPending(w)).toBe(false)
+        expect(D.isSuspended(w)).toBe(true)
+        expect(visible($('#f1b'))).toBe(false)
+        B.on = true
+        S.n = 7
+        await settle()
+        expect(visible($('#f1b'))).toBe(true)
+        expect($('#f1bn').textContent).toBe('7')
+        B.on = false
+        S.n = 10
+        await settle()
     })
 })
