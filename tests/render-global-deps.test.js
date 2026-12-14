@@ -12,6 +12,8 @@ import {
     tailwindMissingMessage,
     locateTailwind,
     tailwindCliCommand,
+    runTailwindCliForPrerender,
+    projectDeclaresTailwind,
 } from '../src/scripts/manifest.render.mjs';
 
 const repoModules = join(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules');
@@ -114,6 +116,36 @@ describe('locateTailwind / tailwindCliCommand', () => {
         const oldRoot = join(tmp, 'old-global', 'node_modules');
         fakePackage(oldRoot, 'tailwindcss', { version: '3.4.17' });
         expect(locateTailwind(bareProject, [oldRoot])).toBeNull();
+    });
+});
+
+describe('non-interactive render with Tailwind missing', () => {
+    const html = '<html><head><script src="https://cdn.example/manifest.min.js" data-tailwind></script></head><body></body></html>';
+    function site(name, pkg) {
+        const dir = join(tmp, name);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'index.html'), html);
+        if (pkg) writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg));
+        return dir;
+    }
+
+    it('detects tailwind declared in dependencies or devDependencies', () => {
+        expect(projectDeclaresTailwind(site('decl-dev', { devDependencies: { '@tailwindcss/cli': '^4' } }))).toBe(true);
+        expect(projectDeclaresTailwind(site('decl-dep', { dependencies: { tailwindcss: '^4' } }))).toBe(true);
+        expect(projectDeclaresTailwind(site('decl-none', { dependencies: { mnfst: '^1' } }))).toBe(false);
+        expect(projectDeclaresTailwind(site('decl-nopkg'))).toBe(false);
+    });
+
+    it('throws when the project declares tailwind and the CLI is missing', () => {
+        const dir = site('hard', { devDependencies: { tailwindcss: '^4' } });
+        expect(() => runTailwindCliForPrerender(dir, join(dir, 'out'), {}, [], false)).toThrow(/npm ci/);
+    });
+
+    it('keeps the runtime fallback when tailwind is not declared', () => {
+        const dir = site('soft', { dependencies: {} });
+        expect(runTailwindCliForPrerender(dir, join(dir, 'out'), {}, [], false)).toBe(false);
+        const none = site('soft-nopkg');
+        expect(runTailwindCliForPrerender(none, join(none, 'out'), {}, [], false)).toBe(false);
     });
 });
 

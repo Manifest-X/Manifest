@@ -633,6 +633,20 @@ function tailwindCliCommand(location, cliArgs, env = process.env) {
   return { cmd: 'npx', args: ['--yes', '@tailwindcss/cli@4', ...cliArgs], env: runEnv };
 }
 
+/** True when the project's package.json declares tailwindcss or @tailwindcss/cli. */
+function projectDeclaresTailwind(rootDir) {
+  try {
+    const pkg = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8'));
+    return ['dependencies', 'devDependencies'].some((k) => pkg?.[k] && ('tailwindcss' in pkg[k] || '@tailwindcss/cli' in pkg[k]));
+  } catch {
+    return false;
+  }
+}
+
+function tailwindHardFailMessage(rootDir) {
+  return `prerender aborted: this project declares tailwindcss in package.json but the Tailwind CLI was not found in ${rootDir}, and this is a non-interactive run, so continuing would ship runtime Tailwind in every page instead of the shared compiled stylesheet. Run "npm ci" (or "npm install") in the project to install it, or install @tailwindcss/cli globally ("npm i -g tailwindcss @tailwindcss/cli"), then render again.`;
+}
+
 function promptContinueWithRuntimeTailwind(rootDir) {
   const installMsg = [
     tailwindMissingMessage(),
@@ -707,12 +721,13 @@ function buildTailwindCliInput({ importPath = 'tailwindcss', inputCss = '', inde
  * Only runs when the project uses data-tailwind on the manifest script tag (auto-detected).
  * Set manifest.prerender.tailwindInput to a custom CSS entry file if needed.
  */
-function runTailwindCliForPrerender(rootDir, outputDir, pre, roots = globalModuleRoots) {
+function runTailwindCliForPrerender(rootDir, outputDir, pre, roots = globalModuleRoots, interactive = !!(process.stdin.isTTY && process.stdout.isTTY)) {
   if (!indexHtmlUsesTailwind(rootDir)) return false;
 
   const outCss = join(outputDir, 'prerender.tailwind.css');
   const tailwind = locateTailwind(rootDir, roots);
   if (!tailwind) {
+    if (!interactive && projectDeclaresTailwind(rootDir)) throw new Error(tailwindHardFailMessage(rootDir));
     const proceed = promptContinueWithRuntimeTailwind(rootDir);
     if (!proceed) {
       throw new Error('prerender aborted: install tailwindcss/@tailwindcss/cli or remove data-tailwind from your manifest script tag.');
@@ -3673,6 +3688,8 @@ export {
   importFromProject,
   missingBrowserMessage,
   tailwindMissingMessage,
+  projectDeclaresTailwind,
+  tailwindHardFailMessage,
   locateTailwind,
   tailwindCliCommand,
   main,
