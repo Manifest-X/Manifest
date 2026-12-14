@@ -595,10 +595,21 @@ function tailwindMissingMessage() {
   ].join('\n');
 }
 
+/** Strict-hoisting installs (pnpm) nest tailwindcss under the project's @tailwindcss/cli. */
+function projectCliDeclaresTailwind(rootDir) {
+  try {
+    const cliPkg = require.resolve('@tailwindcss/cli/package.json', { paths: [rootDir] });
+    createRequire(cliPkg).resolve('tailwindcss');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Project Tailwind runs via `npx @tailwindcss/cli@4`; a global v4 runs its own CLI with NODE_PATH set. */
 function locateTailwind(rootDir, roots = globalModuleRoots) {
   const tw = resolveDependency('tailwindcss', rootDir, roots);
-  if (!tw) return null;
+  if (!tw) return projectCliDeclaresTailwind(rootDir) ? { scope: 'project' } : null;
   if (tw.scope === 'project') return { scope: 'project' };
   const twPkg = resolveDependency('tailwindcss/package.json', rootDir, roots);
   // The v4 CLI can't compile against a global v3.
@@ -727,7 +738,11 @@ function runTailwindCliForPrerender(rootDir, outputDir, pre, roots = globalModul
   const outCss = join(outputDir, 'prerender.tailwind.css');
   const tailwind = locateTailwind(rootDir, roots);
   if (!tailwind) {
-    if (!interactive && projectDeclaresTailwind(rootDir)) throw new Error(tailwindHardFailMessage(rootDir));
+    if (!interactive && projectDeclaresTailwind(rootDir)) {
+      const err = new Error(tailwindHardFailMessage(rootDir));
+      err.expected = true;
+      throw err;
+    }
     const proceed = promptContinueWithRuntimeTailwind(rootDir);
     if (!proceed) {
       throw new Error('prerender aborted: install tailwindcss/@tailwindcss/cli or remove data-tailwind from your manifest script tag.');

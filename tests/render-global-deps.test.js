@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, realpathSync, symlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, delimiter } from 'node:path';
@@ -139,6 +139,21 @@ describe('non-interactive render with Tailwind missing', () => {
     it('throws when the project declares tailwind and the CLI is missing', () => {
         const dir = site('hard', { devDependencies: { tailwindcss: '^4' } });
         expect(() => runTailwindCliForPrerender(dir, join(dir, 'out'), {}, [], false)).toThrow(/npm ci/);
+    });
+
+    it('finds tailwindcss nested under the project @tailwindcss/cli (pnpm layout)', () => {
+        const dir = site('pnpm', { devDependencies: { '@tailwindcss/cli': '^4' } });
+        const store = join(dir, 'node_modules', '.pnpm', '@tailwindcss+cli@4.1.0', 'node_modules');
+        fakePackage(store, '@tailwindcss/cli', { bin: { tailwindcss: 'cli.mjs' } });
+        fakePackage(store, 'tailwindcss', { version: '4.1.0' });
+        mkdirSync(join(dir, 'node_modules', '@tailwindcss'), { recursive: true });
+        symlinkSync(join(store, '@tailwindcss', 'cli'), join(dir, 'node_modules', '@tailwindcss', 'cli'), 'dir');
+        expect(locateTailwind(dir, [])).toEqual({ scope: 'project' });
+    });
+
+    it('marks the hard-fail error as expected so the bin prints no stack', () => {
+        const dir = site('hard2', { devDependencies: { tailwindcss: '^4' } });
+        expect(() => runTailwindCliForPrerender(dir, join(dir, 'out'), {}, [], false)).toThrow(expect.objectContaining({ expected: true }));
     });
 
     it('keeps the runtime fallback when tailwind is not declared', () => {
