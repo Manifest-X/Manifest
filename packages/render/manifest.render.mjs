@@ -674,11 +674,12 @@ function expectedAbort(message) {
   return err;
 }
 
-/** One-line cause for a failed Tailwind CLI run, skipping its version banner and rules. */
+/** One-line cause for a failed Tailwind CLI run, skipping colour codes, its banner, the bare Error: header and box rules. */
 function tailwindCliFailCause(r) {
   if (r.error) return r.error.message;
-  const line = `${r.stderr || ''}\n${r.stdout || ''}`.split('\n').map((l) => l.trim())
-    .find((l) => l && !/^≈\s*tailwindcss\b/i.test(l) && /[\p{L}\p{N}]/u.test(l));
+  const line = `${r.stderr || ''}\n${r.stdout || ''}`.split('\n')
+    .map((l) => l.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').replace(/[\u2500-\u257f]/g, '').trim())
+    .find((l) => !/^≈\s*tailwindcss\b/i.test(l) && !/^error:?$/i.test(l) && /[\p{L}\p{N}]/u.test(l));
   const code = r.status == null ? `signal ${r.signal}` : `exit code ${r.status}`;
   return line ? `${code}: ${line.length > 200 ? line.slice(0, 200) + '…' : line}` : code;
 }

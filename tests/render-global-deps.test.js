@@ -179,6 +179,9 @@ describe('non-interactive render with Tailwind missing', () => {
     });
 });
 
+// Verbatim stderr of @tailwindcss/cli@4.3.5 on a bad @apply (it colours output even when piped).
+const REAL_APPLY_STDERR = '≈ tailwindcss v4.3.5\n\n\x1b[31mError:\x1b[39m\n\x1b[2m┌\x1b[22m\n\x1b[2m│\x1b[22m Error: Cannot apply unknown utility class `nope`\n\x1b[2m└\x1b[22m\n';
+
 describe('non-interactive render with a failing Tailwind CLI', () => {
     const html = '<html><head><script src="https://cdn.example/manifest.min.js" data-tailwind></script></head><body></body></html>';
     function site(name, pkg) {
@@ -200,7 +203,7 @@ describe('non-interactive render with a failing Tailwind CLI', () => {
     beforeAll(() => {
         failing = cliRoot('cli-fail', 'console.error("Error: fetch failed"); process.exit(2);\n');
         silent = cliRoot('cli-silent', '');
-        banner = cliRoot('cli-banner', 'console.error("≈ tailwindcss v4.3.5\\n\\n─────\\nError: Cannot apply unknown utility class `nope`"); process.exit(1);\n');
+        banner = cliRoot('cli-banner', `process.stderr.write(${JSON.stringify(REAL_APPLY_STDERR)}); process.exit(1);\n`);
     });
 
     it('names the compile error after the version banner and points at the CSS, not npm ci', () => {
@@ -210,6 +213,7 @@ describe('non-interactive render with a failing Tailwind CLI', () => {
         expect(err?.expected).toBe(true);
         expect(err.message).toContain('exit code 1: Error: Cannot apply unknown utility class `nope`');
         expect(err.message).not.toContain('≈');
+        expect(err.message).not.toContain('\x1b');
         expect(err.message).toContain('text/tailwindcss blocks in index.html');
         expect(err.message).not.toContain('npm ci');
     });
@@ -217,6 +221,8 @@ describe('non-interactive render with a failing Tailwind CLI', () => {
     it('classifies install failures apart from compile errors', () => {
         expect(tailwindCliFailCause({ status: 1, stderr: '≈ tailwindcss v4.3.5\n\n│ ── \nboom\n' })).toBe('exit code 1: boom');
         expect(tailwindCliFailCause({ status: 1, stderr: '' })).toBe('exit code 1');
+        expect(tailwindCliFailCause({ status: 1, stderr: REAL_APPLY_STDERR })).toBe('exit code 1: Error: Cannot apply unknown utility class `nope`');
+        expect(tailwindCliFailCause({ status: 1, stderr: REAL_APPLY_STDERR.replace("Cannot apply unknown utility class `nope`", "Can't resolve './missing.css' in '/p'") })).toBe("exit code 1: Error: Can't resolve './missing.css' in '/p'");
         expect(isTailwindCompileError({ status: 1, stderr: 'Error: Cannot apply unknown utility class' })).toBe(true);
         expect(isTailwindCompileError({ status: 1, stderr: 'npm error code ENOTFOUND' })).toBe(false);
         expect(isTailwindCompileError({ status: 1, stderr: "Error: Cannot find module '@tailwindcss/oxide'" })).toBe(false);
