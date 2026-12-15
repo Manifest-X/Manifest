@@ -15,6 +15,8 @@ import {
     runTailwindCliForPrerender,
     projectDeclaresTailwind,
     tailwindHardFailMessage,
+    tailwindCliFailCause,
+    isTailwindCompileError,
 } from '../src/scripts/manifest.render.mjs';
 
 const repoModules = join(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules');
@@ -194,10 +196,31 @@ describe('non-interactive render with a failing Tailwind CLI', () => {
         return root;
     }
     const declared = { devDependencies: { tailwindcss: '^4' } };
-    let failing, silent;
+    let failing, silent, banner;
     beforeAll(() => {
         failing = cliRoot('cli-fail', 'console.error("Error: fetch failed"); process.exit(2);\n');
         silent = cliRoot('cli-silent', '');
+        banner = cliRoot('cli-banner', 'console.error("≈ tailwindcss v4.3.5\\n\\n─────\\nError: Cannot apply unknown utility class `nope`"); process.exit(1);\n');
+    });
+
+    it('names the compile error after the version banner and points at the CSS, not npm ci', () => {
+        const dir = site('banner-decl', declared);
+        let err;
+        try { runTailwindCliForPrerender(dir, join(dir, 'out'), {}, [banner], false); } catch (e) { err = e; }
+        expect(err?.expected).toBe(true);
+        expect(err.message).toContain('exit code 1: Error: Cannot apply unknown utility class `nope`');
+        expect(err.message).not.toContain('≈');
+        expect(err.message).toContain('text/tailwindcss blocks in index.html');
+        expect(err.message).not.toContain('npm ci');
+    });
+
+    it('classifies install failures apart from compile errors', () => {
+        expect(tailwindCliFailCause({ status: 1, stderr: '≈ tailwindcss v4.3.5\n\n│ ── \nboom\n' })).toBe('exit code 1: boom');
+        expect(tailwindCliFailCause({ status: 1, stderr: '' })).toBe('exit code 1');
+        expect(isTailwindCompileError({ status: 1, stderr: 'Error: Cannot apply unknown utility class' })).toBe(true);
+        expect(isTailwindCompileError({ status: 1, stderr: 'npm error code ENOTFOUND' })).toBe(false);
+        expect(isTailwindCompileError({ status: 1, stderr: "Error: Cannot find module '@tailwindcss/oxide'" })).toBe(false);
+        expect(isTailwindCompileError({ status: null, error: new Error('spawn npx ENOENT') })).toBe(false);
     });
 
     it('throws an expected error naming the exit code and first error line', () => {
@@ -206,6 +229,7 @@ describe('non-interactive render with a failing Tailwind CLI', () => {
         try { runTailwindCliForPrerender(dir, join(dir, 'out'), {}, [failing], false); } catch (e) { err = e; }
         expect(err?.expected).toBe(true);
         expect(err.message).toContain('exit code 2: Error: fetch failed');
+        expect(err.message).toContain('npm ci');
         expect(err.message).not.toContain('\n');
     });
 

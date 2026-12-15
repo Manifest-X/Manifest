@@ -661,8 +661,11 @@ function tailwindHardFailMessage(rootDir) {
   return `prerender aborted: this project declares tailwindcss in package.json but the Tailwind CLI was not found in ${rootDir}, and this is a non-interactive run, so continuing would ship runtime Tailwind in every page instead of the shared compiled stylesheet. Run "npm ci" (or "npm install") in the project to install it, or "npm i -g tailwindcss @tailwindcss/cli" to install it device-wide, then render again.`;
 }
 
-function tailwindCliFailMessage(rootDir, cause) {
-  return `prerender aborted: the Tailwind CLI failed in ${rootDir} (${cause}), and this is a non-interactive run of a project that declares tailwindcss, so continuing would ship runtime Tailwind in every page instead of the shared compiled stylesheet. Run "npm ci" (or "npm install") in the project so its Tailwind v4 CLI is installed, or "npm i -g tailwindcss @tailwindcss/cli" to install it device-wide, then render again.`;
+function tailwindCliFailMessage(rootDir, cause, compileError = false) {
+  const fix = compileError
+    ? 'Fix the CSS in manifest.prerender.tailwindInput or the text/tailwindcss blocks in index.html'
+    : 'Run "npm ci" (or "npm install") in the project so its Tailwind v4 CLI is installed, or "npm i -g tailwindcss @tailwindcss/cli" to install it device-wide';
+  return `prerender aborted: the Tailwind CLI failed in ${rootDir} (${cause}), and this is a non-interactive run of a project that declares tailwindcss, so continuing would ship runtime Tailwind in every page instead of the shared compiled stylesheet. ${fix}, then render again.`;
 }
 
 function expectedAbort(message) {
@@ -671,12 +674,21 @@ function expectedAbort(message) {
   return err;
 }
 
-/** One-line cause for a failed Tailwind CLI run. */
+/** One-line cause for a failed Tailwind CLI run, skipping its version banner and rules. */
 function tailwindCliFailCause(r) {
   if (r.error) return r.error.message;
-  const line = `${r.stderr || ''}\n${r.stdout || ''}`.split('\n').map((l) => l.trim()).find(Boolean);
+  const line = `${r.stderr || ''}\n${r.stdout || ''}`.split('\n').map((l) => l.trim())
+    .find((l) => l && !/^≈\s*tailwindcss\b/i.test(l) && /[\p{L}\p{N}]/u.test(l));
   const code = r.status == null ? `signal ${r.signal}` : `exit code ${r.status}`;
   return line ? `${code}: ${line.length > 200 ? line.slice(0, 200) + '…' : line}` : code;
+}
+
+const TAILWIND_INSTALL_ERROR = /\b(npm (ERR|error)|E(NOTFOUND|AI_AGAIN|TIMEDOUT|CONNREFUSED|CONNRESET|404)|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|Cannot find (module|package)|could not determine executable|fetch failed|command not found)\b/i;
+
+/** True when the CLI ran and rejected the CSS, not when it couldn't be fetched or loaded. */
+function isTailwindCompileError(r) {
+  if (r.error || r.status == null) return false;
+  return !TAILWIND_INSTALL_ERROR.test(`${r.stderr || ''}\n${r.stdout || ''}`);
 }
 
 function promptContinueWithRuntimeTailwind(rootDir) {
@@ -817,7 +829,10 @@ function runTailwindCliForPrerender(rootDir, outputDir, pre, roots = globalModul
   }
   const strict = !interactive && projectDeclaresTailwind(rootDir);
   if (r.status !== 0) {
-    if (strict) throw expectedAbort(tailwindCliFailMessage(rootDir, tailwindCliFailCause(r)));
+    if (strict) {
+      if (r.stderr) process.stderr.write(r.stderr.endsWith('\n') ? r.stderr : `${r.stderr}\n`);
+      throw expectedAbort(tailwindCliFailMessage(rootDir, tailwindCliFailCause(r), isTailwindCompileError(r)));
+    }
     console.error('prerender: Tailwind CLI failed; install with `npm i -g tailwindcss @tailwindcss/cli` (or per project: `npm i -D tailwindcss @tailwindcss/cli`), or check tailwindInput in manifest.prerender and the text/tailwindcss blocks in index.html.');
     if (r.stderr) console.error(r.stderr);
     if (r.stdout) console.error(r.stdout);
@@ -3687,10 +3702,11 @@ async function runPrerender(config) {
   if (config.lock && !config.lock.held()) {
     throw new Error(`output lock ${config.lock.path} was taken over by another render; not replacing ${finalOutput}`);
   }
+  // Past this point staging may be the only build left, so a failure keeps it.
+  config.stagingOutput = null;
   if (existsSync(finalOutput)) rmSync(finalOutput, { recursive: true });
   renameSync(stagingOutput, finalOutput);
   config.output = finalOutput;
-  config.stagingOutput = null;
 
   gcOgCache(ogCacheDir, pathList);
 
@@ -3743,6 +3759,8 @@ export {
   projectDeclaresTailwind,
   tailwindHardFailMessage,
   tailwindCliFailMessage,
+  tailwindCliFailCause,
+  isTailwindCompileError,
   removeStagingOutput,
   locateTailwind,
   tailwindCliCommand,
