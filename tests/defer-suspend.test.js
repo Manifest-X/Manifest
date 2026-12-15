@@ -576,4 +576,35 @@ describe('F1: teleported content whose home is closed stays live', () => {
         S.n = 10
         await settle()
     })
+
+    it('N1: a clone whose target sits in a closed container is suspended with it, late inserts included', async () => {
+        mount(`<div x-data><div popover id="n1box"><div id="n1tgt"></div></div></div>`)
+        const box = $('#n1box')
+        box.showPopover()
+        await settle()
+        mount(`<div x-data><template x-teleport="#n1tgt"><div id="n1c"><span id="n1cs" x-text="S.n"></span><div id="n1late"></div></div></template></div>`)
+        await settle()
+        box.hidePopover()
+        await settle()
+        expect(D.isSuspended(box)).toBe(true)
+        expect(D.isSuspended($('#n1cs'))).toBe(true)
+        const late = document.createElement('b')
+        late.id = 'n1lb'
+        late.setAttribute('x-text', 'S.n')
+        $('#n1late').appendChild(late)
+        Alpine.initTree(late)
+        await settle()
+        expect(D.isSuspended(late)).toBe(true)
+        S.n = 6
+        await settle()
+        expect($('#n1cs').textContent).toBe('10')
+        expect(late.textContent).toBe('10')
+        box.showPopover()
+        await settle()
+        expect($('#n1cs').textContent).toBe('6')
+        expect(late.textContent).toBe('6')
+        box.hidePopover()
+        S.n = 10
+        await settle()
+    })
 })

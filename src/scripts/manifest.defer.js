@@ -374,7 +374,7 @@ function rootPaused(el) {
     return false;
 }
 
-// Elements under start (start included); teleported clones are boundaries; visit returning false prunes
+// Elements under start (start included), DOM children only; visit returning false prunes
 function walk(start, visit) {
     const stack = [start];
     while (stack.length) {
@@ -435,12 +435,12 @@ function unsuspend(rec) {
     suspended.delete(rec);
 }
 
-// Nearest suspended container above el; stops at an open container, a teleported clone,
-// an unmanaged popover/dialog, a .live subtree, or a summary's own container
+// Nearest suspended container above el in the DOM (a teleported clone's target side, never its home);
+// stops at an open container, an unmanaged popover/dialog, a .live subtree, or a summary's own container
 function scopeOf(el) {
     const own = el.__mnfstDefer;
     if ((own && own.rendered && !own.paused) || unmanaged(el)) return null;
-    for (let child = el, p = el.parentElement; p && !child._x_teleportBack; child = p, p = p.parentElement) {
+    for (let child = el, p = el.parentElement; p; child = p, p = p.parentElement) {
         if (p.__mnfstDeferLive || unmanaged(p)) return null;
         const rec = p.__mnfstDefer;
         if (!rec) continue;
