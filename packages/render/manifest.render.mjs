@@ -2811,6 +2811,7 @@ async function main() {
     config.lock = lock;
   }
   const onSignal = (signal) => {
+    removeStagingOutput(config);
     if (lock) lock.release();
     process.exit(signal === 'SIGINT' ? 130 : 143);
   };
@@ -2824,6 +2825,9 @@ async function main() {
   }
   try {
     await runPrerender(config);
+  } catch (err) {
+    removeStagingOutput(config);
+    throw err;
   } finally {
     if (staticServer) {
       await new Promise((res) => staticServer.close(res));
@@ -2838,6 +2842,17 @@ async function main() {
   const minutes = Math.floor((totalSeconds % 3600) / 60);
   const seconds = totalSeconds % 60;
   process.stdout.write(`prerender: total time ${hours}h ${minutes}m ${seconds}s\n`);
+}
+
+/** Drop a failed render's staging dir, unless another render has taken the output over. */
+function removeStagingOutput(config) {
+  const dir = config.stagingOutput;
+  if (!dir || (config.lock && !config.lock.held())) return;
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch (err) {
+    process.stderr.write(`prerender: could not remove ${dir} (${err?.message || err})\n`);
+  }
 }
 
 /** Remove unresolved `${VAR}` env-var placeholders from the output manifest.json.
@@ -2932,6 +2947,7 @@ async function runPrerender(config) {
   const stagingOutput = finalOutput + '.mnfst-staging';
   if (existsSync(stagingOutput)) rmSync(stagingOutput, { recursive: true });
   mkdirSync(stagingOutput, { recursive: true });
+  config.stagingOutput = stagingOutput;
   // Redirect ALL downstream writes (both config.output and outputResolved) to
   // the staging dir for the remainder of the build.
   config.output = stagingOutput;
@@ -2988,8 +3004,7 @@ async function runPrerender(config) {
       const browser = await launchWith(load);
       if (browser) return browser;
     }
-    console.error(missingBrowserMessage());
-    process.exit(1);
+    throw expectedAbort(missingBrowserMessage());
   }
   async function launchWith(load) {
     try {
@@ -3675,6 +3690,7 @@ async function runPrerender(config) {
   if (existsSync(finalOutput)) rmSync(finalOutput, { recursive: true });
   renameSync(stagingOutput, finalOutput);
   config.output = finalOutput;
+  config.stagingOutput = null;
 
   gcOgCache(ogCacheDir, pathList);
 
@@ -3727,6 +3743,7 @@ export {
   projectDeclaresTailwind,
   tailwindHardFailMessage,
   tailwindCliFailMessage,
+  removeStagingOutput,
   locateTailwind,
   tailwindCliCommand,
   main,
