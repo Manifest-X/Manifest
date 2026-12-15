@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, realpathSync, symlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, delimiter } from 'node:path';
@@ -12,6 +12,8 @@ import {
     tailwindMissingMessage,
     locateTailwind,
     tailwindCliCommand,
+    runTailwindCliForPrerender,
+    projectDeclaresTailwind,
 } from '../src/scripts/manifest.render.mjs';
 
 const repoModules = join(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules');
@@ -114,6 +116,63 @@ describe('locateTailwind / tailwindCliCommand', () => {
         const oldRoot = join(tmp, 'old-global', 'node_modules');
         fakePackage(oldRoot, 'tailwindcss', { version: '3.4.17' });
         expect(locateTailwind(bareProject, [oldRoot])).toBeNull();
+    });
+});
+
+describe('non-interactive render with Tailwind missing', () => {
+    const html = '<html><head><script src="https://cdn.example/manifest.min.js" data-tailwind></script></head><body></body></html>';
+    function site(name, pkg) {
+        const dir = join(tmp, name);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'index.html'), html);
+        if (pkg) writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg));
+        return dir;
+    }
+
+    it('detects tailwind declared in dependencies or devDependencies', () => {
+        expect(projectDeclaresTailwind(site('decl-dev', { devDependencies: { '@tailwindcss/cli': '^4' } }))).toBe(true);
+        expect(projectDeclaresTailwind(site('decl-dep', { dependencies: { tailwindcss: '^4' } }))).toBe(true);
+        expect(projectDeclaresTailwind(site('decl-none', { dependencies: { mnfst: '^1' } }))).toBe(false);
+        expect(projectDeclaresTailwind(site('decl-nopkg'))).toBe(false);
+    });
+
+    it('throws when the project declares tailwind and the CLI is missing', () => {
+        const dir = site('hard', { devDependencies: { tailwindcss: '^4' } });
+        expect(() => runTailwindCliForPrerender(dir, join(dir, 'out'), {}, [], false)).toThrow(/npm ci/);
+    });
+
+    it('finds tailwindcss nested under the project @tailwindcss/cli (pnpm layout)', () => {
+        const dir = site('pnpm', { devDependencies: { '@tailwindcss/cli': '^4' } });
+        const store = join(dir, 'node_modules', '.pnpm', '@tailwindcss+cli@4.1.0', 'node_modules');
+        fakePackage(store, '@tailwindcss/cli', { bin: { tailwindcss: 'cli.mjs' } });
+        fakePackage(store, 'tailwindcss', { version: '4.1.0' });
+        mkdirSync(join(dir, 'node_modules', '@tailwindcss'), { recursive: true });
+        symlinkSync(join(store, '@tailwindcss', 'cli'), join(dir, 'node_modules', '@tailwindcss', 'cli'), 'dir');
+        expect(locateTailwind(dir, [])).toEqual({ scope: 'project' });
+    });
+
+    it('prefers a project pnpm CLI over a global Tailwind v3', () => {
+        const dir = site('pnpm-g3', { devDependencies: { '@tailwindcss/cli': '^4' } });
+        const store = join(dir, 'node_modules', '.pnpm', '@tailwindcss+cli@4.1.0', 'node_modules');
+        fakePackage(store, '@tailwindcss/cli', { bin: { tailwindcss: 'cli.mjs' } });
+        fakePackage(store, 'tailwindcss', { version: '4.1.0' });
+        mkdirSync(join(dir, 'node_modules', '@tailwindcss'), { recursive: true });
+        symlinkSync(join(store, '@tailwindcss', 'cli'), join(dir, 'node_modules', '@tailwindcss', 'cli'), 'dir');
+        const g3 = join(tmp, 'g3-global', 'node_modules');
+        fakePackage(g3, 'tailwindcss', { version: '3.4.17' });
+        expect(locateTailwind(dir, [g3])).toEqual({ scope: 'project' });
+    });
+
+    it('marks the hard-fail error as expected so the bin prints no stack', () => {
+        const dir = site('hard2', { devDependencies: { tailwindcss: '^4' } });
+        expect(() => runTailwindCliForPrerender(dir, join(dir, 'out'), {}, [], false)).toThrow(expect.objectContaining({ expected: true }));
+    });
+
+    it('keeps the runtime fallback when tailwind is not declared', () => {
+        const dir = site('soft', { dependencies: {} });
+        expect(runTailwindCliForPrerender(dir, join(dir, 'out'), {}, [], false)).toBe(false);
+        const none = site('soft-nopkg');
+        expect(runTailwindCliForPrerender(none, join(none, 'out'), {}, [], false)).toBe(false);
     });
 });
 

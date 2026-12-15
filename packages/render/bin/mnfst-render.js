@@ -2,6 +2,7 @@
 import { main } from '../manifest.render.mjs';
 
 main().catch((err) => {
-  console.error('prerender:', err);
+  if (err?.expected) console.error(err.message);
+  else console.error('prerender:', err);
   process.exit(1);
 });
