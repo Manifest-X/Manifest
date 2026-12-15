@@ -1558,7 +1558,7 @@ fixtures** — three separate coverage bugs shipped past fixtures that passed.
 
 ## 16. P8 — suspended subtrees: closed containers pause their effects (decided 2026-12-11)
 
-**Status: DECIDED (design), nothing built.** Origin: WORK.md "hidden-but-mounted
+**Status: P8.1 BUILT behind `data-defer-suspend` (branch `perf/p8-defer-suspend`); P8.2 onward not built.** Origin: WORK.md "hidden-but-mounted
 subtrees keep every effect live". It weighed two options: (a) make combobox
 and dropdown option sources lazy until open and suspended while closed, or
 (b) a general primitive that pauses effects in an inactive subtree. Playcom measured 140–645 ms per realtime
@@ -1704,7 +1704,10 @@ ordering risk, and the bundled engine already has the primitive.
   master, giving up that suspension. Resume still walks into them, so an element
   paused while plain that later gains `popover` resumes with its container.
 
-### Combobox (option (a), built on the primitive)
+### Combobox (P8.2, option (a), built on the primitive)
+
+Not in P8.1: the combobox holds `src` for its whole lifetime there, so
+combobox sources never suspend until P8.2 lands.
 
 The source is usually an authored `<menu popover>` with an `x-for` over `$x`.
 That makes it a P2 container: `readOptions` already calls
