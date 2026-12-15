@@ -658,7 +658,25 @@ function projectDeclaresTailwind(rootDir) {
 }
 
 function tailwindHardFailMessage(rootDir) {
-  return `prerender aborted: this project declares tailwindcss in package.json but the Tailwind CLI was not found in ${rootDir}, and this is a non-interactive run, so continuing would ship runtime Tailwind in every page instead of the shared compiled stylesheet. Run "npm ci" (or "npm install") in the project to install it, or install @tailwindcss/cli globally ("npm i -g tailwindcss @tailwindcss/cli"), then render again.`;
+  return `prerender aborted: this project declares tailwindcss in package.json but the Tailwind CLI was not found in ${rootDir}, and this is a non-interactive run, so continuing would ship runtime Tailwind in every page instead of the shared compiled stylesheet. Run "npm ci" (or "npm install") in the project to install it, or "npm i -g tailwindcss @tailwindcss/cli" to install it device-wide, then render again.`;
+}
+
+function tailwindCliFailMessage(rootDir, cause) {
+  return `prerender aborted: the Tailwind CLI failed in ${rootDir} (${cause}), and this is a non-interactive run of a project that declares tailwindcss, so continuing would ship runtime Tailwind in every page instead of the shared compiled stylesheet. Run "npm ci" (or "npm install") in the project so its Tailwind v4 CLI is installed, or "npm i -g tailwindcss @tailwindcss/cli" to install it device-wide, then render again.`;
+}
+
+function expectedAbort(message) {
+  const err = new Error(message);
+  err.expected = true;
+  return err;
+}
+
+/** One-line cause for a failed Tailwind CLI run. */
+function tailwindCliFailCause(r) {
+  if (r.error) return r.error.message;
+  const line = `${r.stderr || ''}\n${r.stdout || ''}`.split('\n').map((l) => l.trim()).find(Boolean);
+  const code = r.status == null ? `signal ${r.signal}` : `exit code ${r.status}`;
+  return line ? `${code}: ${line.length > 200 ? line.slice(0, 200) + '…' : line}` : code;
 }
 
 function promptContinueWithRuntimeTailwind(rootDir) {
@@ -741,11 +759,7 @@ function runTailwindCliForPrerender(rootDir, outputDir, pre, roots = globalModul
   const outCss = join(outputDir, 'prerender.tailwind.css');
   const tailwind = locateTailwind(rootDir, roots);
   if (!tailwind) {
-    if (!interactive && projectDeclaresTailwind(rootDir)) {
-      const err = new Error(tailwindHardFailMessage(rootDir));
-      err.expected = true;
-      throw err;
-    }
+    if (!interactive && projectDeclaresTailwind(rootDir)) throw expectedAbort(tailwindHardFailMessage(rootDir));
     const proceed = promptContinueWithRuntimeTailwind(rootDir);
     if (!proceed) {
       throw new Error('prerender aborted: install tailwindcss/@tailwindcss/cli or remove data-tailwind from your manifest script tag.');
@@ -801,13 +815,16 @@ function runTailwindCliForPrerender(rootDir, outputDir, pre, roots = globalModul
       // ignore
     }
   }
+  const strict = !interactive && projectDeclaresTailwind(rootDir);
   if (r.status !== 0) {
+    if (strict) throw expectedAbort(tailwindCliFailMessage(rootDir, tailwindCliFailCause(r)));
     console.error('prerender: Tailwind CLI failed; install with `npm i -g tailwindcss @tailwindcss/cli` (or per project: `npm i -D tailwindcss @tailwindcss/cli`), or check tailwindInput in manifest.prerender and the text/tailwindcss blocks in index.html.');
     if (r.stderr) console.error(r.stderr);
     if (r.stdout) console.error(r.stdout);
     return false;
   }
   if (!existsSync(outCss)) {
+    if (strict) throw expectedAbort(tailwindCliFailMessage(rootDir, 'no prerender.tailwind.css was written'));
     console.error('prerender: Tailwind CLI did not produce prerender.tailwind.css');
     return false;
   }
@@ -3686,7 +3703,8 @@ const _isDirectEntry = (() => {
 
 if (_isDirectEntry) {
   main().catch((err) => {
-    console.error('prerender:', err);
+    if (err?.expected) console.error(err.message);
+    else console.error('prerender:', err);
     process.exit(1);
   });
 }
@@ -3708,6 +3726,7 @@ export {
   tailwindMissingMessage,
   projectDeclaresTailwind,
   tailwindHardFailMessage,
+  tailwindCliFailMessage,
   locateTailwind,
   tailwindCliCommand,
   main,

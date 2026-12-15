@@ -14,6 +14,7 @@ import {
     tailwindCliCommand,
     runTailwindCliForPrerender,
     projectDeclaresTailwind,
+    tailwindHardFailMessage,
 } from '../src/scripts/manifest.render.mjs';
 
 const repoModules = join(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules');
@@ -173,6 +174,57 @@ describe('non-interactive render with Tailwind missing', () => {
         expect(runTailwindCliForPrerender(dir, join(dir, 'out'), {}, [], false)).toBe(false);
         const none = site('soft-nopkg');
         expect(runTailwindCliForPrerender(none, join(none, 'out'), {}, [], false)).toBe(false);
+    });
+});
+
+describe('non-interactive render with a failing Tailwind CLI', () => {
+    const html = '<html><head><script src="https://cdn.example/manifest.min.js" data-tailwind></script></head><body></body></html>';
+    function site(name, pkg) {
+        const dir = join(tmp, name);
+        mkdirSync(join(dir, 'out'), { recursive: true });
+        writeFileSync(join(dir, 'index.html'), html);
+        if (pkg) writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg));
+        return dir;
+    }
+    function cliRoot(name, script) {
+        const root = join(tmp, name, 'node_modules');
+        fakePackage(root, 'tailwindcss', { version: '4.1.0' });
+        fakePackage(root, '@tailwindcss/cli', { bin: { tailwindcss: 'cli.mjs' } });
+        writeFileSync(join(root, '@tailwindcss', 'cli', 'cli.mjs'), script);
+        return root;
+    }
+    const declared = { devDependencies: { tailwindcss: '^4' } };
+    let failing, silent;
+    beforeAll(() => {
+        failing = cliRoot('cli-fail', 'console.error("Error: fetch failed"); process.exit(2);\n');
+        silent = cliRoot('cli-silent', '');
+    });
+
+    it('throws an expected error naming the exit code and first error line', () => {
+        const dir = site('fail-decl', declared);
+        let err;
+        try { runTailwindCliForPrerender(dir, join(dir, 'out'), {}, [failing], false); } catch (e) { err = e; }
+        expect(err?.expected).toBe(true);
+        expect(err.message).toContain('exit code 2: Error: fetch failed');
+        expect(err.message).not.toContain('\n');
+    });
+
+    it('throws when the CLI exits 0 without writing the stylesheet', () => {
+        const dir = site('silent-decl', declared);
+        expect(() => runTailwindCliForPrerender(dir, join(dir, 'out'), {}, [silent], false)).toThrow(/no prerender\.tailwind\.css/);
+    });
+
+    it('keeps the runtime fallback when undeclared or interactive', () => {
+        const soft = site('fail-soft', { dependencies: {} });
+        expect(runTailwindCliForPrerender(soft, join(soft, 'out'), {}, [failing], false)).toBe(false);
+        const tty = site('fail-tty', declared);
+        expect(runTailwindCliForPrerender(tty, join(tty, 'out'), {}, [failing], true)).toBe(false);
+    });
+
+    it('gives the two-package install command, not a CLI-only global install', () => {
+        const msg = tailwindHardFailMessage('/p');
+        expect(msg).toContain('"npm i -g tailwindcss @tailwindcss/cli"');
+        expect(msg).not.toMatch(/install @tailwindcss\/cli globally/);
     });
 });
 
