@@ -6,6 +6,9 @@
 // /perf?source=x (see perf-demo.html) and prints one JSON line per scenario.
 // Companion to probe.mjs; same §2 metrics. `--params '...&reload=legacy'`
 // measures the pre-P5 reload shape for a before/after.
+// --closed-menus: prewarmed, closed menus list the newest rows of the landing
+// source (P8, §16); --suspend off|on|both flips ManifestDeferConfig.suspend
+// and adds a menu-open scenario.
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve as resolvePath } from 'node:path';
@@ -17,11 +20,17 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--url') out.url = argv[++i];
+    else if (a === '--closed-menus') out.closedMenus = true;
+    else if (a === '--menus') out.menus = parseInt(argv[++i], 10) || 48;
+    else if (a === '--suspend') out.suspend = argv[++i];
+    else if (a === '--prewarm-cap') out.prewarmCap = parseInt(argv[++i], 10) || undefined;
     else if (a === '--params') out.params = argv[++i];
     else if (a === '--samples') out.samples = parseInt(argv[++i], 10) || 3;
     else if (a === '--upsert-window') out.upsertWindowMs = parseInt(argv[++i], 10) || 2000;
     else if (a === '--headed') out.headed = true;
   }
+  if (out.closedMenus) out.params += `&menus=${out.menus || 48}&rows=100&menuSource=x&landAfter=warm`;
+  if (!out.suspend && out.closedMenus) out.suspend = 'both';
   return out;
 }
 
@@ -77,6 +86,19 @@ function installProbeSource() {
     } catch (e) {}
     const snap = () => ({ t: performance.now(), mutations: s.mutations });
     s.snap = snap;
+    // menu-open: input timestamp → first rAF after the popover opens (resume runs before it)
+    s.armMenuOpen = (sel) => {
+      const menu = document.querySelector(sel);
+      s.menuOpen = new Promise((resolve) => {
+        let t0 = null;
+        document.addEventListener('pointerdown', (e) => { t0 = e.timeStamp; }, { capture: true, once: true });
+        menu.addEventListener('toggle', (e) => {
+          if (e.newState !== 'open') return;
+          requestAnimationFrame(() => resolve({ t0, paint: performance.now(), rowsAtPaint: menu.querySelectorAll('li').length }));
+        }, { once: true });
+      });
+      return snap();
+    };
     const attach = () => {
       if (!document.body) { setTimeout(attach, 0); return; }
       new MutationObserver((records) => { s.mutations += records.length; s.lastMutationTime = performance.now(); })
@@ -104,11 +126,12 @@ function blockedBetween(longtasks, from, to) {
   };
 }
 
-async function sample(page, url, upsertWindowMs) {
+async function sample(page, url, upsertWindowMs, menuOpen) {
   await page.goto(url, { waitUntil: 'load', timeout: 30000 });
   await page.waitForFunction(
     () => window.__landingProbe?.marks?.ready != null, { timeout: 60000 }
   );
+  const defer = await page.evaluate(() => window.ManifestDefer?.stats?.() || null);
   await new Promise((r) => setTimeout(r, upsertWindowMs));
   const raw = await page.evaluate(() => {
     const s = window.__landingProbe;
@@ -125,7 +148,25 @@ async function sample(page, url, upsertWindowMs) {
     upserts: { mutations: raw.end.mutations - ready.mutations, ...upserts, count: raw.upserts }
   };
   if (await page.$('#perf-reload')) out.reload = await sampleReload(page);
+  out.defer = defer;
+  if (menuOpen) out.menuOpen = await sampleMenuOpen(page);
+  out.perLanding = Number(await page.evaluate(() => document.getElementById('perf-status')?.getAttribute('data-pages') || 1)) - 1;
   return out;
+}
+
+// Opens #perf-open-menu (menu 0) with upserts paused; window = pointerdown → settle
+async function sampleMenuOpen(page) {
+  await page.evaluate(() => { window.__perfPause.upserts = true; });
+  await page.evaluate(() => window.__landingProbe.waitSettle(300, 5000));
+  const start = await page.evaluate(() => window.__landingProbe.armMenuOpen('#perf-menu-0'));
+  await page.click('#perf-open-menu');
+  const open = await page.evaluate(() => window.__landingProbe.menuOpen);
+  const settleEnd = await page.evaluate(() => window.__landingProbe.waitSettle(300, 5000));
+  const raw = await page.evaluate(() => ({ end: window.__landingProbe.snap(), longtasks: window.__landingProbe.longtasks, rows: document.querySelectorAll('#perf-menu-0 li').length }));
+  return {
+    openMs: open.paint - open.t0, rowsAtPaint: open.rowsAtPaint, rows: raw.rows,
+    mutations: raw.end.mutations - start.mutations, ...blockedBetween(raw.longtasks, open.t0, settleEnd)
+  };
 }
 
 // Cache-miss reload of the `feed` source (3 concurrent loadDataSource calls):
@@ -170,28 +211,48 @@ async function main() {
   }
   const url = `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}source=x&${args.params}`;
 
-  const browser = await puppeteer.launch({ headless: !args.headed });
+  const modes = args.suspend === 'both' ? ['off', 'on'] : args.suspend ? [args.suspend] : [null];
+  // headless shell: new-headless Chrome can stop rAF (and raf polling) when no display is awake
+  const browser = await puppeteer.launch({ headless: args.headed ? false : 'shell' });
   try {
-    const page = await browser.newPage();
-    await page.evaluateOnNewDocument(installProbeSource());
-    const samples = [];
-    for (let i = 0; i < args.samples; i++) samples.push(await sample(page, url, args.upsertWindowMs));
-    for (const scenario of ['landing', 'upserts', 'reload']) {
-      if (!samples.every((s) => s[scenario])) continue;
-      const pick = (k) => median(samples.map((s) => s[scenario][k]));
-      const out = { scenario: `x-${scenario}`, mutations: pick('mutations'), blockedMs: pick('blockedMs'), longestTaskMs: pick('longestTaskMs') };
-      if (scenario === 'landing') out.wallMs = pick('wallMs');
-      else if (scenario === 'upserts') out.upserts = pick('count');
-      else {
-        const last = samples[samples.length - 1].reload;
-        Object.assign(out, { shape: last.shape, identity: last.identity, array: last.array, requests: pick('requests'), wallMs: pick('wallMs') });
-      }
-      console.log(JSON.stringify(out));
-    }
+    for (const mode of modes) await runMode(browser, url, args, mode);
   } finally {
     await browser.close();
     if (serverHandle?.ownedByUs) serverHandle.child.kill();
   }
+}
+
+// One page per suspend mode: the flag is read when each container opens or closes
+async function runMode(browser, url, args, mode) {
+  const page = await browser.newPage();
+  const cfg = {};
+  if (mode) cfg.suspend = mode === 'on';
+  if (args.prewarmCap) cfg.prewarmCap = args.prewarmCap;
+  await page.evaluateOnNewDocument(`window.ManifestDeferConfig = Object.assign(window.ManifestDeferConfig || {}, ${JSON.stringify(cfg)});`);
+  await page.evaluateOnNewDocument(installProbeSource());
+  const samples = [];
+  for (let i = 0; i < args.samples; i++) samples.push(await sample(page, url, args.upsertWindowMs, args.closedMenus));
+  const tag = mode ? { suspend: mode } : {};
+  for (const scenario of ['landing', 'upserts', 'reload', 'menuOpen']) {
+    if (!samples.every((s) => s[scenario])) continue;
+    const pick = (k) => median(samples.map((s) => s[scenario][k]));
+    const name = scenario === 'menuOpen' ? 'menu-open' : `x-${scenario}`;
+    const out = { scenario: name, ...tag, mutations: pick('mutations'), blockedMs: pick('blockedMs'), longestTaskMs: pick('longestTaskMs') };
+    if (scenario === 'landing') {
+      const n = samples[0].perLanding || 1;
+      Object.assign(out, { wallMs: pick('wallMs'), landings: n, perLanding: { mutations: out.mutations / n, blockedMs: out.blockedMs / n } });
+      if (args.closedMenus) {
+        const d = samples[samples.length - 1].defer;
+        out.defer = d && { warm: d.warm, suspended: d.suspended, pending: d.pending, cap: d.cap };
+      }
+    } else if (scenario === 'upserts') out.upserts = pick('count');
+    else if (scenario === 'reload') {
+      const last = samples[samples.length - 1].reload;
+      Object.assign(out, { shape: last.shape, identity: last.identity, array: last.array, requests: pick('requests'), wallMs: pick('wallMs') });
+    } else Object.assign(out, { openMs: pick('openMs'), rowsAtPaint: pick('rowsAtPaint'), rows: pick('rows') });
+    console.log(JSON.stringify(out));
+  }
+  await page.close();
 }
 
 main().catch((e) => { console.error('[perf] fatal:', e); process.exit(1); });
