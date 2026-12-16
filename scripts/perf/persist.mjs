@@ -166,7 +166,7 @@ async function main() {
   }
   const url = `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}source=x&persist=1&${args.params}`;
 
-  const browser = await puppeteer.launch({ headless: !args.headed });
+  const browser = await puppeteer.launch({ headless: args.headed ? false : 'shell' });
   try {
     const cold = [], warm = [];
     let logout = null, switched = null;

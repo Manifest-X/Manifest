@@ -21,6 +21,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === '--url') out.url = argv[++i];
     else if (a === '--closed-menus') out.closedMenus = true;
+    else if (a === '--rows') out.rows = parseInt(argv[++i], 10) || 100;
     else if (a === '--menus') out.menus = parseInt(argv[++i], 10) || 48;
     else if (a === '--suspend') out.suspend = argv[++i];
     else if (a === '--prewarm-cap') out.prewarmCap = parseInt(argv[++i], 10) || undefined;
@@ -29,7 +30,7 @@ function parseArgs(argv) {
     else if (a === '--upsert-window') out.upsertWindowMs = parseInt(argv[++i], 10) || 2000;
     else if (a === '--headed') out.headed = true;
   }
-  if (out.closedMenus) out.params += `&menus=${out.menus || 48}&rows=100&menuSource=x&landAfter=warm`;
+  if (out.closedMenus) out.params += `&menus=${out.menus || 48}&rows=${out.rows || 100}&menuSource=x&landAfter=warm`;
   if (!out.suspend && out.closedMenus) out.suspend = 'both';
   return out;
 }

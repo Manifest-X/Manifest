@@ -179,7 +179,7 @@ async function main() {
   }
   const url = `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}persist=1&netMs=${args.netMs}&conv=c1&ws=A`;
 
-  const browser = await puppeteer.launch({ headless: !args.headed });
+  const browser = await puppeteer.launch({ headless: args.headed ? false : 'shell' });
   try {
     const cold = [], warm = [], openCold = [], openWarm = [];
     let eviction = null, switched = null, afterSwitch = null;

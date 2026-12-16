@@ -360,7 +360,7 @@ async function main() {
 
   let browser;
   try {
-    browser = await puppeteer.launch({ headless: !args.headed });
+    browser = await puppeteer.launch({ headless: args.headed ? false : 'shell' });
   } catch (e) {
     console.error('[perf] puppeteer failed to launch Chrome:', e.message);
     if (serverHandle?.ownedByUs) serverHandle.child.kill();
