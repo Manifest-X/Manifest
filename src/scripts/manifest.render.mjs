@@ -674,17 +674,19 @@ function expectedAbort(message) {
   return err;
 }
 
-/** One-line cause for a failed Tailwind CLI run, skipping colour codes, its banner, the bare Error: header and box rules. */
+/** One-line cause for a failed Tailwind CLI run: the first `*Error` line (a Node stack opens with loader frames), else the first line past colour codes, its banner, the bare Error: header and box rules. */
 function tailwindCliFailCause(r) {
   if (r.error) return r.error.message;
-  const line = `${r.stderr || ''}\n${r.stdout || ''}`.split('\n')
+  const lines = `${r.stderr || ''}\n${r.stdout || ''}`.split('\n')
     .map((l) => l.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').replace(/[\u2500-\u257f]/g, '').trim())
-    .find((l) => !/^≈\s*tailwindcss\b/i.test(l) && !/^error:?$/i.test(l) && /[\p{L}\p{N}]/u.test(l));
+    .filter((l) => !/^≈\s*tailwindcss\b/i.test(l) && !/^error:?$/i.test(l) && /[\p{L}\p{N}]/u.test(l));
+  const line = lines.find((l) => /^\w*Error\b/.test(l)) ?? lines[0];
   const code = r.status == null ? `signal ${r.signal}` : `exit code ${r.status}`;
-  return line ? `${code}: ${line.length > 200 ? line.slice(0, 200) + '…' : line}` : code;
+  // 300: the native-binding message puts its npm fix after ~190 chars
+  return line ? `${code}: ${line.length > 300 ? line.slice(0, 300) + '…' : line}` : code;
 }
 
-const TAILWIND_INSTALL_ERROR = /\b(npm (ERR|error)|E(NOTFOUND|AI_AGAIN|TIMEDOUT|CONNREFUSED|CONNRESET|404)|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|Cannot find (module|package)|could not determine executable|fetch failed|command not found)\b/i;
+const TAILWIND_INSTALL_ERROR = /\b(npm (ERR|error)|E(NOTFOUND|AI_AGAIN|TIMEDOUT|CONNREFUSED|CONNRESET|404)|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|Cannot find (module|package|native binding)|Failed to load native binding|ERR_DLOPEN_FAILED|could not determine executable|fetch failed|command not found)\b/i;
 
 /** True when the CLI ran and rejected the CSS, not when it couldn't be fetched or loaded. */
 function isTailwindCompileError(r) {
@@ -2860,6 +2862,12 @@ async function main() {
   process.stdout.write(`prerender: total time ${hours}h ${minutes}m ${seconds}s\n`);
 }
 
+/** Replace the previous output with staging; if the rename fails the old output is already gone and staging is all that is left. */
+function swapIntoPlace(stagingOutput, finalOutput, rename = renameSync) {
+  if (existsSync(finalOutput)) rmSync(finalOutput, { recursive: true });
+  rename(stagingOutput, finalOutput);
+}
+
 /** Drop a failed render's staging dir, unless another render has taken the output over. */
 function removeStagingOutput(config) {
   const dir = config.stagingOutput;
@@ -3705,8 +3713,7 @@ async function runPrerender(config) {
   }
   // Past this point staging may be the only build left, so a failure keeps it.
   config.stagingOutput = null;
-  if (existsSync(finalOutput)) rmSync(finalOutput, { recursive: true });
-  renameSync(stagingOutput, finalOutput);
+  swapIntoPlace(stagingOutput, finalOutput);
   config.output = finalOutput;
 
   gcOgCache(ogCacheDir, pathList);
@@ -3763,6 +3770,7 @@ export {
   tailwindCliFailCause,
   isTailwindCompileError,
   removeStagingOutput,
+  swapIntoPlace,
   locateTailwind,
   tailwindCliCommand,
   main,
