@@ -250,7 +250,12 @@ async function runMode(browser, url, args, mode) {
     else if (scenario === 'reload') {
       const last = samples[samples.length - 1].reload;
       Object.assign(out, { shape: last.shape, identity: last.identity, array: last.array, requests: pick('requests'), wallMs: pick('wallMs') });
-    } else Object.assign(out, { openMs: pick('openMs'), rowsAtPaint: pick('rowsAtPaint'), rows: pick('rows') });
+    } else {
+      const all = samples.map((s) => s[scenario]);
+      const open = all.map((m) => m.openMs).sort((a, b) => a - b);
+      const long = all.map((m) => m.longestTaskMs);
+      Object.assign(out, { openMs: pick('openMs'), openP90Ms: open[Math.min(open.length - 1, Math.ceil(open.length * 0.9) - 1)], openAllMs: open.map((n) => Math.round(n)), longTasksMs: long, rowsAtPaint: pick('rowsAtPaint'), rows: pick('rows') });
+    }
     console.log(JSON.stringify(out));
   }
   await page.close();
