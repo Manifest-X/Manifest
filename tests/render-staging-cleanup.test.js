@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readdirSync,
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { removeStagingOutput } from '../src/scripts/manifest.render.mjs';
+import { removeStagingOutput, swapIntoPlace } from '../src/scripts/manifest.render.mjs';
 
 const RENDER = resolve(fileURLToPath(new URL('../src/scripts/manifest.render.mjs', import.meta.url)));
 const html = '<html><head><script src="https://cdn.example/manifest.min.js" data-tailwind></script></head><body></body></html>';
@@ -100,5 +100,26 @@ describe('removeStagingOutput', () => {
         removeStagingOutput({ stagingOutput: dir });
         expect(existsSync(dir)).toBe(false);
         expect(() => removeStagingOutput({})).not.toThrow();
+    });
+});
+
+describe('swapIntoPlace', () => {
+    it('replaces the old output with staging', () => {
+        const out = join(tmp, 'out'), staging = join(tmp, 'out.mnfst-staging');
+        mkdirSync(out); writeFileSync(join(out, 'old.txt'), 'old');
+        mkdirSync(staging); writeFileSync(join(staging, 'new.txt'), 'new');
+        swapIntoPlace(staging, out);
+        expect(readdirSync(out)).toEqual(['new.txt']);
+        expect(existsSync(staging)).toBe(false);
+    });
+
+    it('rename failure after the old output is gone: throws and leaves staging as the only build', () => {
+        const out = join(tmp, 'out'), staging = join(tmp, 'out.mnfst-staging');
+        mkdirSync(out); writeFileSync(join(out, 'old.txt'), 'old');
+        mkdirSync(staging); writeFileSync(join(staging, 'new.txt'), 'new');
+        const boom = () => { throw new Error('EXDEV'); };
+        expect(() => swapIntoPlace(staging, out, boom)).toThrow('EXDEV');
+        expect(existsSync(out)).toBe(false);
+        expect(readdirSync(staging)).toEqual(['new.txt']);
     });
 });

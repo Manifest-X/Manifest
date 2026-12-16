@@ -229,6 +229,37 @@ describe('non-interactive render with a failing Tailwind CLI', () => {
         expect(isTailwindCompileError({ status: null, error: new Error('spawn npx ENOENT') })).toBe(false);
     });
 
+    const NODE_STACK = [
+        'node:internal/modules/cjs/loader:1386',
+        '  throw err;',
+        '  ^',
+        '',
+        "Error: Cannot find module '@tailwindcss/oxide-darwin-arm64'",
+        'Require stack:',
+        '- /p/node_modules/@tailwindcss/oxide/index.js',
+        '    at Function._resolveFilename (node:internal/modules/cjs/loader:1383:15)',
+    ].join('\n');
+
+    it('names the Error line of a Node stack, not its first frame', () => {
+        expect(tailwindCliFailCause({ status: 1, stderr: NODE_STACK })).toBe("exit code 1: Error: Cannot find module '@tailwindcss/oxide-darwin-arm64'");
+        expect(tailwindCliFailCause({ status: 1, stderr: '\x1b[31mnode:internal/x:1\n\x1b[0m\x1b[31mTypeError: bad\x1b[0m' })).toBe('exit code 1: TypeError: bad');
+        expect(tailwindCliFailCause({ status: 1, stderr: 'noise\nmore noise\n' })).toBe('exit code 1: noise');
+    });
+
+    it('keeps long causes up to 300 chars', () => {
+        const msg = `Error: ${'x'.repeat(250)}`;
+        expect(tailwindCliFailCause({ status: 1, stderr: msg })).toBe(`exit code 1: ${msg}`);
+        expect(tailwindCliFailCause({ status: 1, stderr: msg + 'y'.repeat(100) })).toBe(`exit code 1: ${(msg + 'y'.repeat(100)).slice(0, 300)}…`);
+    });
+
+    it('gives a missing native binding the npm ci advice, not CSS advice', () => {
+        const native = 'Error: Cannot find native binding. npm has a bug related to optional dependencies. Please try `npm i` again after removing both package-lock.json and node_modules directory.';
+        expect(isTailwindCompileError({ status: 1, stderr: native })).toBe(false);
+        expect(isTailwindCompileError({ status: 1, stderr: 'Error: Failed to load native binding' })).toBe(false);
+        expect(isTailwindCompileError({ status: 1, stderr: NODE_STACK })).toBe(false);
+        expect(isTailwindCompileError({ status: 1, stderr: 'Error: Cannot apply unknown utility class `nope`' })).toBe(true);
+    });
+
     it('throws an expected error naming the exit code and first error line', () => {
         const dir = site('fail-decl', declared);
         let err;
