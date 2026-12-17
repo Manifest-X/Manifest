@@ -30,6 +30,7 @@ function parseArgs(argv) {
     else if (a === '--samples') out.samples = parseInt(argv[++i], 10) || 3;
     else if (a === '--upsert-window') out.upsertWindowMs = parseInt(argv[++i], 10) || 2000;
     else if (a === '--headed') out.headed = true;
+    else if (a === '--verbose') out.verbose = true;
     else if (a === '--hover-ms') out.hoverMs = parseInt(argv[++i], 10) || 0;
   }
   if (out.closedMenus) out.params += `&menus=${out.menus || 48}&rows=${out.rows || 100}&menuSource=x&landAfter=warm`;
@@ -89,7 +90,7 @@ function installProbeSource() {
     } catch (e) {}
     const snap = () => ({ t: performance.now(), mutations: s.mutations });
     s.snap = snap;
-    // menu-open: input timestamp → first rAF after the popover opens (resume runs before it)
+    // menu-open: input timestamp → first rAF after the popover opens (resume runs before it); toggle = main-thread part
     s.armMenuOpen = (sel) => {
       const menu = document.querySelector(sel);
       s.menuOpen = new Promise((resolve) => {
@@ -97,7 +98,8 @@ function installProbeSource() {
         document.addEventListener('pointerdown', (e) => { t0 = e.timeStamp; }, { capture: true, once: true });
         menu.addEventListener('toggle', (e) => {
           if (e.newState !== 'open') return;
-          requestAnimationFrame(() => resolve({ t0, paint: performance.now(), rowsAtPaint: menu.querySelectorAll('li').length }));
+          const toggled = performance.now();
+          requestAnimationFrame(() => resolve({ t0, toggled, paint: performance.now(), rowsAtPaint: menu.querySelectorAll('li').length }));
         }, { once: true });
       });
       return snap();
@@ -170,15 +172,16 @@ async function sampleMenuOpen(page, hoverMs) {
     await new Promise((r) => setTimeout(r, hoverMs));
     const mid = await page.evaluate(() => ({ t: performance.now(), longtasks: window.__landingProbe.longtasks }));
     hover = blockedBetween(mid.longtasks, start.t, mid.t);
+    hover.suspendedAtClick = await page.evaluate(() => !!window.ManifestDefer?.isSuspended?.(document.querySelector('#perf-menu-0')));
   }
   await page.click('#perf-open-menu');
   const open = await page.evaluate(() => window.__landingProbe.menuOpen);
   const settleEnd = await page.evaluate(() => window.__landingProbe.waitSettle(300, 5000));
   const raw = await page.evaluate(() => ({ end: window.__landingProbe.snap(), longtasks: window.__landingProbe.longtasks, rows: document.querySelectorAll('#perf-menu-0 li').length }));
   return {
-    openMs: open.paint - open.t0, rowsAtPaint: open.rowsAtPaint, rows: raw.rows,
+    openMs: open.paint - open.t0, toggleMs: open.toggled - open.t0, rowsAtPaint: open.rowsAtPaint, rows: raw.rows,
     mutations: raw.end.mutations - start.mutations, ...blockedBetween(raw.longtasks, open.t0, settleEnd),
-    hoverBlockedMs: hover ? hover.blockedMs : null
+    hoverBlockedMs: hover ? hover.blockedMs : null, suspendedAtClick: hover ? hover.suspendedAtClick : null
   };
 }
 
@@ -266,8 +269,10 @@ async function runMode(browser, url, args, mode) {
       const all = samples.map((s) => s[scenario]);
       const open = all.map((m) => m.openMs).sort((a, b) => a - b);
       const long = all.map((m) => m.longestTaskMs);
-      Object.assign(out, { openMs: pick('openMs'), openP90Ms: open[Math.min(open.length - 1, Math.ceil(open.length * 0.9) - 1)], openAllMs: open.map((n) => Math.round(n)), longTasksMs: long, rowsAtPaint: pick('rowsAtPaint'), rows: pick('rows') });
-      if (args.hoverMs) Object.assign(out, { hoverMs: args.hoverMs, hoverBlockedMs: pick('hoverBlockedMs') });
+      const tog = all.map((m) => m.toggleMs).sort((a, b) => a - b);
+      Object.assign(out, { toggleMs: pick('toggleMs'), toggleP90Ms: tog[Math.min(tog.length - 1, Math.ceil(tog.length * 0.9) - 1)], openMs: pick('openMs'), openP90Ms: open[Math.min(open.length - 1, Math.ceil(open.length * 0.9) - 1)], openAllMs: open.map((n) => Math.round(n)), longTasksMs: long, rowsAtPaint: pick('rowsAtPaint'), rows: pick('rows') });
+      if (args.hoverMs) Object.assign(out, { hoverMs: args.hoverMs, hoverBlockedMs: pick('hoverBlockedMs'), suspendedAtClick: all.filter((m) => m.suspendedAtClick).length });
+      if (args.verbose) out.samples = all;
     }
     console.log(JSON.stringify(out));
   }
