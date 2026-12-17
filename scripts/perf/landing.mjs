@@ -8,7 +8,8 @@
 // measures the pre-P5 reload shape for a before/after.
 // --closed-menus: prewarmed, closed menus list the newest rows of the landing
 // source (P8, §16); --suspend off|on|both flips ManifestDeferConfig.suspend
-// and adds a menu-open scenario.
+// and adds a menu-open scenario. --hover-ms N rests the pointer on the trigger
+// N ms before the click (the realistic mouse path; P8.1b resumes on hover).
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve as resolvePath } from 'node:path';
@@ -29,6 +30,7 @@ function parseArgs(argv) {
     else if (a === '--samples') out.samples = parseInt(argv[++i], 10) || 3;
     else if (a === '--upsert-window') out.upsertWindowMs = parseInt(argv[++i], 10) || 2000;
     else if (a === '--headed') out.headed = true;
+    else if (a === '--hover-ms') out.hoverMs = parseInt(argv[++i], 10) || 0;
   }
   if (out.closedMenus) out.params += `&menus=${out.menus || 48}&rows=${out.rows || 100}&menuSource=x&landAfter=warm`;
   if (!out.suspend && out.closedMenus) out.suspend = 'both';
@@ -127,7 +129,7 @@ function blockedBetween(longtasks, from, to) {
   };
 }
 
-async function sample(page, url, upsertWindowMs, menuOpen) {
+async function sample(page, url, upsertWindowMs, menuOpen, hoverMs) {
   await page.goto(url, { waitUntil: 'load', timeout: 30000 });
   await page.waitForFunction(
     () => window.__landingProbe?.marks?.ready != null, { timeout: 60000 }
@@ -150,23 +152,33 @@ async function sample(page, url, upsertWindowMs, menuOpen) {
   };
   if (await page.$('#perf-reload')) out.reload = await sampleReload(page);
   out.defer = defer;
-  if (menuOpen) out.menuOpen = await sampleMenuOpen(page);
+  if (menuOpen) out.menuOpen = await sampleMenuOpen(page, hoverMs);
   out.perLanding = Number(await page.evaluate(() => document.getElementById('perf-status')?.getAttribute('data-pages') || 1)) - 1;
   return out;
 }
 
-// Opens #perf-open-menu (menu 0) with upserts paused; window = pointerdown → settle
-async function sampleMenuOpen(page) {
+// Opens #perf-open-menu (menu 0) with upserts paused; window = pointerdown → settle.
+// With hoverMs the pointer rests on the trigger first; hover = longtasks in that rest.
+async function sampleMenuOpen(page, hoverMs) {
   await page.evaluate(() => { window.__perfPause.upserts = true; });
+  await page.mouse.move(0, 0);
   await page.evaluate(() => window.__landingProbe.waitSettle(300, 5000));
   const start = await page.evaluate(() => window.__landingProbe.armMenuOpen('#perf-menu-0'));
+  let hover = null;
+  if (hoverMs) {
+    await page.hover('#perf-open-menu');
+    await new Promise((r) => setTimeout(r, hoverMs));
+    const mid = await page.evaluate(() => ({ t: performance.now(), longtasks: window.__landingProbe.longtasks }));
+    hover = blockedBetween(mid.longtasks, start.t, mid.t);
+  }
   await page.click('#perf-open-menu');
   const open = await page.evaluate(() => window.__landingProbe.menuOpen);
   const settleEnd = await page.evaluate(() => window.__landingProbe.waitSettle(300, 5000));
   const raw = await page.evaluate(() => ({ end: window.__landingProbe.snap(), longtasks: window.__landingProbe.longtasks, rows: document.querySelectorAll('#perf-menu-0 li').length }));
   return {
     openMs: open.paint - open.t0, rowsAtPaint: open.rowsAtPaint, rows: raw.rows,
-    mutations: raw.end.mutations - start.mutations, ...blockedBetween(raw.longtasks, open.t0, settleEnd)
+    mutations: raw.end.mutations - start.mutations, ...blockedBetween(raw.longtasks, open.t0, settleEnd),
+    hoverBlockedMs: hover ? hover.blockedMs : null
   };
 }
 
@@ -232,7 +244,7 @@ async function runMode(browser, url, args, mode) {
   await page.evaluateOnNewDocument(`window.ManifestDeferConfig = Object.assign(window.ManifestDeferConfig || {}, ${JSON.stringify(cfg)});`);
   await page.evaluateOnNewDocument(installProbeSource());
   const samples = [];
-  for (let i = 0; i < args.samples; i++) samples.push(await sample(page, url, args.upsertWindowMs, args.closedMenus));
+  for (let i = 0; i < args.samples; i++) samples.push(await sample(page, url, args.upsertWindowMs, args.closedMenus, args.hoverMs));
   const tag = mode ? { suspend: mode } : {};
   for (const scenario of ['landing', 'upserts', 'reload', 'menuOpen']) {
     if (!samples.every((s) => s[scenario])) continue;
@@ -255,6 +267,7 @@ async function runMode(browser, url, args, mode) {
       const open = all.map((m) => m.openMs).sort((a, b) => a - b);
       const long = all.map((m) => m.longestTaskMs);
       Object.assign(out, { openMs: pick('openMs'), openP90Ms: open[Math.min(open.length - 1, Math.ceil(open.length * 0.9) - 1)], openAllMs: open.map((n) => Math.round(n)), longTasksMs: long, rowsAtPaint: pick('rowsAtPaint'), rows: pick('rows') });
+      if (args.hoverMs) Object.assign(out, { hoverMs: args.hoverMs, hoverBlockedMs: pick('hoverBlockedMs') });
     }
     console.log(JSON.stringify(out));
   }
