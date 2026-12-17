@@ -18,6 +18,9 @@ HTMLElement.prototype.addEventListener = function (type, ...rest) {
     if (this.nodeType === 1) { if (!listeners.has(this)) listeners.set(this, []); listeners.get(this).push(type) }
     return origAdd.call(this, type, ...rest)
 }
+const docListeners = []
+const origDocAdd = document.addEventListener.bind(document)
+document.addEventListener = (type, ...rest) => { docListeners.push(type); return origDocAdd(type, ...rest) }
 const observed = new Map()
 const origObserve = MutationObserver.prototype.observe
 MutationObserver.prototype.observe = function (target, opts) {
@@ -57,5 +60,8 @@ describe('data-defer-suspend off', () => {
         expect(observed.get(of('bd'))).toEqual(['hidden'])
         expect(listeners.get(of('c'))).toEqual(['beforetoggle', 'toggle'])
         expect(observed.get(of('c'))).toEqual(['open'])
+        for (const id of ['a', 'c']) { of(id).__mnfstDefer && window.ManifestDefer.render(of(id)) }
+        of('c').removeAttribute('open')
+        for (const type of ['pointerover', 'pointerout', 'focusin', 'focusout']) expect(docListeners).not.toContain(type)
     })
 })
