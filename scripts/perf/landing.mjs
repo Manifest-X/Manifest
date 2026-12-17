@@ -10,6 +10,7 @@
 // source (P8, §16); --suspend off|on|both flips ManifestDeferConfig.suspend
 // and adds a menu-open scenario. --hover-ms N rests the pointer on the trigger
 // N ms before the click (the realistic mouse path; P8.1b resumes on hover).
+// --menu-first opens the menu before the reload scenario (its relayout slows the next open in either mode).
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve as resolvePath } from 'node:path';
@@ -31,6 +32,7 @@ function parseArgs(argv) {
     else if (a === '--upsert-window') out.upsertWindowMs = parseInt(argv[++i], 10) || 2000;
     else if (a === '--headed') out.headed = true;
     else if (a === '--verbose') out.verbose = true;
+    else if (a === '--menu-first') out.menuFirst = true;
     else if (a === '--hover-ms') out.hoverMs = parseInt(argv[++i], 10) || 0;
   }
   if (out.closedMenus) out.params += `&menus=${out.menus || 48}&rows=${out.rows || 100}&menuSource=x&landAfter=warm`;
@@ -131,7 +133,7 @@ function blockedBetween(longtasks, from, to) {
   };
 }
 
-async function sample(page, url, upsertWindowMs, menuOpen, hoverMs) {
+async function sample(page, url, upsertWindowMs, menuOpen, hoverMs, menuFirst) {
   await page.goto(url, { waitUntil: 'load', timeout: 30000 });
   await page.waitForFunction(
     () => window.__landingProbe?.marks?.ready != null, { timeout: 60000 }
@@ -152,9 +154,10 @@ async function sample(page, url, upsertWindowMs, menuOpen, hoverMs) {
     landing: { mutations: ready.mutations - firstPage.mutations, ...landing, wallMs: ready.t - firstPage.t },
     upserts: { mutations: raw.end.mutations - ready.mutations, ...upserts, count: raw.upserts }
   };
+  if (menuOpen && menuFirst) out.menuOpen = await sampleMenuOpen(page, hoverMs);
   if (await page.$('#perf-reload')) out.reload = await sampleReload(page);
   out.defer = defer;
-  if (menuOpen) out.menuOpen = await sampleMenuOpen(page, hoverMs);
+  if (menuOpen && !menuFirst) out.menuOpen = await sampleMenuOpen(page, hoverMs);
   out.perLanding = Number(await page.evaluate(() => document.getElementById('perf-status')?.getAttribute('data-pages') || 1)) - 1;
   return out;
 }
@@ -247,7 +250,7 @@ async function runMode(browser, url, args, mode) {
   await page.evaluateOnNewDocument(`window.ManifestDeferConfig = Object.assign(window.ManifestDeferConfig || {}, ${JSON.stringify(cfg)});`);
   await page.evaluateOnNewDocument(installProbeSource());
   const samples = [];
-  for (let i = 0; i < args.samples; i++) samples.push(await sample(page, url, args.upsertWindowMs, args.closedMenus, args.hoverMs));
+  for (let i = 0; i < args.samples; i++) samples.push(await sample(page, url, args.upsertWindowMs, args.closedMenus, args.hoverMs, args.menuFirst));
   const tag = mode ? { suspend: mode } : {};
   for (const scenario of ['landing', 'upserts', 'reload', 'menuOpen']) {
     if (!samples.every((s) => s[scenario])) continue;
