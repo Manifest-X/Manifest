@@ -1714,6 +1714,10 @@ its open: on its trigger's `pointerover` held for 50 ms, on `focusin`, or on
 resume goes through `sync()` (still microtask-only), and the open then finds
 nothing paused. If the trigger is left (pointer and focus both gone, or the
 trigger removed) for 1.5 s without an open, the container re-suspends.
+Hover and focus are tracked per trigger, and also while the container is
+open. So a container closed with the pointer or focus still on a trigger
+(re-click, Enter then Escape) stays resumed until it is left, and a reopen
+has nothing to flush.
 Landing savings are unchanged: nothing resumes without input on a trigger.
 The listeners are five capture-phase document listeners, added on the first
 suspend only, so the flag-off path has none. Limits: a container opened by

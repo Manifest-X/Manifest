@@ -3,94 +3,12 @@
  *
  * P8.1b resume-ahead: a suspended container resumes on its trigger's hover (after a short intent),
  * focus or pointerdown, so the open itself has nothing to flush; it re-suspends after idle if not opened.
- * Popover polyfill as in defer-suspend.test.js; timers are faked.
  */
-import { readFileSync } from 'fs'
-import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
-import path from 'path'
-import { fileURLToPath } from 'url'
+import { describe, it, expect, vi } from 'vitest'
 import Alpine from 'alpinejs'
+import { openPopovers, docListeners, S, runs, D, INTENT, IDLE, step, settle, mount, $, over, out, focus, blur, down, closedMenu, menuHtml, useAheadEnv } from './helpers/defer-ahead-env.js'
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
-
-const openPopovers = new WeakSet()
-const origMatches = Element.prototype.matches
-const fire = (el, type, oldState, newState) => el.dispatchEvent(Object.assign(new Event(type), { oldState, newState }))
-HTMLElement.prototype.showPopover = function () {
-    if (openPopovers.has(this)) return
-    fire(this, 'beforetoggle', 'closed', 'open')
-    openPopovers.add(this)
-    setTimeout(() => fire(this, 'toggle', 'closed', 'open'))
-}
-HTMLElement.prototype.hidePopover = function () {
-    if (!openPopovers.has(this)) return
-    fire(this, 'beforetoggle', 'open', 'closed')
-    openPopovers.delete(this)
-    setTimeout(() => fire(this, 'toggle', 'open', 'closed'))
-}
-Element.prototype.matches = function (sel) {
-    if (sel === ':popover-open') return openPopovers.has(this)
-    return origMatches.call(this, sel)
-}
-
-const docListeners = []
-const origDocAdd = document.addEventListener.bind(document)
-document.addEventListener = (type, ...rest) => { docListeners.push(type); return origDocAdd(type, ...rest) }
-
-window.__manifestLoaderStarted = true
-window.Alpine = Alpine
-window.ManifestDeferConfig = { suspend: true }
-const S = globalThis.S = Alpine.reactive({ n: 10, list: ['a', 'b', 'c'] })
-const runs = {}
-globalThis.count = (k, v) => { runs[k] = (runs[k] || 0) + 1; return v }
-
-await import(/* @vite-ignore */ 'data:text/javascript,' + encodeURIComponent(
-    readFileSync(path.join(__dirname, '../src/scripts/manifest.defer.js'), 'utf8')
-))
-
-const D = window.ManifestDefer
-const INTENT = 60, IDLE = 2100
-const step = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
-const settle = async () => { for (let i = 0; i < 3; i++) await step(0) }
-
-function mount(html) {
-    const host = document.createElement('div')
-    host.innerHTML = html
-    document.body.appendChild(host)
-    Alpine.initTree(host)
-    return host
-}
-const $ = (sel) => document.querySelector(sel)
-const over = (el) => el.dispatchEvent(new Event('pointerover', { bubbles: true }))
-const out = (el, to = document.body) => el.dispatchEvent(Object.assign(new Event('pointerout', { bubbles: true }), { relatedTarget: to }))
-const focus = (el) => el.dispatchEvent(new Event('focusin', { bubbles: true }))
-const blur = (el) => el.dispatchEvent(Object.assign(new Event('focusout', { bubbles: true }), { relatedTarget: null }))
-const down = (el) => el.dispatchEvent(new Event('pointerdown', { bubbles: true }))
-
-// Open once, close: the menu is rendered and suspended, then state moves on while closed
-async function closedMenu(id, html) {
-    mount(html)
-    const p = $('#' + id)
-    p.showPopover()
-    await settle()
-    p.hidePopover()
-    await settle()
-    expect(D.isSuspended(p)).toBe(true)
-    S.n = 3
-    await settle()
-    return p
-}
-const menuHtml = (id) => `<div x-data><button id="${id}-t" popovertarget="${id}"><span id="${id}-ti">open</span></button>
-    <menu popover id="${id}"><span id="${id}-s" x-text="count('${id}', S.n)"></span><template x-for="i in S.list" :key="i"><li x-text="i + S.n"></li></template></menu></div>`
-
-beforeAll(() => { Alpine.start() })
-beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] }) })
-afterEach(async () => {
-    S.n = 10
-    S.list = ['a', 'b', 'c']
-    await settle()
-    vi.useRealTimers()
-})
+useAheadEnv()
 
 describe('resume ahead of the open', () => {
     it('hover resumes after the intent delay, without opening', async () => {
@@ -220,6 +138,134 @@ describe('resume ahead of the open', () => {
         D.release(p)
         await settle()
         expect(D.isSuspended(p)).toBe(true)
+    })
+})
+
+describe('review round 1', () => {
+    it('no idle timer runs while open', async () => {
+        const p = await closedMenu('nt', menuHtml('nt'))
+        over($('#nt-t'))
+        await step(INTENT)
+        await settle()
+        expect(vi.getTimerCount()).toBe(1)
+        p.showPopover()
+        await settle()
+        expect(vi.getTimerCount()).toBe(0)
+        p.hidePopover()
+        out($('#nt-t'))
+        await step(IDLE)
+        await settle()
+    })
+
+    it('closing under the pointer stays ahead, so a re-click opens with nothing to flush; leaving re-suspends', async () => {
+        const p = await closedMenu('rc', menuHtml('rc'))
+        over($('#rc-t'))
+        await step(INTENT)
+        await settle()
+        p.showPopover(); await settle()
+        p.hidePopover(); await settle()
+        expect(D.isSuspended(p)).toBe(false)
+        S.n = 7
+        await settle()
+        expect($('#rc-s').textContent).toBe('7')
+        const before = runs.rc
+        p.showPopover(); await settle()
+        expect(runs.rc).toBe(before)
+        p.hidePopover(); await settle()
+        out($('#rc-t'))
+        await step(IDLE)
+        await settle()
+        expect(D.isSuspended(p)).toBe(true)
+    })
+
+    it('keyboard: Escape with focus on the trigger stays ahead; focus returning from the menu resumes at once', async () => {
+        const p = await closedMenu('kb', menuHtml('kb'))
+        focus($('#kb-t'))
+        await settle()
+        p.showPopover(); await settle()
+        p.hidePopover(); await settle()
+        expect(D.isSuspended(p)).toBe(false)
+        $('#kb-t').dispatchEvent(Object.assign(new Event('focusout', { bubbles: true }), { relatedTarget: $('#kb-s') }))
+        p.showPopover(); await settle()
+        p.hidePopover(); await settle()
+        expect(D.isSuspended(p)).toBe(true)
+        S.n = 4
+        await settle()
+        expect($('#kb-s').textContent).toBe('3')
+        focus($('#kb-t'))
+        await settle()
+        expect(D.isSuspended(p)).toBe(false)
+        expect($('#kb-s').textContent).toBe('4')
+    })
+
+    it('focus from a click is not held: leaving with the pointer re-suspends; keyboard focus later still counts', async () => {
+        const p = await closedMenu('cf', menuHtml('cf'))
+        over($('#cf-t'))
+        down($('#cf-t'))
+        focus($('#cf-t'))
+        await settle()
+        p.showPopover(); await settle()
+        p.hidePopover(); await settle()
+        expect(D.isSuspended(p)).toBe(false)
+        out($('#cf-t'))
+        await step(IDLE)
+        await settle()
+        expect(D.isSuspended(p)).toBe(true)
+        blur($('#cf-t'))
+        focus($('#cf-t'))
+        await settle()
+        expect(D.isSuspended(p)).toBe(false)
+        await step(IDLE * 2)
+        await settle()
+        expect(D.isSuspended(p)).toBe(false)
+        blur($('#cf-t'))
+        await step(IDLE)
+        await settle()
+    })
+
+    it('moving between a trigger and its own children is not a leave', async () => {
+        const p = await closedMenu('rt', menuHtml('rt'))
+        over($('#rt-t'))
+        await step(INTENT)
+        await settle()
+        out($('#rt-t'), $('#rt-ti'))
+        await step(IDLE * 2)
+        await settle()
+        expect(D.isSuspended(p)).toBe(false)
+    })
+
+    it('reads every trigger attribute, not just the first', async () => {
+        mount(`<div x-data><span id="none"></span><button id="ma-t" popovertarget="none" aria-controls="ma"></button><menu popover id="ma"><b id="ma-s" x-text="S.n"></b></menu></div>`)
+        const p = $('#ma')
+        p.showPopover(); await settle()
+        p.hidePopover(); await settle()
+        S.n = 6
+        await settle()
+        focus($('#ma-t'))
+        await settle()
+        expect($('#ma-s').textContent).toBe('6')
+    })
+
+    it('several triggers: focus on one keeps it ahead after another is hovered, left, and removed under the pointer', async () => {
+        mount(`<div x-data><button id="mt-a" popovertarget="mt"></button><button id="mt-b" popovertarget="mt"></button><menu popover id="mt"><b x-text="S.n"></b></menu></div>`)
+        const p = $('#mt')
+        p.showPopover(); await settle()
+        p.hidePopover(); await settle()
+        focus($('#mt-a'))
+        over($('#mt-b'))
+        await settle()
+        out($('#mt-b'))
+        over($('#mt-b'))
+        $('#mt-b').remove()
+        await step(IDLE * 2)
+        await settle()
+        expect(D.isSuspended(p)).toBe(false)
+        expect(p.__mnfstDefer.aheadOn.size).toBe(1)
+        blur($('#mt-a'))
+        await step(IDLE)
+        await settle()
+        expect(D.isSuspended(p)).toBe(true)
+        expect(p.__mnfstDefer.aheadOn).toBeNull()
     })
 })
 
