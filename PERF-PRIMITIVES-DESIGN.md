@@ -1704,6 +1704,24 @@ ordering risk, and the bundled engine already has the primitive.
   master, giving up that suspension. Resume still walks into them, so an element
   paused while plain that later gains `popover` resumes with its container.
 
+### Resume ahead (P8.1b, 2026-12-17)
+
+At 243 rows the open-time flush is one ~70-95 ms task, which put menu-open
+over budget with suspension on. So a suspended container now resumes before
+its open: on its trigger's `pointerover` held for 50 ms, on `focusin`, or on
+`pointerdown`. A trigger is an element with `popovertarget`, `commandfor` or
+`aria-controls` naming the container's id, or a `<details>` summary. The
+resume goes through `sync()` (still microtask-only), and the open then finds
+nothing paused. If the trigger is left (pointer and focus both gone, or the
+trigger removed) for 1.5 s without an open, the container re-suspends.
+Landing savings are unchanged: nothing resumes without input on a trigger.
+The listeners are five capture-phase document listeners, added on the first
+suspend only, so the flag-off path has none. Limits: a container opened by
+script, or by a control not linked to it as above, still pays the flush at
+open. On touch there is no hover, so `pointerdown` moves the flush only a
+few ms earlier. A chunked first paint would cover that, and it is filed
+separately.
+
 ### Combobox (P8.2, option (a), built on the primitive)
 
 Not in P8.1: the combobox holds `src` for its whole lifetime there, so
