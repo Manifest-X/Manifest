@@ -62,6 +62,7 @@ describe('data-defer-suspend off', () => {
         expect(observed.get(of('c'))).toEqual(['open'])
         for (const id of ['a', 'c']) { of(id).__mnfstDefer && window.ManifestDefer.render(of(id)) }
         of('c').removeAttribute('open')
-        for (const type of ['pointerover', 'pointerout', 'focusin', 'focusout']) expect(docListeners).not.toContain(type)
+        for (const type of ['pointerover', 'pointerout', 'focusin', 'focusout', 'click']) expect(docListeners).not.toContain(type)
+        expect(docListeners.filter((t) => t === 'pointerdown').length).toBe(1) // the gesture listener only
     })
 })

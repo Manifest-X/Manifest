@@ -487,6 +487,11 @@ let aheadArmed = false;
 function aheadRecs(t) {
     const inv = t && t.nodeType === 1 ? t.closest('[popovertarget], [commandfor], [aria-controls], summary') : null;
     if (!inv) return null;
+    const recs = targets(inv);
+    return recs.length ? { inv, recs } : null;
+}
+
+function targets(inv) {
     const recs = [];
     const add = (el) => { const rec = el && el.__mnfstDefer; if (rec && !recs.includes(rec)) recs.push(rec); };
     if (inv.tagName === 'SUMMARY') {
@@ -499,22 +504,31 @@ function aheadRecs(t) {
             for (const id of (inv.getAttribute(name) || '').split(/\s+/)) if (id) add(document.getElementById(id));
         }
     }
-    return recs.length ? { inv, recs } : null;
+    return recs;
 }
 
 function armAhead() {
     aheadArmed = true;
     const on = (type, fn) => document.addEventListener(type, fn, { capture: true, passive: true });
     const each = (e, fn) => { const h = aheadRecs(e.target); if (h) for (const rec of h.recs) fn(rec, h.inv); };
-    let pressed = null; // focus from a click is not keyboard focus: it would keep the container live until focus moves
+    // Click focus is not keyboard focus; mouse focus lands in the pointerdown's task, touch focus before the click
+    let pressed = null;
+    const isPressed = (inv) => !!pressed && pressed.deref() === inv;
     const leave = (bit) => (e) => each(e, (rec, inv) => {
         if (e.relatedTarget && inv.contains(e.relatedTarget)) return;
-        if (bit === FOCUS && inv === pressed) pressed = null;
+        if (bit === FOCUS && isPressed(inv)) pressed = null;
         leaveAhead(rec, inv, bit);
     });
     on('pointerover', (e) => each(e, (rec, inv) => enterAhead(rec, inv, HOVER, AHEAD_INTENT_MS)));
-    on('focusin', (e) => each(e, (rec, inv) => { if (inv !== pressed) enterAhead(rec, inv, FOCUS, 0); }));
-    on('pointerdown', (e) => { const h = aheadRecs(e.target); pressed = h && h.inv; if (h) for (const rec of h.recs) enterAhead(rec, h.inv, HOVER, 0); });
+    on('focusin', (e) => each(e, (rec, inv) => { if (!isPressed(inv)) enterAhead(rec, inv, FOCUS, 0); }));
+    on('pointerdown', (e) => {
+        const h = aheadRecs(e.target);
+        pressed = h ? new WeakRef(h.inv) : null;
+        if (!h) return;
+        for (const rec of h.recs) enterAhead(rec, h.inv, HOVER, 0);
+        if (e.pointerType !== 'touch') { const p = pressed; setTimeout(() => { if (pressed === p) pressed = null; }); }
+    });
+    on('click', () => { pressed = null; });
     on('pointerout', leave(HOVER));
     on('focusout', leave(FOCUS));
 }
@@ -549,11 +563,11 @@ function leaveAhead(rec, inv, bit) {
     idleAhead(rec);
 }
 
-// Any trigger still under the pointer or focused; removed triggers are dropped
+// Any trigger still under the pointer or focused; removed or re-pointed triggers are dropped
 function aheadHot(rec) {
     const on = rec.aheadOn;
     if (!on) return false;
-    for (const inv of on.keys()) if (!inv.isConnected) on.delete(inv);
+    for (const inv of on.keys()) if (!inv.isConnected || !targets(inv).includes(rec)) on.delete(inv);
     return on.size > 0;
 }
 

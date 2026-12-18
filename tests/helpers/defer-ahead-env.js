@@ -33,7 +33,7 @@ document.addEventListener = (type, ...rest) => { docListeners.push(type); return
 
 window.__manifestLoaderStarted = true
 window.Alpine = Alpine
-window.ManifestDeferConfig = { suspend: true }
+window.ManifestDeferConfig = { suspend: true, ...globalThis.__deferAheadConfig }
 export const S = globalThis.S = Alpine.reactive({ n: 10, list: ['a', 'b', 'c'] })
 export const runs = {}
 globalThis.count = (k, v) => { runs[k] = (runs[k] || 0) + 1; return v }
