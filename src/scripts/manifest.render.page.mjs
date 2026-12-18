@@ -958,27 +958,128 @@ function injectBeforeHeadClose(html, snippet) {
   return out.replace(/<\/head>/i, `${snippet}\n</head>`);
 }
 
-function mergeUtilityCssBlocks(allBlocks) {
-  const critical = [];
-  const main = [];
-  const seenC = new Set();
-  const seenM = new Set();
-  for (const b of allBlocks) {
-    if (b.kind === 'critical') {
-      if (!seenC.has(b.css)) {
-        seenC.add(b.css);
-        critical.push(b.css);
-      }
-    } else {
-      if (!seenM.has(b.css)) {
-        seenM.add(b.css);
-        main.push(b.css);
+/** Top-level CSS statements, comments dropped; brace- and string-aware. */
+function splitCssStatements(css) {
+  const out = [];
+  const src = String(css || '');
+  let depth = 0;
+  let cur = '';
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '\\') {
+      cur += src.slice(i, i + 2);
+      i++;
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2);
+      i = end < 0 ? src.length : end + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      while (j < src.length && src[j] !== ch) j += src[j] === '\\' ? 2 : 1;
+      cur += src.slice(i, j + 1);
+      i = j;
+      continue;
+    }
+    cur += ch;
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) { if (cur.trim()) out.push(cur.trim()); cur = ''; }
+    } else if (ch === ';' && depth === 0) {
+      if (cur.trim()) out.push(cur.trim());
+      cur = '';
+    }
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+const LAYER_BLOCK_RE = /^@layer\s+([\w.-]+)\s*\{([\s\S]*)\}$/;
+
+/** A block as [layer, rule] items: `@layer x { … }` unwraps, other statements carry layer ''. */
+function utilityBlockItems(css) {
+  const items = [];
+  for (const stmt of splitCssStatements(css)) {
+    const m = stmt.match(LAYER_BLOCK_RE);
+    if (m) for (const rule of splitCssStatements(m[2])) items.push([m[1], rule]);
+    else items.push(['', stmt]);
+  }
+  return items;
+}
+
+/**
+ * Union of per-page rule sequences, each kept in its page's order (topological
+ * merge). Ties and cycles go to the lowest mean relative position, then rule
+ * text, so input order never changes the result.
+ */
+function mergeRuleSequences(sequences) {
+  const succ = new Map();
+  const indeg = new Map();
+  const posSum = new Map();
+  const posCount = new Map();
+  for (const seq of sequences) {
+    for (let i = 0; i < seq.length; i++) {
+      const k = seq[i];
+      if (!succ.has(k)) { succ.set(k, new Set()); indeg.set(k, 0); posSum.set(k, 0); posCount.set(k, 0); }
+      posSum.set(k, posSum.get(k) + Math.floor((i * 1e6) / seq.length));
+      posCount.set(k, posCount.get(k) + 1);
+      if (i === 0 || seq[i - 1] === k || succ.get(seq[i - 1]).has(k)) continue;
+      succ.get(seq[i - 1]).add(k);
+      indeg.set(k, indeg.get(k) + 1);
+    }
+  }
+  const rank = new Map([...posSum].map(([k, v]) => [k, v / posCount.get(k)]));
+  const cmp = (a, b) => rank.get(a) - rank.get(b) || (a < b ? -1 : a > b ? 1 : 0);
+  const out = [];
+  const done = new Set();
+  const pending = [...succ.keys()].sort(cmp);
+  let ready = pending.filter((k) => indeg.get(k) === 0);
+  while (out.length < succ.size) {
+    const k = ready.length ? ready.shift() : pending.find((p) => !done.has(p));
+    if (done.has(k)) continue;
+    done.add(k);
+    out.push(k);
+    for (const n of succ.get(k)) {
+      if (done.has(n)) continue;
+      indeg.set(n, indeg.get(n) - 1);
+      if (indeg.get(n) === 0) {
+        const at = ready.findIndex((r) => cmp(n, r) < 0);
+        ready.splice(at < 0 ? ready.length : at, 0, n);
       }
     }
   }
+  return out;
+}
+
+function mergeUtilityKind(blocks) {
+  const SEP = '\u0000';
+  const merged = mergeRuleSequences(blocks.map((css) =>
+    utilityBlockItems(css).map(([layer, rule]) => layer + SEP + rule)));
+  const groups = [];
+  for (const key of merged) {
+    const at = key.indexOf(SEP);
+    const layer = key.slice(0, at);
+    const rule = key.slice(at + 1);
+    const last = groups[groups.length - 1];
+    if (last && last.layer === layer) last.rules.push(rule);
+    else groups.push({ layer, rules: [rule] });
+  }
+  return groups.map((g) => (g.layer
+    ? `@layer ${g.layer} {\n${g.rules.join('\n\n')}\n}`
+    : g.rules.join('\n\n'))).join('\n\n');
+}
+
+/** One deduped, deterministic sheet from every page's utility blocks (critical first). */
+function mergeUtilityCssBlocks(allBlocks) {
+  const critical = [];
+  const main = [];
+  for (const b of allBlocks) (b.kind === 'critical' ? critical : main).push(b.css);
   const parts = [];
-  if (critical.length) parts.push('/* manifest utilities: critical */\n', critical.join('\n\n'));
-  if (main.length) parts.push('/* manifest utilities */\n', main.join('\n\n'));
+  if (critical.length) parts.push('/* manifest utilities: critical */\n', mergeUtilityKind(critical));
+  if (main.length) parts.push('/* manifest utilities */\n', mergeUtilityKind(main));
   return parts.join('\n');
 }
 
