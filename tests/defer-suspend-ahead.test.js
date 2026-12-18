@@ -352,6 +352,37 @@ describe('press without focus', () => {
         blur($('#ti-t'))
         await step(IDLE); await settle()
     })
+
+    it('a touch cancelled by a scroll leaves later keyboard focus counting', async () => {
+        const tap = (el) => el.dispatchEvent(Object.assign(new Event('pointerdown', { bubbles: true }), { pointerType: 'touch' }))
+        const p = await closedMenu('pc', menuHtml('pc'))
+        tap($('#pc-t'))
+        $('#pc-t').dispatchEvent(new Event('pointercancel', { bubbles: true }))
+        out($('#pc-t'))
+        await step(IDLE); await settle()
+        expect(D.isSuspended(p)).toBe(true)
+        focus($('#pc-t'))
+        await settle()
+        expect(D.isSuspended(p)).toBe(false)
+        blur($('#pc-t'))
+        await step(IDLE); await settle()
+    })
+
+    it('a touch that focuses but ends without click or cancel is released by blur', async () => {
+        const tap = (el) => el.dispatchEvent(Object.assign(new Event('pointerdown', { bubbles: true }), { pointerType: 'touch' }))
+        const p = await closedMenu('tb', menuHtml('tb'))
+        tap($('#tb-t'))
+        focus($('#tb-t'))
+        out($('#tb-t'))
+        blur($('#tb-t'))
+        await step(IDLE); await settle()
+        expect(D.isSuspended(p)).toBe(true)
+        focus($('#tb-t'))
+        await settle()
+        expect(D.isSuspended(p)).toBe(false)
+        blur($('#tb-t'))
+        await step(IDLE); await settle()
+    })
 })
 
 describe('boundaries and teardown', () => {
@@ -399,7 +430,7 @@ describe('boundaries and teardown', () => {
         q.parentElement.parentElement.remove()
         await settle()
         expect(vi.getTimerCount()).toBe(0)
-        for (const type of ['pointerover', 'pointerout', 'focusin', 'focusout', 'click']) expect(docListeners.filter((t) => t === type).length).toBe(1)
+        for (const type of ['pointerover', 'pointerout', 'focusin', 'focusout', 'click', 'pointercancel']) expect(docListeners.filter((t) => t === type).length).toBe(1)
         expect(docListeners.filter((t) => t === 'pointerdown').length).toBe(2) // gesture + ahead
     })
 
