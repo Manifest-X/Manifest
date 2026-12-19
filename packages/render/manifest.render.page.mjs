@@ -958,8 +958,8 @@ function injectBeforeHeadClose(html, snippet) {
   return out.replace(/<\/head>/i, `${snippet}\n</head>`);
 }
 
-/** Top-level CSS statements, comments dropped; brace- and string-aware. */
-function splitCssStatements(css) {
+/** Top-level CSS statements; comments dropped (bang comments go to `keep`); brace- and string-aware. */
+function splitCssStatements(css, keep) {
   const out = [];
   const src = String(css || '');
   let depth = 0;
@@ -973,7 +973,9 @@ function splitCssStatements(css) {
     }
     if (ch === '/' && src[i + 1] === '*') {
       const end = src.indexOf('*/', i + 2);
-      i = end < 0 ? src.length : end + 1;
+      const stop = end < 0 ? src.length : end + 2;
+      if (keep && src[i + 2] === '!') keep.push(src.slice(i, stop));
+      i = stop - 1;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -997,79 +999,194 @@ function splitCssStatements(css) {
   return out;
 }
 
+/** Whitespace-insensitive dedupe key: runs collapse, none around braces/semicolons; strings and escapes kept. */
+function cssRuleKey(rule) {
+  const src = String(rule);
+  let out = '';
+  let semi = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '\\') { out += src.slice(i, i + 2); i++; semi = false; continue; }
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      while (j < src.length && src[j] !== ch) j += src[j] === '\\' ? 2 : 1;
+      out += src.slice(i, j + 1);
+      i = j;
+      semi = false;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      while (i + 1 < src.length && /\s/.test(src[i + 1])) i++;
+      const prev = out[out.length - 1];
+      const next = src[i + 1];
+      if (out && next !== undefined && !'{};'.includes(prev) && !'{};'.includes(next)) out += ' ';
+      continue;
+    }
+    if (ch === '}' && semi) out = out.slice(0, -1);
+    out += ch;
+    semi = ch === ';';
+  }
+  return out;
+}
+
 const LAYER_BLOCK_RE = /^@layer\s+([\w.-]+)\s*\{([\s\S]*)\}$/;
 
 /** A block as [layer, rule] items: `@layer x { … }` unwraps, other statements carry layer ''. */
-function utilityBlockItems(css) {
+function utilityBlockItems(css, keep) {
   const items = [];
-  for (const stmt of splitCssStatements(css)) {
+  for (const stmt of splitCssStatements(css, keep)) {
     const m = stmt.match(LAYER_BLOCK_RE);
-    if (m) for (const rule of splitCssStatements(m[2])) items.push([m[1], rule]);
+    if (m) for (const rule of splitCssStatements(m[2], keep)) items.push([m[1], rule]);
     else items.push(['', stmt]);
   }
   return items;
 }
 
+/** Strongly connected components of `nodes` (iterative Tarjan), restricted to edges inside `nodes`. */
+function stronglyConnected(nodes, succ) {
+  const inSet = new Set(nodes);
+  const index = new Map();
+  const low = new Map();
+  const onStack = new Set();
+  const stack = [];
+  const comps = [];
+  let next = 0;
+  for (const root of nodes) {
+    if (index.has(root)) continue;
+    const work = [[root, [...succ.get(root)].filter((n) => inSet.has(n)), 0]];
+    index.set(root, next); low.set(root, next); next++;
+    stack.push(root); onStack.add(root);
+    while (work.length) {
+      const frame = work[work.length - 1];
+      const [v, adj] = frame;
+      if (frame[2] < adj.length) {
+        const w = adj[frame[2]++];
+        if (!index.has(w)) {
+          index.set(w, next); low.set(w, next); next++;
+          stack.push(w); onStack.add(w);
+          work.push([w, [...succ.get(w)].filter((n) => inSet.has(n)), 0]);
+        } else if (onStack.has(w)) low.set(v, Math.min(low.get(v), index.get(w)));
+        continue;
+      }
+      work.pop();
+      if (work.length) {
+        const u = work[work.length - 1][0];
+        low.set(u, Math.min(low.get(u), low.get(v)));
+      }
+      if (low.get(v) === index.get(v)) {
+        const comp = [];
+        let w;
+        do { w = stack.pop(); onStack.delete(w); comp.push(w); } while (w !== v);
+        comps.push(comp);
+      }
+    }
+  }
+  return comps;
+}
+
 /**
  * Union of per-page rule sequences, each kept in its page's order (topological
- * merge). Ties and cycles go to the lowest mean relative position, then rule
- * text, so input order never changes the result.
+ * merge). Conflicting pages form cycles; only rules on a cycle (one strongly
+ * connected component) are reordered against each other, base rules before
+ * at-rules, then by mean relative position. Everything outside the cycle keeps
+ * every page's order, so a breakpoint never lands ahead of a base rule it
+ * followed. Ties go to mean relative position, then rule text: input order
+ * never changes the result.
  */
-function mergeRuleSequences(sequences) {
+function mergeRuleSequences(sequences, isConditional = () => false) {
   const succ = new Map();
-  const indeg = new Map();
   const posSum = new Map();
   const posCount = new Map();
   for (const seq of sequences) {
     for (let i = 0; i < seq.length; i++) {
       const k = seq[i];
-      if (!succ.has(k)) { succ.set(k, new Set()); indeg.set(k, 0); posSum.set(k, 0); posCount.set(k, 0); }
+      if (!succ.has(k)) { succ.set(k, new Set()); posSum.set(k, 0); posCount.set(k, 0); }
       posSum.set(k, posSum.get(k) + Math.floor((i * 1e6) / seq.length));
       posCount.set(k, posCount.get(k) + 1);
-      if (i === 0 || seq[i - 1] === k || succ.get(seq[i - 1]).has(k)) continue;
-      succ.get(seq[i - 1]).add(k);
-      indeg.set(k, indeg.get(k) + 1);
+      if (i > 0 && seq[i - 1] !== k) succ.get(seq[i - 1]).add(k);
     }
   }
   const rank = new Map([...posSum].map(([k, v]) => [k, v / posCount.get(k)]));
   const cmp = (a, b) => rank.get(a) - rank.get(b) || (a < b ? -1 : a > b ? 1 : 0);
+  const breakCmp = (a, b) => (isConditional(a) - isConditional(b)) || cmp(a, b);
   const out = [];
-  const done = new Set();
-  const pending = [...succ.keys()].sort(cmp);
-  let ready = pending.filter((k) => indeg.get(k) === 0);
-  while (out.length < succ.size) {
-    const k = ready.length ? ready.shift() : pending.find((p) => !done.has(p));
-    if (done.has(k)) continue;
-    done.add(k);
-    out.push(k);
-    for (const n of succ.get(k)) {
-      if (done.has(n)) continue;
-      indeg.set(n, indeg.get(n) - 1);
-      if (indeg.get(n) === 0) {
-        const at = ready.findIndex((r) => cmp(n, r) < 0);
-        ready.splice(at < 0 ? ready.length : at, 0, n);
+  // Huge cycles (pathological page orders): one Kahn pass, stalls broken within the component.
+  const orderLarge = (comp) => {
+    const inComp = new Set(comp);
+    const indeg = new Map(comp.map((k) => [k, 0]));
+    for (const k of comp) for (const n of succ.get(k)) if (inComp.has(n)) indeg.set(n, indeg.get(n) + 1);
+    const left = [...comp].sort(breakCmp);
+    const done = new Set();
+    while (done.size < comp.length) {
+      const k = left.find((p) => !done.has(p) && indeg.get(p) === 0) || left.find((p) => !done.has(p));
+      done.add(k);
+      out.push(k);
+      for (const n of succ.get(k)) if (inComp.has(n) && !done.has(n)) indeg.set(n, indeg.get(n) - 1);
+    }
+  };
+  const order = (nodes) => {
+    if (nodes.length === 1) { out.push(nodes[0]); return; }
+    const comps = stronglyConnected([...nodes].sort(cmp), succ);
+    const compOf = new Map();
+    comps.forEach((c, i) => { c.sort(cmp); for (const k of c) compOf.set(k, i); });
+    const indeg = comps.map(() => 0);
+    const edges = comps.map(() => new Set());
+    for (const k of nodes) {
+      for (const n of succ.get(k)) {
+        const a = compOf.get(k);
+        const b = compOf.get(n);
+        if (b === undefined || a === b || edges[a].has(b)) continue;
+        edges[a].add(b);
+        indeg[b]++;
       }
     }
-  }
+    const head = (i) => comps[i][0];
+    const ready = comps.map((_, i) => i).filter((i) => indeg[i] === 0).sort((a, b) => cmp(head(a), head(b)));
+    while (ready.length) {
+      const i = ready.shift();
+      const comp = comps[i];
+      if (comp.length === 1) out.push(comp[0]);
+      else if (comp.length > 256) orderLarge(comp);
+      else {
+        const first = [...comp].sort(breakCmp)[0];
+        out.push(first);
+        order(comp.filter((k) => k !== first));
+      }
+      for (const j of edges[i]) {
+        if (--indeg[j] === 0) {
+          const at = ready.findIndex((r) => cmp(head(j), head(r)) < 0);
+          ready.splice(at < 0 ? ready.length : at, 0, j);
+        }
+      }
+    }
+  };
+  if (succ.size) order([...succ.keys()]);
   return out;
 }
 
 function mergeUtilityKind(blocks) {
   const SEP = '\u0000';
-  const merged = mergeRuleSequences(blocks.map((css) =>
-    utilityBlockItems(css).map(([layer, rule]) => layer + SEP + rule)));
+  const keep = [];
+  const text = new Map();
+  const sequences = blocks.map((css) => utilityBlockItems(css, keep).map(([layer, rule]) => {
+    const key = layer + SEP + cssRuleKey(rule);
+    const seen = text.get(key);
+    if (seen === undefined || rule < seen) text.set(key, rule);
+    return key;
+  }));
+  const merged = mergeRuleSequences(sequences, (key) => key.charAt(key.indexOf(SEP) + 1) === '@');
   const groups = [];
   for (const key of merged) {
-    const at = key.indexOf(SEP);
-    const layer = key.slice(0, at);
-    const rule = key.slice(at + 1);
+    const layer = key.slice(0, key.indexOf(SEP));
+    const rule = text.get(key);
     const last = groups[groups.length - 1];
     if (last && last.layer === layer) last.rules.push(rule);
     else groups.push({ layer, rules: [rule] });
   }
-  return groups.map((g) => (g.layer
+  const notices = [...new Set(keep.map((c) => c.trim()))].sort();
+  return [...notices, ...groups.map((g) => (g.layer
     ? `@layer ${g.layer} {\n${g.rules.join('\n\n')}\n}`
-    : g.rules.join('\n\n'))).join('\n\n');
+    : g.rules.join('\n\n')))].join('\n\n');
 }
 
 /** One deduped, deterministic sheet from every page's utility blocks (critical first). */

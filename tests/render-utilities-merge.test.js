@@ -58,3 +58,59 @@ describe('mergeUtilityCssBlocks', () => {
     expect(css.indexOf(sm)).toBeLessThan(css.indexOf(md))
   })
 })
+
+describe('mergeUtilityCssBlocks conflicts', () => {
+  const a = '.a { display: block }'
+  const b = '.b { color: red }'
+  const smHidden = '@media (min-width: 640px) { .sm\\:hidden.sm\\:hidden { display: none } }'
+
+  it('never moves a breakpoint ahead of a base rule it followed when other pages conflict', () => {
+    const css = mergeUtilityCssBlocks([
+      { kind: 'main', css: layer([a, b, smHidden]) },
+      { kind: 'main', css: layer([b, a]) },
+      ...Array.from({ length: 5 }, () => ({ kind: 'main', css: layer([smHidden]) })),
+    ])
+    for (const r of [a, b, smHidden]) expect(count(css, r)).toBe(1)
+    expect(css.indexOf(a)).toBeLessThan(css.indexOf(smHidden))
+    expect(css.indexOf(b)).toBeLessThan(css.indexOf(smHidden))
+  })
+
+  it('breaks a base/at-rule cycle with the base rule first', () => {
+    const css = mergeUtilityCssBlocks([
+      { kind: 'main', css: layer([smHidden, a]) },
+      { kind: 'main', css: layer([a, smHidden]) },
+      { kind: 'main', css: layer([smHidden, a]) },
+    ])
+    expect(css.indexOf(a)).toBeLessThan(css.indexOf(smHidden))
+  })
+
+  it('orders unrelated rules by mean relative position before rule text', () => {
+    const css = mergeUtilityCssBlocks([
+      { kind: 'main', css: layer(['.z { top: 0 }']) },
+      { kind: 'main', css: layer(['.b { top: 0 }', '.a { top: 0 }']) },
+    ])
+    const at = (r) => css.indexOf(r)
+    expect(at('.b {')).toBeLessThan(at('.z {'))
+    expect(at('.z {')).toBeLessThan(at('.a {'))
+  })
+
+  it('dedupes rules that differ only in whitespace', () => {
+    const css = mergeUtilityCssBlocks([
+      { kind: 'main', css: layer(['.p { color: red; }', '.q { content: "a  b" }']) },
+      { kind: 'main', css: layer(['.p {\n  color: red\n}', '.q { content: "a b" }']) },
+    ])
+    expect(count(css, '.p')).toBe(1)
+    expect(count(css, '.q')).toBe(2)
+  })
+
+  it('keeps /*! */ notices once and drops plain comments', () => {
+    const notice = '/*! tailwindcss v4 | MIT License */'
+    const css = mergeUtilityCssBlocks([
+      { kind: 'main', css: `${notice}\n/* plain */\n${layer([a])}` },
+      { kind: 'main', css: `${notice}\n${layer([a])}` },
+    ])
+    expect(count(css, notice)).toBe(1)
+    expect(css).not.toContain('/* plain */')
+    expect(count(css, a)).toBe(1)
+  })
+})
