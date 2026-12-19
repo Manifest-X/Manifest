@@ -11,16 +11,18 @@
   var SIMPLE_EXPR = /^\s*\$?[\w$]+(\??\.[\w$]+|\[\d+\])*\s*$/;
   var MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   var OPT = MAC ? '⌥' : 'Alt', ALT = MAC ? '⌥' : 'Alt+', SHIFT = MAC ? '⇧' : 'Shift+';
-  var active = null, hover = null, quiet = {}, mode = false, altDown = 0, passing = false, host, root, menu, toastEl, toastTimer = 0;
+  var barHidden = false, active = null, hover = null, quiet = {}, mode = false, altDown = 0, passing = false, host, root, menu, toastEl, toastTimer = 0;
 
   function store(k, v) { try { if (v === undefined) return JSON.parse(localStorage.getItem('preview-edit:' + k)); localStorage.setItem('preview-edit:' + k, JSON.stringify(v)); } catch (e) { } }
   function session(k, v) { try { if (v === undefined) return JSON.parse(sessionStorage.getItem('preview-edit:' + k)); sessionStorage.setItem('preview-edit:' + k, JSON.stringify(v)); } catch (e) { } }
   function sourceSetting() { var s = store('source'); return s === 'select' || s === 'save' ? s : 'none'; }
 
+  // Outlines in the first-declared cascade layer: its !important rules outrank the page's own.
   var css = document.createElement('style');
-  css.textContent = '[data-preview-edit-hover]{outline:1px dashed rgba(120,120,130,.9)!important;outline-offset:2px!important;cursor:text!important}' +
-    '[data-preview-edit-active]{outline:2px solid rgba(120,120,130,.95)!important;outline-offset:2px!important;cursor:text!important}';
-  document.head.appendChild(css);
+  css.textContent = '@layer preview-edit{' +
+    '[data-preview-edit-hover]{outline:1px dashed rgba(120,120,130,.9)!important;outline-offset:2px!important;cursor:text!important}' +
+    '[data-preview-edit-active]{outline:2px solid rgba(120,120,130,.95)!important;outline-offset:2px!important;cursor:text!important;-webkit-user-select:text!important;user-select:text!important;-webkit-user-modify:read-write-plaintext-only!important}}';
+  document.head.insertBefore(css, document.head.firstChild);
 
   // Finding editable text
   function bound(el) {
@@ -236,10 +238,10 @@
     open: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'
   };
   function svg(name, size) { return '<svg viewBox="0 0 24 24" width="' + (size || 16) + '" height="' + (size || 16) + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON[name] + '</svg>'; }
-  var STYLE = ':host{all:initial;position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:2147483647;font:13px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;' +
+  var STYLE = '.wrap{position:relative;font:13px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--strong);text-align:left;letter-spacing:normal;text-transform:none;direction:ltr;' +
     '--bg:rgba(255,255,255,.92);--line:rgba(0,0,0,.1);--fg:#52525b;--strong:#18181b;--on:rgba(0,0,0,.08);--hover:rgba(0,0,0,.05);--mute:#71717a;--err:#b42318;--shadow:0 8px 28px rgba(0,0,0,.12),0 1px 3px rgba(0,0,0,.08)}' +
-    ':host([data-scheme=dark]){--bg:rgba(30,30,33,.92);--line:rgba(255,255,255,.12);--fg:#a1a1aa;--strong:#fafafa;--on:rgba(255,255,255,.14);--hover:rgba(255,255,255,.07);--mute:#8b8b94;--err:#f97066;--shadow:0 8px 28px rgba(0,0,0,.5),0 1px 3px rgba(0,0,0,.4)}' +
-    ':host([hidden]){display:none}*{box-sizing:border-box}' +
+    ':host([data-scheme=dark]) .wrap{--bg:rgba(30,30,33,.92);--line:rgba(255,255,255,.12);--fg:#a1a1aa;--strong:#fafafa;--on:rgba(255,255,255,.14);--hover:rgba(255,255,255,.07);--mute:#8b8b94;--err:#f97066;--shadow:0 8px 28px rgba(0,0,0,.5),0 1px 3px rgba(0,0,0,.4)}' +
+    '*{box-sizing:border-box}' +
     '.bar{display:flex;align-items:center;gap:2px;padding:4px;border-radius:999px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}' +
     'button{all:unset;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:999px;color:var(--fg);cursor:pointer}' +
     'button:hover{background:var(--hover);color:var(--strong)}button[aria-pressed=true]{background:var(--on);color:var(--strong)}button:focus-visible{outline:2px solid var(--mute);outline-offset:1px}' +
@@ -262,7 +264,7 @@
   function build() {
     host = document.createElement('preview-edit-bar');
     root = host.attachShadow({ mode: 'open' });
-    root.innerHTML = '<style>' + STYLE + '</style>' +
+    root.innerHTML = '<style>' + STYLE + '</style><div class="wrap">' +
       '<div class="toast" role="status" hidden></div>' +
       '<div class="menu" role="menu" hidden></div>' +
       '<div class="bar" role="toolbar" aria-label="Preview editing">' +
@@ -270,7 +272,7 @@
       '<button data-act="edit" aria-label="Edit text" title="Edit text">' + svg('pencil') + '</button>' +
       '<span class="sep"></span>' +
       '<button data-act="menu" aria-label="Options" title="Options" aria-haspopup="menu" aria-expanded="false">' + svg('dots') + '</button>' +
-      '</div>';
+      '</div></div>';
     menu = root.querySelector('.menu'); toastEl = root.querySelector('.toast');
     // The note's button keeps focus in the text, so the edit (and its note) stays open.
     root.addEventListener('mousedown', function (e) { if (e.target.closest('.toast button')) e.preventDefault(); });
@@ -288,12 +290,21 @@
       else if (act === 'toast' && toastEl._action) { var fn = toastEl._action; hideToast(); fn(); }
     });
     document.documentElement.appendChild(host);
+    place();
+    // Put back if the page's scripts remove it.
+    new MutationObserver(function () { if (!host.isConnected) { document.documentElement.appendChild(host); place(); } }).observe(document.documentElement, { childList: true });
     scheme();
     var later = function () { requestAnimationFrame(scheme); };
     new MutationObserver(later).observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] });
     if (document.body) new MutationObserver(later).observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
     matchMedia('(prefers-color-scheme: dark)').addEventListener('change', later);
     window.addEventListener('load', scheme);
+  }
+  // The host's box, inline and !important: page rules on the element itself can't move, resize or hide it.
+  var HOST = { all: 'initial', display: 'block', position: 'fixed', left: '50%', right: 'auto', top: 'auto', bottom: '16px', width: 'auto', height: 'auto',
+    margin: '0', padding: '0', transform: 'translateX(-50%)', 'z-index': '2147483647', visibility: 'visible', opacity: '1', 'pointer-events': 'auto', contain: 'layout style' };
+  function place() {
+    for (var k in HOST) host.style.setProperty(k, k === 'display' && barHidden ? 'none' : HOST[k], 'important');
   }
   // Match what the page shows: its background's brightness, else the color scheme it declares.
   function scheme() {
@@ -376,23 +387,23 @@
     session('mode', on);
     render();
   }
-  function setHidden(h) { host.hidden = h; store('hidden', h); if (h) setMode(false); else toast('Tap ' + OPT + ' to switch preview and edit.'); }
+  function setHidden(h) { barHidden = h; place(); store('hidden', h); if (h) setMode(false); else toast('Tap ' + OPT + ' to switch preview and edit.'); }
 
   build();
-  host.hidden = !!store('hidden');
+  barHidden = !!store('hidden'); place();
   var saved = session('mode');
-  setMode(!host.hidden && (saved != null ? saved : !!store('startInEdit')));
+  setMode(!barHidden && (saved != null ? saved : !!store('startInEdit')));
 
   // Input. Holding Option/Alt flips the mode for one click: use the page while editing, or edit once while previewing.
   function isAlt(e) { return e.key === 'Alt' || e.code === 'AltLeft' || e.code === 'AltRight' || e.keyCode === 18; }
   function flipped(e) { return e.altKey && !e.metaKey && !e.ctrlKey; }
-  function editing(e) { return !host.hidden && (mode !== flipped(e)); }
+  function editing(e) { return !barHidden && (mode !== flipped(e)); }
   function typingIn(t) { return t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)); }
 
   document.addEventListener('keydown', function (e) {
     if (isAlt(e)) { if (!e.repeat) altDown = Date.now(); return; }
     altDown = 0;
-    if (e.altKey && !e.metaKey && !e.ctrlKey && e.shiftKey && e.code === 'KeyH') { e.preventDefault(); setHidden(!host.hidden); return; }
+    if (e.altKey && !e.metaKey && !e.ctrlKey && e.shiftKey && e.code === 'KeyH') { e.preventDefault(); setHidden(!barHidden); return; }
     if (active && active.el.contains(e.target)) {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
       else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commit(); }
@@ -404,13 +415,13 @@
       }
       return;
     }
-    if (host.hidden) return;
+    if (barHidden) return;
     if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === 'KeyZ' && !typingIn(e.target)) { e.preventDefault(); undo(); }
     else if (e.key === 'Escape' && !menu.hidden) openMenu(false);
     else if (e.key === 'Escape' && mode) setMode(false);
   }, true);
   document.addEventListener('keyup', function (e) {
-    if (isAlt(e) && altDown && Date.now() - altDown < 600 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !host.hidden) setMode(!mode);
+    if (isAlt(e) && altDown && Date.now() - altDown < 600 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !barHidden) setMode(!mode);
     if (isAlt(e)) { altDown = 0; if (hover && !mode) setHover(null); }
   }, true);
   window.addEventListener('blur', function () { altDown = 0; setHover(null); });
@@ -431,7 +442,7 @@
     if (active && active.el.contains(e.target)) { e.preventDefault(); e.stopPropagation(); return; }
     if (editing(e) && leafAt(e.target)) { e.preventDefault(); e.stopPropagation(); return; }
     // Option-click while editing: a plain click, so links follow instead of downloading.
-    if (mode && flipped(e) && !host.hidden) {
+    if (mode && flipped(e) && !barHidden) {
       e.preventDefault(); e.stopPropagation();
       passing = true;
       try { e.target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, view: window, clientX: e.clientX, clientY: e.clientY, screenX: e.screenX, screenY: e.screenY, button: 0 })); }

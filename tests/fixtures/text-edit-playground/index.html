@@ -7,10 +7,19 @@
   <title>Text edit playground</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/mnfst@latest/lib/manifest.min.css">
+  <link rel="stylesheet" href="/manifest.theme.css">
   <script src="https://cdn.jsdelivr.net/npm/mnfst@latest/lib/manifest.min.js" data-tailwind></script>
 </head>
 
 <body class="col gap-10 p-8 max-w-3xl mx-auto">
+
+  <!-- Color mode -->
+  <nav class="row gap-2 items-center" aria-label="Color mode">
+    <small class="text-content-subtle">Color mode</small>
+    <button x-color="'light'" :aria-pressed="$color.current === 'light'">Light</button>
+    <button x-color="'dark'" :aria-pressed="$color.current === 'dark'">Dark</button>
+    <button x-color="'system'" :aria-pressed="$color.current === 'system'">System</button>
+  </nav>
 
   <!-- Page -->
   <section class="col gap-3">
