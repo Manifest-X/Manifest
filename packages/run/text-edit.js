@@ -272,6 +272,8 @@
       '<button data-act="menu" aria-label="Options" title="Options" aria-haspopup="menu" aria-expanded="false">' + svg('dots') + '</button>' +
       '</div>';
     menu = root.querySelector('.menu'); toastEl = root.querySelector('.toast');
+    // The note's button keeps focus in the text, so the edit (and its note) stays open.
+    root.addEventListener('mousedown', function (e) { if (e.target.closest('.toast button')) e.preventDefault(); });
     root.addEventListener('click', function (e) {
       var b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
       var act = b.getAttribute('data-act'), i = +b.getAttribute('data-i');
