@@ -958,7 +958,7 @@ function injectBeforeHeadClose(html, snippet) {
   return out.replace(/<\/head>/i, `${snippet}\n</head>`);
 }
 
-/** Top-level CSS statements; comments dropped (bang comments go to `keep`); brace- and string-aware. */
+/** Top-level CSS statements; comments inside one empty out (bang comments also go to `keep`); brace- and string-aware. */
 function splitCssStatements(css, keep) {
   const out = [];
   const src = String(css || '');
@@ -975,6 +975,7 @@ function splitCssStatements(css, keep) {
       const end = src.indexOf('*/', i + 2);
       const stop = end < 0 ? src.length : end + 2;
       if (keep && src[i + 2] === '!') keep.push(src.slice(i, stop));
+      if (cur.trim()) cur += '/**/';
       i = stop - 1;
       continue;
     }
@@ -999,31 +1000,52 @@ function splitCssStatements(css, keep) {
   return out;
 }
 
-/** Whitespace-insensitive dedupe key: runs collapse, none around braces/semicolons; strings and escapes kept. */
+const HEX_RE = /[0-9a-fA-F]/;
+const WS_RE = /\s/;
+
+/**
+ * Whitespace-insensitive dedupe key: runs collapse, none around unescaped
+ * braces/semicolons; strings kept; a hex escape keeps its one terminating space.
+ */
 function cssRuleKey(rule) {
   const src = String(rule);
   let out = '';
+  let sep = false;
   let semi = false;
   for (let i = 0; i < src.length; i++) {
     const ch = src[i];
-    if (ch === '\\') { out += src.slice(i, i + 2); i++; semi = false; continue; }
+    if (ch === '\\') {
+      let j = i + 1;
+      if (HEX_RE.test(src[j] || '')) {
+        while (j < i + 7 && HEX_RE.test(src[j] || '')) j++;
+        out += src.slice(i, j);
+        if (src[j] === '\r' && src[j + 1] === '\n') { out += ' '; j += 2; }
+        else if (WS_RE.test(src[j] || '')) { out += ' '; j++; }
+        i = j - 1;
+      } else {
+        out += src.slice(i, i + 2);
+        i++;
+      }
+      sep = semi = false;
+      continue;
+    }
     if (ch === '"' || ch === "'") {
       let j = i + 1;
       while (j < src.length && src[j] !== ch) j += src[j] === '\\' ? 2 : 1;
       out += src.slice(i, j + 1);
       i = j;
-      semi = false;
+      sep = semi = false;
       continue;
     }
-    if (/\s/.test(ch)) {
-      while (i + 1 < src.length && /\s/.test(src[i + 1])) i++;
-      const prev = out[out.length - 1];
+    if (WS_RE.test(ch)) {
+      while (i + 1 < src.length && WS_RE.test(src[i + 1])) i++;
       const next = src[i + 1];
-      if (out && next !== undefined && !'{};'.includes(prev) && !'{};'.includes(next)) out += ' ';
+      if (out && next !== undefined && !sep && !'{};'.includes(next)) out += ' ';
       continue;
     }
     if (ch === '}' && semi) out = out.slice(0, -1);
     out += ch;
+    sep = ch === '{' || ch === '}' || ch === ';';
     semi = ch === ';';
   }
   return out;
@@ -1042,7 +1064,7 @@ function utilityBlockItems(css, keep) {
   return items;
 }
 
-/** Strongly connected components of `nodes` (iterative Tarjan), restricted to edges inside `nodes`. */
+/** Strongly connected components of `nodes` (iterative Tarjan) over `succ` edges inside `nodes`. */
 function stronglyConnected(nodes, succ) {
   const inSet = new Set(nodes);
   const index = new Map();
@@ -1051,21 +1073,21 @@ function stronglyConnected(nodes, succ) {
   const stack = [];
   const comps = [];
   let next = 0;
+  const visit = (v) => {
+    index.set(v, next); low.set(v, next); next++;
+    stack.push(v); onStack.add(v);
+    return [v, succ[v].filter((n) => inSet.has(n)), 0];
+  };
   for (const root of nodes) {
     if (index.has(root)) continue;
-    const work = [[root, [...succ.get(root)].filter((n) => inSet.has(n)), 0]];
-    index.set(root, next); low.set(root, next); next++;
-    stack.push(root); onStack.add(root);
+    const work = [visit(root)];
     while (work.length) {
       const frame = work[work.length - 1];
       const [v, adj] = frame;
       if (frame[2] < adj.length) {
         const w = adj[frame[2]++];
-        if (!index.has(w)) {
-          index.set(w, next); low.set(w, next); next++;
-          stack.push(w); onStack.add(w);
-          work.push([w, [...succ.get(w)].filter((n) => inSet.has(n)), 0]);
-        } else if (onStack.has(w)) low.set(v, Math.min(low.get(v), index.get(w)));
+        if (!index.has(w)) work.push(visit(w));
+        else if (onStack.has(w)) low.set(v, Math.min(low.get(v), index.get(w)));
         continue;
       }
       work.pop();
@@ -1085,43 +1107,91 @@ function stronglyConnected(nodes, succ) {
 }
 
 /**
- * Union of per-page rule sequences, each kept in its page's order (topological
- * merge). Conflicting pages form cycles; only rules on a cycle (one strongly
- * connected component) are reordered against each other, base rules before
- * at-rules, then by mean relative position. Everything outside the cycle keeps
- * every page's order, so a breakpoint never lands ahead of a base rule it
- * followed. Ties go to mean relative position, then rule text: input order
- * never changes the result.
+ * Union of per-page rule sequences. A pair of rules that every page holding
+ * both orders the same way is a constraint; disputed pairs are free. Free
+ * choices put base rules before at-rules, then mean relative position, then
+ * rule text, so input order never changes the result. Constraints only bend
+ * inside a cycle of them, where a base rule is pulled forward (fewest broken
+ * constraints first): an at-rule never precedes a base rule it followed
+ * unless some page disagrees.
  */
 function mergeRuleSequences(sequences, isConditional = () => false) {
-  const succ = new Map();
-  const posSum = new Map();
-  const posCount = new Map();
+  const idOf = new Map();
+  const keys = [];
+  const posSum = [];
+  const posCount = [];
+  const pages = new Map();
   for (const seq of sequences) {
+    const last = new Map();
     for (let i = 0; i < seq.length; i++) {
       const k = seq[i];
-      if (!succ.has(k)) { succ.set(k, new Set()); posSum.set(k, 0); posCount.set(k, 0); }
-      posSum.set(k, posSum.get(k) + Math.floor((i * 1e6) / seq.length));
-      posCount.set(k, posCount.get(k) + 1);
-      if (i > 0 && seq[i - 1] !== k) succ.get(seq[i - 1]).add(k);
+      let id = idOf.get(k);
+      if (id === undefined) { id = keys.length; idOf.set(k, id); keys.push(k); posSum.push(0); posCount.push(0); }
+      posSum[id] += Math.floor((i * 1e6) / seq.length);
+      posCount[id]++;
+      last.delete(id);
+      last.set(id, i);
     }
+    const ids = [...last.keys()];
+    pages.set(ids.join(','), ids);
   }
-  const rank = new Map([...posSum].map(([k, v]) => [k, v / posCount.get(k)]));
-  const cmp = (a, b) => rank.get(a) - rank.get(b) || (a < b ? -1 : a > b ? 1 : 0);
-  const breakCmp = (a, b) => (isConditional(a) - isConditional(b)) || cmp(a, b);
+  const U = keys.length;
+  if (!U) return [];
+  const rank = posSum.map((s, id) => s / posCount[id]);
+  const cmp = (a, b) => rank[a] - rank[b] || (keys[a] < keys[b] ? -1 : keys[a] > keys[b] ? 1 : 0);
+  const cond = keys.map((k) => isConditional(k));
+
+  // a-before-b on some page: a bit matrix, or row sets past 16k rules
+  const W = (U + 31) >>> 5;
+  const bits = U <= 16384 ? new Uint32Array(U * W) : null;
+  const rows = bits ? null : keys.map(() => new Set());
+  const mark = (a, b) => { if (bits) bits[a * W + (b >>> 5)] |= 1 << (b & 31); else rows[a].add(b); };
+  const before = (a, b) => (bits ? (bits[a * W + (b >>> 5)] >>> (b & 31)) & 1 : rows[a].has(b));
+  for (const ids of pages.values()) {
+    for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) mark(ids[i], ids[j]);
+  }
+  const succ = keys.map(() => []);
+  for (let a = 0; a < U; a++) {
+    if (bits) {
+      for (let w = 0; w < W; w++) {
+        let word = bits[a * W + w];
+        while (word) {
+          const low = word & -word;
+          const b2 = (w << 5) + 31 - Math.clz32(low);
+          word ^= low;
+          if (!before(b2, a)) succ[a].push(b2);
+        }
+      }
+    } else for (const b2 of rows[a]) if (!before(b2, a)) succ[a].push(b2);
+  }
+
   const out = [];
-  // Huge cycles (pathological page orders): one Kahn pass, stalls broken within the component.
+  // Cycle break: a base rule if any, fewest unmet constraints, then rank.
+  const pickBreak = (nodes, indeg) => {
+    let best = nodes[0];
+    for (const k of nodes) {
+      const d = cond[k] - cond[best] || indeg.get(k) - indeg.get(best) || cmp(k, best);
+      if (d < 0) best = k;
+    }
+    return best;
+  };
+  const inDegrees = (nodes) => {
+    const set = new Set(nodes);
+    const indeg = new Map(nodes.map((k) => [k, 0]));
+    for (const k of nodes) for (const n of succ[k]) if (set.has(n)) indeg.set(n, indeg.get(n) + 1);
+    return indeg;
+  };
+  // Huge cycles: one Kahn pass, stalls broken with pickBreak.
   const orderLarge = (comp) => {
+    const indeg = inDegrees(comp);
+    const left = new Set(comp);
     const inComp = new Set(comp);
-    const indeg = new Map(comp.map((k) => [k, 0]));
-    for (const k of comp) for (const n of succ.get(k)) if (inComp.has(n)) indeg.set(n, indeg.get(n) + 1);
-    const left = [...comp].sort(breakCmp);
-    const done = new Set();
-    while (done.size < comp.length) {
-      const k = left.find((p) => !done.has(p) && indeg.get(p) === 0) || left.find((p) => !done.has(p));
-      done.add(k);
+    while (left.size) {
+      const free = [...left].filter((k) => indeg.get(k) === 0);
+      const k = free.length ? free.sort((a, b) => cond[a] - cond[b] || cmp(a, b))[0] : pickBreak([...left], indeg);
+      left.delete(k);
       out.push(k);
-      for (const n of succ.get(k)) if (inComp.has(n) && !done.has(n)) indeg.set(n, indeg.get(n) - 1);
+      for (const n of succ[k]) if (inComp.has(n) && left.has(n)) indeg.set(n, indeg.get(n) - 1);
     }
   };
   const order = (nodes) => {
@@ -1132,8 +1202,8 @@ function mergeRuleSequences(sequences, isConditional = () => false) {
     const indeg = comps.map(() => 0);
     const edges = comps.map(() => new Set());
     for (const k of nodes) {
-      for (const n of succ.get(k)) {
-        const a = compOf.get(k);
+      const a = compOf.get(k);
+      for (const n of succ[k]) {
         const b = compOf.get(n);
         if (b === undefined || a === b || edges[a].has(b)) continue;
         edges[a].add(b);
@@ -1141,27 +1211,29 @@ function mergeRuleSequences(sequences, isConditional = () => false) {
       }
     }
     const head = (i) => comps[i][0];
-    const ready = comps.map((_, i) => i).filter((i) => indeg[i] === 0).sort((a, b) => cmp(head(a), head(b)));
+    const atOnly = comps.map((c) => c.every((k) => cond[k]));
+    const before2 = (i, j) => atOnly[i] - atOnly[j] || cmp(head(i), head(j));
+    const ready = comps.map((_, i) => i).filter((i) => indeg[i] === 0).sort(before2);
     while (ready.length) {
       const i = ready.shift();
       const comp = comps[i];
       if (comp.length === 1) out.push(comp[0]);
       else if (comp.length > 256) orderLarge(comp);
       else {
-        const first = [...comp].sort(breakCmp)[0];
+        const first = pickBreak(comp, inDegrees(comp));
         out.push(first);
         order(comp.filter((k) => k !== first));
       }
       for (const j of edges[i]) {
         if (--indeg[j] === 0) {
-          const at = ready.findIndex((r) => cmp(head(j), head(r)) < 0);
+          const at = ready.findIndex((r) => before2(j, r) < 0);
           ready.splice(at < 0 ? ready.length : at, 0, j);
         }
       }
     }
   };
-  if (succ.size) order([...succ.keys()]);
-  return out;
+  order(keys.map((_, id) => id));
+  return out.map((id) => keys[id]);
 }
 
 function mergeUtilityKind(blocks) {
@@ -4377,6 +4449,9 @@ export {
   extractUtilityStyleBlocks,
   injectBeforeHeadClose,
   mergeUtilityCssBlocks,
+  mergeRuleSequences,
+  cssRuleKey,
+  splitCssStatements,
   buildRootAssetPath,
   stripDuplicatedLoopDirectives,
   isHydrateMarkedAttrs,
