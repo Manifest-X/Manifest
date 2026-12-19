@@ -310,8 +310,8 @@
   function scheme() {
     var dark = null;
     [document.body, document.documentElement].some(function (n) {
-      var m = n && getComputedStyle(n).backgroundColor.match(/[\d.]+/g);
-      if (!m || (m.length > 3 && +m[3] === 0)) return false;
+      var m = n && rgba(getComputedStyle(n).backgroundColor);
+      if (!m || m[3] === 0) return false;
       dark = (0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]) < 128;
       return true;
     });
@@ -320,6 +320,17 @@
       dark = /^dark/.test(cs) || (/dark/.test(cs) && matchMedia('(prefers-color-scheme: dark)').matches);
     }
     host.setAttribute('data-scheme', dark ? 'dark' : 'light');
+  }
+  // Any CSS color (oklch, lab, color-mix…) as sRGB bytes, via the browser's own conversion.
+  var paint;
+  function rgba(c) {
+    if (!c) return null;
+    if (!paint) { var cv = document.createElement('canvas'); cv.width = cv.height = 1; paint = cv.getContext('2d', { willReadFrequently: true }); }
+    if (!paint) return null;
+    paint.clearRect(0, 0, 1, 1);
+    paint.fillStyle = '#000'; paint.fillStyle = c;
+    paint.fillRect(0, 0, 1, 1);
+    return paint.getImageData(0, 0, 1, 1).data;
   }
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function clip(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
