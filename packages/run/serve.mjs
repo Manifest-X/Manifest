@@ -63,7 +63,7 @@ import {
 import { join, extname, resolve, basename, sep, dirname, relative, isAbsolute, posix } from 'path';
 import { exec }                          from 'child_process';
 import { tmpdir }                        from 'os';
-import { createHash }                    from 'crypto';
+import { createHash, randomBytes }       from 'crypto';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -365,6 +365,11 @@ if (listMode) {
 
 const root = resolve(process.cwd(), dir);
 const EDIT_ENABLED = process.argv.includes('--edit') || process.env.MNFST_EDIT === '1';   // gates /__edit/save (edit-plugin source write-back, authoring only)
+// Preview text editing: Option/Alt-click text in the page to edit it in place; saving writes the source.
+// On by default; --no-text-edit or MNFST_TEXT_EDIT=0 turns it off. The token keeps other sites' pages out.
+const TEXT_EDIT_ENABLED = !process.argv.includes('--no-text-edit') && process.env.MNFST_TEXT_EDIT !== '0';
+const TEXT_EDIT_TOKEN = randomBytes(16).toString('hex');
+const TEXT_EDIT_SCRIPT = `<script src="/__mnfst_text_edit__.js" data-token="${TEXT_EDIT_TOKEN}" defer>\x3c/script>`;
 
 // Load .env from the serving root (if present) and pre-build the inject
 // script. Kept as a single string so serveFile doesn't re-stringify on every
@@ -1732,6 +1737,72 @@ function pageOf(urlPath, manifest) {
 // The page a static or instance patch writes: the file it names, checked; a patch that names
 // none (an Edit module older than this server) writes index.html, unless its Referer is
 // served from another file.
+// Preview text edits. The page sends the clicked element's tag and its text nodes before and
+// after; the source element whose text runs match is found in the page or a component file,
+// and only the runs that changed are rewritten.
+const COMMENTS = /<!--[\s\S]*?(?:--!?>|$)/g;
+function textRuns(s, n, out = []) {
+  if (n.void || RAW_TEXT.has(n.name) || RCDATA.has(n.name) || n.name === 'svg') return out;
+  const gap = (a, b) => {
+    let at = a;
+    for (const m of s.slice(a, b).matchAll(COMMENTS)) { if (a + m.index > at) out.push({ start: at, end: a + m.index }); at = a + m.index + m[0].length; }
+    if (b > at) out.push({ start: at, end: b });
+  };
+  let at = n.innerStart;
+  for (const k of n.children) { if (k.implied && k.name !== 'br') { textRuns(s, k, out); continue; } gap(at, k.tagStart); textRuns(s, k, out); at = k.closeEnd; }
+  gap(at, n.innerEnd);
+  return out;
+}
+const runKey = (texts) => texts.map(t => String(t).replace(/\s+/g, ' ')).join('\u0001');
+const escText = (t, keepNbsp) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/ /g, keepNbsp ? '&nbsp;' : ' ');
+const BOUND_TEXT = /^(x-text|x-html|x-markdown)(\.|$)/;
+function textEditFiles(page, manifest) {
+  const files = [];
+  const pf = servedFile(page);
+  if (pf && !pageRefusal(pf, manifest)) files.push(canonical(pf));
+  const rels = new Set([...(manifest.preloadedComponents || []), ...(manifest.components || [])].map(r => String(r).replace(/^\/+/, '')));
+  try { for (const f of readdirSync(join(root, 'components'))) if (/\.html$/i.test(f)) rels.add('components/' + f); } catch { }
+  for (const rel of rels) {
+    if (/(^|\/)\.\.?(\/|$)/.test(rel)) continue;
+    const f = resolveRel(rel);
+    if (f && isFile(f) && !writeRefusal(f, 'html') && !files.includes(canonical(f))) files.push(canonical(f));
+  }
+  return files;
+}
+function writeTextEdit(p, manifest) {
+  const strs = (a) => Array.isArray(a) && a.length && a.length < 500 && a.every(t => typeof t === 'string');
+  if (!p || typeof p.page !== 'string' || typeof p.tag !== 'string' || !/^[a-z][a-z0-9-]*$/.test(p.tag) || !strs(p.before) || !strs(p.after)) return { status: 'error', reason: 'malformed edit' };
+  if (p.before.length !== p.after.length) return { status: 'error', reason: 'Only text changes can be saved here, not formatting.' };
+  const want = runKey(p.before), matches = [];
+  for (const file of textEditFiles(p.page, manifest)) {
+    const html = readFileSync(file, 'utf8');
+    for (const n of allElements(parseHTML(html))) {
+      if (n.implied || n.name !== p.tag) continue;
+      if (hasAttrNamed(openOf(html, n), (a) => BOUND_TEXT.test(a))) continue;
+      const runs = textRuns(html, n);
+      if (runs.length !== p.before.length) continue;
+      const texts = runs.map(r => decodeEntities(html.slice(r.start, r.end).replace(/\r\n?/g, '\n')));
+      if (runKey(texts) === want) matches.push({ file, html, runs });
+    }
+  }
+  if (!matches.length) return { status: 'error', reason: 'This text isn\'t written in the page or a component file. It may come from data, a translation or markdown; ask your AI to change it there.' };
+  let m = matches[0];
+  if (matches.length > 1) {
+    const oneFile = matches.every(x => x.file === m.file);
+    if (!oneFile || matches.length !== p.count || !Number.isInteger(p.nth) || !matches[p.nth]) return { status: 'error', reason: `This text appears ${matches.length} times in the source, so it can't be told apart. Ask your AI to make this change.` };
+    m = matches[p.nth];
+  }
+  let out = m.html;
+  for (let i = m.runs.length - 1; i >= 0; i--) {
+    if (p.after[i] === p.before[i]) continue;
+    const r = m.runs[i], src = out.slice(r.start, r.end);
+    out = out.slice(0, r.start) + escText(p.after[i], /&nbsp;| /.test(src)) + out.slice(r.end);
+  }
+  const rel = relKey(relative(root, m.file));
+  if (out === m.html) return { status: 'noop', file: rel };
+  commitFiles(new Map([[m.file, out]]));
+  return { status: 'written', file: rel, hash: createHash('sha1').update(out).digest('hex') };
+}
 function pageTarget(p, manifest, referer) {
   if (p.file !== undefined) {
     if (typeof p.file !== 'string' || !p.file || /\0/.test(p.file)) return { error: `x-edit="${p.region}": this page is not a source file mnfst-run can write` };
@@ -2043,9 +2114,10 @@ function serveFile(res, filePath) {
           : envInjectScript + injected;
       }
       // 2) Inject the live-reload script before </body> (or at end).
+      const tail = LIVE_RELOAD_SCRIPT + (TEXT_EDIT_ENABLED ? TEXT_EDIT_SCRIPT : '');
       injected = injected.includes('</body>')
-        ? injected.replace('</body>', LIVE_RELOAD_SCRIPT + '</body>')
-        : injected + LIVE_RELOAD_SCRIPT;
+        ? injected.replace('</body>', tail + '</body>')
+        : injected + tail;
       body = Buffer.from(injected, 'utf8');
     }
   }
@@ -2284,6 +2356,32 @@ const server = createServer((req, res) => {
     const q = new URL(req.url, 'http://localhost').searchParams, out = { files, ...allSourceIds(Object.keys(files)) };
     if (q.has('page')) { try { out.page = pageOf(decodeURIComponent(q.get('page')), manifest); } catch { out.page = null; } }
     res.end(JSON.stringify(out));
+    return;
+  }
+
+  if (urlPath === '/__mnfst_text_edit__.js') {
+    if (!TEXT_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(readFileSync(new URL('./text-edit.js', import.meta.url)));
+    return;
+  }
+
+  if (urlPath === '/__edit/text') {
+    if (!TEXT_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
+    if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
+    if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== TEXT_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
+    let raw = '';
+    req.on('data', c => { raw += c; if (raw.length > 2e5) req.destroy(); });
+    req.on('end', () => {
+      let out;
+      try {
+        let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch { }
+        out = writeTextEdit(JSON.parse(raw), manifest);
+      } catch (e) { out = { status: 'error', reason: String(e && e.message || e) }; }
+      if (out.status === 'written') console.log(`[mnfst-run] text edit saved to ${out.file}`);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(out));
+    });
     return;
   }
 

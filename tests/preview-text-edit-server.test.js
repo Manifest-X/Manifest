@@ -1,0 +1,121 @@
+/**
+ * Preview text editing: /__edit/text finds the clicked element in the page or a component
+ * file by its text runs and rewrites only the runs that changed.
+ */
+import { it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'path'
+import { fileURLToPath } from 'url'
+
+const SERVE = path.join(path.dirname(fileURLToPath(import.meta.url)), '../packages/run/serve.mjs')
+const PAGE = `<!doctype html>
+<html>
+<body>
+  <h1>
+    Publish &amp; share
+  </h1>
+  <p>Read the <a href="/docs">docs</a> first.<!-- note --> Then build.</p>
+  <button>Learn more</button>
+  <button>Learn more</button>
+  <p x-text="title">Fallback</p>
+  <p>Price&nbsp;list</p>
+  <x-card></x-card>
+</body>
+</html>
+`
+const FILES = { 'index.html': PAGE, 'components/card.html': '<div>\n  <h2>Card title</h2>\n</div>\n' }
+let dir, port, token
+
+const start = (args, at = dir) => new Promise((resolve, reject) => {
+    const ask = 49000 + Math.floor(Math.random() * 900)
+    const proc = spawn(process.execPath, [SERVE, at, '--no-open', '--no-idle-shutdown', '--port', String(ask), ...args], { stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    const t = setTimeout(() => reject(new Error('server did not start: ' + out)), 10000)
+    const scan = c => { out += c; const m = out.match(/running at http:\/\/localhost:(\d+)/); if (m) { clearTimeout(t); resolve({ proc, port: +m[1] }) } }
+    proc.stdout.on('data', scan); proc.stderr.on('data', scan)
+})
+let server
+beforeAll(async () => {
+    dir = mkdtempSync(path.join(tmpdir(), 'mnfst-text-edit-'))
+    writeFileSync(path.join(dir, 'manifest.json'), '{"name":"p"}')
+    for (const [f, t] of Object.entries(FILES)) { mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); writeFileSync(path.join(dir, f), t) }
+    server = await start([]); port = server.port
+    const html = await fetch(`http://localhost:${port}/`).then(r => r.text())
+    token = html.match(/__mnfst_text_edit__\.js" data-token="([0-9a-f]+)"/)[1]
+}, 15000)
+afterAll(() => { try { server.proc.kill() } catch { } try { rmSync(dir, { recursive: true, force: true }) } catch { } })
+beforeEach(() => { for (const [f, t] of Object.entries(FILES)) writeFileSync(path.join(dir, f), t) })
+
+const src = (f) => readFileSync(path.join(dir, f), 'utf8')
+const edit = (body, headers = {}) => fetch(`http://localhost:${port}/__edit/text`, {
+    method: 'POST', body: JSON.stringify({ page: '/', ...body }),
+    headers: { 'Content-Type': 'application/json', Origin: `http://localhost:${port}`, 'X-Manifest-Edit': token, ...headers }
+}).then(async r => r.status === 200 ? r.json() : r.status)
+
+it('injects the editor script with a per-run token, and serves it', async () => {
+    expect(token).toMatch(/^[0-9a-f]{32}$/)
+    const js = await fetch(`http://localhost:${port}/__mnfst_text_edit__.js`)
+    expect(js.status).toBe(200)
+    expect(await js.text()).toContain('X-Manifest-Edit')
+})
+
+it('rewrites a heading, keeping its whitespace and re-escaping the text', async () => {
+    const r = await edit({ tag: 'h1', before: ['\n    Publish & share\n  '], after: ['\n    Publish & ship\n  '] })
+    expect(r).toMatchObject({ status: 'written', file: 'index.html' })
+    expect(src('index.html')).toBe(PAGE.replace('Publish &amp; share', 'Publish &amp; ship'))
+})
+
+it('rewrites only the changed run around inline children and comments', async () => {
+    const before = ['Read the ', 'docs', ' first.', ' Then build.']
+    const r = await edit({ tag: 'p', before, after: ['Read the ', 'guide', ' first.', ' Then build.'] })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toBe(PAGE.replace('>docs</a>', '>guide</a>'))
+})
+
+it('keeps &nbsp; where the source had it', async () => {
+    const r = await edit({ tag: 'p', before: ['Price list'], after: ['Price sheet'] })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<p>Price&nbsp;sheet</p>')
+})
+
+it('writes text that lives in a component file', async () => {
+    const r = await edit({ tag: 'h2', before: ['Card title'], after: ['Card heading'] })
+    expect(r).toMatchObject({ status: 'written', file: 'components/card.html' })
+    expect(src('components/card.html')).toContain('<h2>Card heading</h2>')
+})
+
+it('tells duplicates apart by their order on the page', async () => {
+    const r = await edit({ tag: 'button', before: ['Learn more'], after: ['Read on'], nth: 1, count: 2 })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<button>Learn more</button>\n  <button>Read on</button>')
+    writeFileSync(path.join(dir, 'index.html'), PAGE)
+    expect((await edit({ tag: 'button', before: ['Learn more'], after: ['Read on'], nth: 0, count: 3 })).status).toBe('error')
+    expect(src('index.html')).toBe(PAGE)
+})
+
+it('refuses text bound to data, text not in the source, and formatting changes', async () => {
+    expect((await edit({ tag: 'p', before: ['Fallback'], after: ['New'] })).status).toBe('error')
+    expect((await edit({ tag: 'p', before: ['Not here'], after: ['New'] })).reason).toMatch(/data, a translation or markdown/)
+    expect((await edit({ tag: 'p', before: ['a', 'b'], after: ['ab'] })).reason).toMatch(/not formatting/)
+    expect(src('index.html')).toBe(PAGE)
+})
+
+it('refuses requests without the token or from another origin', async () => {
+    const body = { tag: 'h2', before: ['Card title'], after: ['Owned'] }
+    expect(await edit(body, { 'X-Manifest-Edit': 'nope' })).toBe(403)
+    expect(await edit(body, { Origin: 'https://evil.example' })).toBe(403)
+    expect(src('components/card.html')).toBe(FILES['components/card.html'])
+})
+
+it('--no-text-edit turns it off', async () => {
+    const other = mkdtempSync(path.join(tmpdir(), 'mnfst-text-edit-off-'))
+    writeFileSync(path.join(other, 'index.html'), PAGE)
+    const off = await start(['--no-text-edit'], other)
+    try {
+        const html = await fetch(`http://localhost:${off.port}/`).then(r => r.text())
+        expect(html).not.toContain('__mnfst_text_edit__')
+        expect((await fetch(`http://localhost:${off.port}/__edit/text`, { method: 'POST' })).status).toBe(404)
+    } finally { off.proc.kill(); rmSync(other, { recursive: true, force: true }) }
+}, 15000)
