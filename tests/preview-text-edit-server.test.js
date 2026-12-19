@@ -172,3 +172,17 @@ it('opens project files in the editor, and nothing outside the project', async (
     expect(await open({ file: 'missing.html' })).toMatchObject({ status: 'error' })
     expect(await open({ file: 'index.html' }, { 'X-Manifest-Edit': 'nope' })).toBe(403)
 })
+
+it('passes the hosted project from .mcp.json to the bar, and nothing unsafe', async () => {
+    const page = async (mcp) => {
+        const at = mkdtempSync(path.join(tmpdir(), 'mnfst-text-edit-mcp-'))
+        writeFileSync(path.join(at, 'index.html'), '<html><body><p>Hi</p></body></html>')
+        if (mcp) writeFileSync(path.join(at, '.mcp.json'), JSON.stringify({ mcpServers: { manifest: { type: 'http', url: 'https://mcp.manifestx.dev/mcp', headers: { 'X-Manifest-Project': mcp } } } }))
+        const s = await start([], at)
+        try { return (await fetch(`http://localhost:${s.port}/`).then(r => r.text())).match(/<script src="\/__mnfst_text_edit__\.js"[^>]*>/)[0] }
+        finally { s.proc.kill(); rmSync(at, { recursive: true, force: true }) }
+    }
+    expect(await page('proj_abc-1')).toContain('data-project="proj_abc-1"')
+    expect(await page('"><script>alert(1)</script>')).not.toContain('data-project')
+    expect(await page(null)).not.toContain('data-project')
+}, 30000)

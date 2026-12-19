@@ -369,7 +369,18 @@ const EDIT_ENABLED = process.argv.includes('--edit') || process.env.MNFST_EDIT =
 // On by default; --no-text-edit or MNFST_TEXT_EDIT=0 turns it off. The token keeps other sites' pages out.
 const TEXT_EDIT_ENABLED = !process.argv.includes('--no-text-edit') && process.env.MNFST_TEXT_EDIT !== '0';
 const TEXT_EDIT_TOKEN = randomBytes(16).toString('hex');
-const TEXT_EDIT_SCRIPT = `<script src="/__mnfst_text_edit__.js" data-token="${TEXT_EDIT_TOKEN}" defer>\x3c/script>`;
+// The hosted project, when .mcp.json names one, so the bar can link to it in the dashboard.
+const HOSTED_PROJECT = (() => {
+  try {
+    const servers = JSON.parse(readFileSync(join(root, '.mcp.json'), 'utf8')).mcpServers || {};
+    for (const s of Object.values(servers)) {
+      const id = s && s.headers && s.headers['X-Manifest-Project'];
+      if (typeof id === 'string' && /^[\w-]{1,64}$/.test(id)) return id;
+    }
+  } catch { }
+  return '';
+})();
+const TEXT_EDIT_SCRIPT = `<script src="/__mnfst_text_edit__.js" data-token="${TEXT_EDIT_TOKEN}"${HOSTED_PROJECT ? ` data-project="${HOSTED_PROJECT}"` : ''} defer>\x3c/script>`;
 
 // Load .env from the serving root (if present) and pre-build the inject
 // script. Kept as a single string so serveFile doesn't re-stringify on every
