@@ -62,7 +62,7 @@ import {
 } from 'fs';
 import { join, extname, resolve, basename, sep, dirname, relative, isAbsolute, posix } from 'path';
 import { exec, execFileSync, spawn }     from 'child_process';
-import { tmpdir }                        from 'os';
+import { tmpdir, homedir }               from 'os';
 import { createHash, randomBytes }       from 'crypto';
 
 const MIME = {
@@ -1893,26 +1893,49 @@ function locateText(p, manifest) {
   return { status: 'ok', files: out, line };
 }
 // Opens a project file in the developer's editor: MNFST_EDITOR, else the first of these on PATH, else the OS default app.
-const EDITORS = [['code', 'goto'], ['cursor', 'goto'], ['windsurf', 'goto'], ['zed', 'colon'], ['subl', 'colon']];
+// Editors by command on PATH, then (macOS) by the launcher inside an installed app.
+const EDITORS = [['code', 'goto', 'VS Code'], ['cursor', 'goto', 'Cursor'], ['windsurf', 'goto', 'Windsurf'], ['zed', 'colon', 'Zed'], ['subl', 'colon', 'Sublime Text']];
+const MAC_EDITORS = [
+  ['Cursor.app/Contents/Resources/app/bin/cursor', 'goto', 'Cursor'],
+  ['Visual Studio Code.app/Contents/Resources/app/bin/code', 'goto', 'VS Code'],
+  ['Windsurf.app/Contents/Resources/app/bin/windsurf', 'goto', 'Windsurf'],
+  ['Zed.app/Contents/MacOS/cli', 'colon', 'Zed'],
+  ['Sublime Text.app/Contents/SharedSupport/bin/subl', 'colon', 'Sublime Text']
+];
+function editorStyle(cmd) { const b = basename(cmd).toLowerCase(); return /code|cursor|windsurf/.test(b) ? 'goto' : /zed|subl|^cli$/.test(b) ? 'colon' : 'plain'; }
 let editorPick;
+function pickEditor() {
+  if (editorPick !== undefined) return editorPick;
+  editorPick = null;
+  // MNFST_EDITOR, VISUAL or EDITOR ("code --wait" works; terminal editors like vim can't open from a background server).
+  const env = (process.env.MNFST_EDITOR || process.env.VISUAL || process.env.EDITOR || '').trim().split(/\s+/).filter(a => a && a !== '--wait' && a !== '-w');
+  if (env.length && !/^(vi|vim|nvim|nano|emacs|pico|ed|micro|hx)$/.test(basename(env[0]))) return (editorPick = [env[0], editorStyle(env[0]), basename(env[0]), env.slice(1)]);
+  for (const [cmd, style, name] of EDITORS) { try { execFileSync(process.platform === 'win32' ? 'where' : 'which', [cmd], { stdio: 'ignore' }); return (editorPick = [cmd, style, name]); } catch { } }
+  if (process.platform === 'darwin') {
+    for (const dir of ['/Applications', join(homedir(), 'Applications')]) for (const [rel, style, name] of MAC_EDITORS) {
+      const bin = join(dir, rel); if (existsSync(bin)) return (editorPick = [bin, style, name]);
+    }
+  }
+  return editorPick;
+}
 function openInEditor(rel, line) {
   const file = resolveRel(rel);
   if (!file || !isFile(file) || writeRefusal(file, 'any')) return { status: 'error', reason: 'That file can\'t be opened from here.' };
-  const at = Number.isInteger(line) && line > 0 ? line : 1;
-  if (editorPick === undefined) {
-    editorPick = null;
-    const env = process.env.MNFST_EDITOR;
-    if (env) editorPick = [env, /code|cursor|windsurf/.test(basename(env)) ? 'goto' : /zed|subl/.test(basename(env)) ? 'colon' : 'plain'];
-    else for (const [cmd, style] of EDITORS) { try { execFileSync(process.platform === 'win32' ? 'where' : 'which', [cmd], { stdio: 'ignore' }); editorPick = [cmd, style]; break; } catch { } }
-  }
-  let cmd, args;
-  if (editorPick) { const [c, style] = editorPick; cmd = c; args = style === 'goto' ? ['-g', `${file}:${at}`] : style === 'colon' ? [`${file}:${at}`] : [file]; }
-  else if (process.platform === 'darwin') { cmd = 'open'; args = [file]; }
-  else if (process.platform === 'win32') { cmd = 'cmd'; args = ['/c', 'start', '', file]; }
-  else { cmd = 'xdg-open'; args = [file]; }
-  try { const c = spawn(cmd, args, { detached: true, stdio: 'ignore', shell: process.platform === 'win32' && cmd !== 'cmd' }); c.on('error', () => { }); c.unref(); }
-  catch (e) { return { status: 'error', reason: `Couldn't open an editor: ${e.message}` }; }
-  return { status: 'ok', editor: editorPick ? editorPick[0] : 'default app' };
+  const at = Number.isInteger(line) && line > 0 ? line : 1, pick = pickEditor();
+  let cmd, args, name;
+  if (pick) { const [c, style, n, extra = []] = pick; cmd = c; name = n; args = [...extra, ...(style === 'goto' ? ['-g', `${file}:${at}`] : style === 'colon' ? [`${file}:${at}`] : [file])]; }
+  else if (process.platform === 'darwin') { cmd = 'open'; args = ['-t', file]; name = 'your text editor'; }
+  else if (process.platform === 'win32') { cmd = 'cmd'; args = ['/c', 'start', '', file]; name = 'the default app'; }
+  else { cmd = 'xdg-open'; args = [file]; name = 'the default app'; }
+  return new Promise(resolve => {
+    let c;
+    try { c = spawn(cmd, args, { detached: true, stdio: 'ignore', shell: process.platform === 'win32' && cmd !== 'cmd' }); }
+    catch (e) { return resolve({ status: 'error', reason: `Couldn't open ${name}: ${e.message}` }); }
+    const ok = () => { c.unref(); resolve({ status: 'ok', editor: name }); };
+    const timer = setTimeout(ok, 1500);
+    c.on('error', (e) => { clearTimeout(timer); resolve({ status: 'error', reason: `Couldn't open ${name}: ${e.message}` }); });
+    c.on('exit', (code) => { clearTimeout(timer); code ? resolve({ status: 'error', reason: `Couldn't open ${name} (exit ${code}). Set MNFST_EDITOR to your editor's command.` }) : ok(); });
+  });
 }
 function pageTarget(p, manifest, referer) {
   if (p.file !== undefined) {
@@ -2488,7 +2511,11 @@ const server = createServer((req, res) => {
       try {
         let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch { }
         const body = JSON.parse(raw);
-        if (urlPath === '/__edit/open') out = body && typeof body.file === 'string' ? openInEditor(body.file, body.line) : { status: 'error', reason: 'malformed request' };
+        if (urlPath === '/__edit/open') {
+          const reply = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+          if (!body || typeof body.file !== 'string') return reply({ status: 'error', reason: 'malformed request' });
+          return Promise.resolve(openInEditor(body.file, body.line)).then(reply, (e) => reply({ status: 'error', reason: String(e && e.message || e) }));
+        }
         else if (urlPath === '/__edit/locate') out = locateText(body, manifest);
         else out = writeTextEdit(body, manifest);
       } catch (e) { out = { status: 'error', reason: String(e && e.message || e) }; }
