@@ -1895,6 +1895,12 @@ function locateText(p, manifest) {
 // Opens a project file in the developer's editor: MNFST_EDITOR, else the first of these on PATH, else the OS default app.
 // Editors by command on PATH, then (macOS) by the launcher inside an installed app.
 const EDITORS = [['code', 'goto', 'VS Code'], ['cursor', 'goto', 'Cursor'], ['windsurf', 'goto', 'Windsurf'], ['zed', 'colon', 'Zed'], ['subl', 'colon', 'Sublime Text']];
+const MAC_APP = { 'VS Code': 'Visual Studio Code', Cursor: 'Cursor', Windsurf: 'Windsurf', Zed: 'Zed', 'Sublime Text': 'Sublime Text' };
+// A running editor takes the file without coming forward, so bring it to the front (macOS).
+function bringForward(name) {
+  if (process.platform !== 'darwin' || !MAC_APP[name]) return;
+  try { const c = spawn('open', ['-a', MAC_APP[name]], { detached: true, stdio: 'ignore' }); c.on('error', () => { }); c.unref(); } catch { }
+}
 const MAC_EDITORS = [
   ['Cursor.app/Contents/Resources/app/bin/cursor', 'goto', 'Cursor'],
   ['Visual Studio Code.app/Contents/Resources/app/bin/code', 'goto', 'VS Code'],
@@ -1931,7 +1937,7 @@ function openInEditor(rel, line) {
     let c;
     try { c = spawn(cmd, args, { detached: true, stdio: 'ignore', shell: process.platform === 'win32' && cmd !== 'cmd' }); }
     catch (e) { return resolve({ status: 'error', reason: `Couldn't open ${name}: ${e.message}` }); }
-    const ok = () => { c.unref(); resolve({ status: 'ok', editor: name }); };
+    const ok = () => { c.unref(); bringForward(name); resolve({ status: 'ok', editor: name }); };
     const timer = setTimeout(ok, 1500);
     c.on('error', (e) => { clearTimeout(timer); resolve({ status: 'error', reason: `Couldn't open ${name}: ${e.message}` }); });
     c.on('exit', (code) => { clearTimeout(timer); code ? resolve({ status: 'error', reason: `Couldn't open ${name} (exit ${code}). Set MNFST_EDITOR to your editor's command.` }) : ok(); });
