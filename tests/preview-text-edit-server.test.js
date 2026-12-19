@@ -43,6 +43,7 @@ const start = (args, at = dir) => new Promise((resolve, reject) => {
 })
 let server
 beforeAll(async () => {
+    process.env.MNFST_EDITOR = 'true'
     dir = mkdtempSync(path.join(tmpdir(), 'mnfst-text-edit-'))
     writeFileSync(path.join(dir, 'manifest.json'), '{"name":"p"}')
     for (const [f, t] of Object.entries(FILES)) { mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); writeFileSync(path.join(dir, f), t) }
@@ -54,10 +55,11 @@ afterAll(() => { try { server.proc.kill() } catch { } try { rmSync(dir, { recurs
 beforeEach(() => { for (const [f, t] of Object.entries(FILES)) writeFileSync(path.join(dir, f), t) })
 
 const src = (f) => readFileSync(path.join(dir, f), 'utf8')
-const edit = (body, headers = {}) => fetch(`http://localhost:${port}/__edit/text`, {
+const call = (route) => (body, headers = {}) => fetch(`http://localhost:${port}/__edit/${route}`, {
     method: 'POST', body: JSON.stringify({ page: '/', ...body }),
     headers: { 'Content-Type': 'application/json', Origin: `http://localhost:${port}`, 'X-Manifest-Edit': token, ...headers }
 }).then(async r => r.status === 200 ? r.json() : r.status)
+const edit = call('text'), locate = call('locate'), open = call('open')
 
 it('injects the editor script with a per-run token, and serves it', async () => {
     expect(token).toMatch(/^[0-9a-f]{32}$/)
@@ -145,4 +147,28 @@ it('refuses text that appears more than once across files', async () => {
     const r = await edit({ tag: 'p', before: ['Repeat me.'], after: ['Once.'] })
     expect(r.reason).toMatch(/appears 2 times/)
     expect(src('articles/setup.md')).toBe(MD)
+})
+
+it('reports the line saved and, for component files, the component name', async () => {
+    const h = await edit({ tag: 'h1', before: ['\n    Publish & share\n  '], after: ['\n    Publish & ship\n  '] })
+    expect(h).toMatchObject({ file: 'index.html', line: 4, component: null })
+    const c = await edit({ tag: 'h2', before: ['Card title'], after: ['Card name'] })
+    expect(c).toMatchObject({ file: 'components/card.html', line: 2, component: 'card' })
+    const m = await edit({ tag: 'p', before: ['connect Manifest.'], after: ['link Manifest.'] })
+    expect(m).toMatchObject({ file: 'articles/setup.md', line: 4 })
+})
+
+it('locates text before it is edited, without writing', async () => {
+    expect(await locate({ tag: 'h2', before: ['Card title'] })).toMatchObject({ status: 'ok', files: ['components/card.html'], line: 2 })
+    expect(await locate({ tag: 'td', before: ['Red cup'] })).toMatchObject({ status: 'ok', files: ['data/products.csv'], line: 3 })
+    expect(await locate({ tag: 'p', before: ['Fallback'] })).toMatchObject({ status: 'error', reason: expect.stringMatching(/wasn't found/) })
+    expect(await locate({ tag: 'span', before: ['Repeat me.'] })).toMatchObject({ status: 'error', reason: expect.stringMatching(/appears 2 times/) })
+    expect(src('components/card.html')).toBe(FILES['components/card.html'])
+})
+
+it('opens project files in the editor, and nothing outside the project', async () => {
+    expect(await open({ file: 'components/card.html', line: 2 })).toMatchObject({ status: 'ok', editor: 'true' })
+    expect(await open({ file: '../../etc/passwd' })).toMatchObject({ status: 'error' })
+    expect(await open({ file: 'missing.html' })).toMatchObject({ status: 'error' })
+    expect(await open({ file: 'index.html' }, { 'X-Manifest-Edit': 'nope' })).toBe(403)
 })

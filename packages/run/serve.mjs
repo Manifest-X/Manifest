@@ -61,7 +61,7 @@ import {
   mkdirSync, readdirSync, renameSync, accessSync, chmodSync, realpathSync, constants as fsConstants,
 } from 'fs';
 import { join, extname, resolve, basename, sep, dirname, relative, isAbsolute, posix } from 'path';
-import { exec }                          from 'child_process';
+import { exec, execFileSync, spawn }     from 'child_process';
 import { tmpdir }                        from 'os';
 import { createHash, randomBytes }       from 'crypto';
 
@@ -1769,10 +1769,16 @@ function textEditFiles(page, manifest) {
   }
   return files;
 }
-function writeTextEdit(p, manifest) {
-  const strs = (a) => Array.isArray(a) && a.length && a.length < 500 && a.every(t => typeof t === 'string');
-  if (!p || typeof p.page !== 'string' || typeof p.tag !== 'string' || !/^[a-z][a-z0-9-]*$/.test(p.tag) || !strs(p.before) || !strs(p.after)) return { status: 'error', reason: 'malformed edit' };
-  if (p.before.length !== p.after.length) return { status: 'error', reason: 'Only text changes can be saved here, not formatting.' };
+const strs = (a) => Array.isArray(a) && a.length && a.length < 500 && a.every(t => typeof t === 'string');
+const lineAt = (text, index) => text.slice(0, index).split('\n').length;
+const componentName = (rel, manifest) => isComponentRel(rel, manifest) ? basename(rel, '.html') : null;
+function malformedText(p, needAfter) {
+  if (!p || typeof p.page !== 'string' || typeof p.tag !== 'string' || !/^[a-z][a-z0-9-]*$/.test(p.tag) || !strs(p.before) || (needAfter && !strs(p.after))) return 'malformed edit';
+  if (needAfter && p.before.length !== p.after.length) return 'Only text changes can be saved here, not formatting.';
+  return null;
+}
+// Source elements in the page or a component file whose text runs match the clicked element's.
+function structuralMatch(p, manifest) {
   const want = runKey(p.before), matches = [];
   for (const file of textEditFiles(p.page, manifest)) {
     const html = readFileSync(file, 'utf8');
@@ -1785,23 +1791,29 @@ function writeTextEdit(p, manifest) {
       if (runKey(texts) === want) matches.push({ file, html, runs });
     }
   }
-  if (!matches.length) return writeTextSearch(p, manifest);
-  let m = matches[0];
-  if (matches.length > 1) {
-    const oneFile = matches.every(x => x.file === m.file);
-    if (!oneFile || matches.length !== p.count || !Number.isInteger(p.nth) || !matches[p.nth]) return { status: 'error', reason: `This text appears ${matches.length} times in the source, so it can't be told apart. Ask your AI to make this change.` };
-    m = matches[p.nth];
-  }
-  let out = m.html;
+  if (!matches.length) return null;
+  if (matches.length === 1) return { match: matches[0] };
+  const oneFile = matches.every(x => x.file === matches[0].file);
+  if (!oneFile || matches.length !== p.count || !Number.isInteger(p.nth) || !matches[p.nth]) return { error: `This text appears ${matches.length} times in the source, so it can't be told apart. Ask your AI to make this change.` };
+  return { match: matches[p.nth] };
+}
+function writeTextEdit(p, manifest) {
+  const bad = malformedText(p, true); if (bad) return { status: 'error', reason: bad };
+  const found = structuralMatch(p, manifest);
+  if (!found) return writeTextSearch(p, manifest);
+  if (found.error) return { status: 'error', reason: found.error };
+  const m = found.match;
+  let out = m.html, first = -1;
   for (let i = m.runs.length - 1; i >= 0; i--) {
     if (p.after[i] === p.before[i]) continue;
+    first = i;
     const r = m.runs[i], src = out.slice(r.start, r.end);
     out = out.slice(0, r.start) + escText(p.after[i], /&nbsp;| /.test(src)) + out.slice(r.end);
   }
   const rel = relKey(relative(root, m.file));
   if (out === m.html) return { status: 'noop', file: rel };
   commitFiles(new Map([[m.file, out]]));
-  return { status: 'written', file: rel, hash: createHash('sha1').update(out).digest('hex') };
+  return { status: 'written', file: rel, line: lineAt(m.html, m.runs[first].start), component: componentName(rel, manifest), hash: createHash('sha1').update(out).digest('hex') };
 }
 // Fallback for text rendered from markdown, data or translation files: each changed text node
 // is found by its exact text across the project's text files, in that file type's escaping,
@@ -1822,30 +1834,85 @@ function textForms(ext, oldT, newT) {
   if (ext === '.html') { const forms = [{ re: flexible(escText(oldT)), to: escText(newT) }]; if (escText(oldT) !== oldT) forms.push({ re: flexible(oldT), to: escText(newT) }); return forms; }
   return [{ re: flexible(oldT), to: newT.replace(/([*_`\\[\]<])/g, (m, c, i) => oldT.includes(c) ? c : '\\' + c) }];
 }
+function searchHits(files, oldT, newT, edits) {
+  const hits = [];
+  for (const file of files) {
+    const text = (edits && edits.get(file)) ?? readFileSync(file, 'utf8'), ext = extname(file).toLowerCase();
+    // In HTML, text inside x-text/x-html elements is a placeholder the page replaces.
+    const boundRanges = ext !== '.html' ? [] : allElements(parseHTML(text)).filter(n => !n.implied && hasAttrNamed(openOf(text, n), (a) => BOUND_TEXT.test(a))).map(n => [n.innerStart, n.innerEnd]);
+    for (const f of textForms(ext, oldT, newT)) for (const m of text.matchAll(f.re)) {
+      if (!boundRanges.some(([a, b]) => m.index >= a && m.index < b)) hits.push({ file, text, index: m.index, len: m[0].length, to: f.to });
+    }
+  }
+  return hits;
+}
+const whereList = (hits) => { const where = [...new Set(hits.map(h => relKey(relative(root, h.file))))]; return where.slice(0, 3).join(', ') + (where.length > 3 ? ', …' : ''); };
+const NOT_FOUND = 'This text wasn\'t found in the project\'s files, or the new text can\'t be written in that file type. Ask your AI to change it.';
 function writeTextSearch(p, manifest) {
   const files = textSearchFiles(manifest), edits = new Map();
+  let firstHit = null;
   for (let i = 0; i < p.before.length; i++) {
     if (p.after[i] === p.before[i]) continue;
     const oldT = p.before[i].trim().replace(/ /g, ' '), newT = p.after[i].trim().replace(/ /g, ' ');
     if (!oldT) return { status: 'error', reason: 'Only existing text can be edited here.' };
-    const hits = [];
-    for (const file of files) {
-      const text = edits.get(file) ?? readFileSync(file, 'utf8'), ext = extname(file).toLowerCase();
-      // In HTML, text inside x-text/x-html elements is a placeholder the page replaces.
-      const boundRanges = ext !== '.html' ? [] : allElements(parseHTML(text)).filter(n => !n.implied && hasAttrNamed(openOf(text, n), (a) => BOUND_TEXT.test(a))).map(n => [n.innerStart, n.innerEnd]);
-      for (const f of textForms(ext, oldT, newT)) for (const m of text.matchAll(f.re)) {
-        if (!boundRanges.some(([a, b]) => m.index >= a && m.index < b)) hits.push({ file, index: m.index, len: m[0].length, to: f.to });
-      }
-    }
-    if (!hits.length) return { status: 'error', reason: 'This text wasn\'t found in the project\'s files, or the new text can\'t be written in that file type. Ask your AI to change it.' };
-    if (hits.length > 1) { const where = [...new Set(hits.map(h => relKey(relative(root, h.file))))]; return { status: 'error', reason: `This text appears ${hits.length} times (${where.slice(0, 3).join(', ')}${where.length > 3 ? ', …' : ''}), so it can't be told apart. Ask your AI to change it.` }; }
-    const h = hits[0], text = edits.get(h.file) ?? readFileSync(h.file, 'utf8');
-    edits.set(h.file, text.slice(0, h.index) + h.to + text.slice(h.index + h.len));
+    const hits = searchHits(files, oldT, newT, edits);
+    if (!hits.length) return { status: 'error', reason: NOT_FOUND };
+    if (hits.length > 1) return { status: 'error', reason: `This text appears ${hits.length} times (${whereList(hits)}), so it can't be told apart. Ask your AI to change it.` };
+    const h = hits[0];
+    if (!firstHit) firstHit = h;
+    edits.set(h.file, h.text.slice(0, h.index) + h.to + h.text.slice(h.index + h.len));
   }
   if (!edits.size) return { status: 'noop' };
   commitFiles(edits);
-  const [file, out] = [...edits][0];
-  return { status: 'written', file: relKey(relative(root, file)), files: [...edits.keys()].map(f => relKey(relative(root, f))), hash: createHash('sha1').update(out).digest('hex') };
+  const rel = relKey(relative(root, firstHit.file));
+  return { status: 'written', file: rel, files: [...edits.keys()].map(f => relKey(relative(root, f))), line: lineAt(firstHit.text, firstHit.index), component: componentName(rel, manifest), hash: createHash('sha1').update(edits.get(firstHit.file)).digest('hex') };
+}
+// Where the clicked text would save, before anything is typed: its files, or why it can't.
+function locateText(p, manifest) {
+  const bad = malformedText(p, false); if (bad) return { status: 'error', reason: bad };
+  const found = structuralMatch(p, manifest);
+  if (found && found.error) return { status: 'error', reason: found.error };
+  if (found) { const rel = relKey(relative(root, found.match.file)), r = found.match.runs.find(x => found.match.html.slice(x.start, x.end).trim()) || found.match.runs[0]; return { status: 'ok', files: [rel], line: lineAt(found.match.html, r ? r.start : 0) }; }
+  const files = textSearchFiles(manifest), out = [];
+  let line = null, any = false, dup = null;
+  // The run holding the caret, if it's found on its own.
+  if (Number.isInteger(p.run) && typeof p.before[p.run] === 'string' && p.before[p.run].trim()) {
+    const t = p.before[p.run].trim().replace(/\u00a0/g, ' '), hits = searchHits(files, t, t);
+    if (hits.length === 1) return { status: 'ok', files: [relKey(relative(root, hits[0].file))], line: lineAt(hits[0].text, hits[0].index) };
+  }
+  for (const t of p.before) {
+    const oldT = t.trim().replace(/ /g, ' ');
+    if (!oldT) continue;
+    const hits = searchHits(files, oldT, oldT);
+    if (hits.length) any = true;
+    if (hits.length > 1) { dup = dup || hits; continue; }
+    if (hits.length === 1) { const rel = relKey(relative(root, hits[0].file)); if (!out.includes(rel)) out.push(rel); if (line == null) line = lineAt(hits[0].text, hits[0].index); }
+  }
+  if (!any) return { status: 'error', reason: NOT_FOUND };
+  if (!out.length) return { status: 'error', reason: `This text appears ${dup.length} times (${whereList(dup)}), so it can't be told apart. Ask your AI to change it.` };
+  return { status: 'ok', files: out, line };
+}
+// Opens a project file in the developer's editor: MNFST_EDITOR, else the first of these on PATH, else the OS default app.
+const EDITORS = [['code', 'goto'], ['cursor', 'goto'], ['windsurf', 'goto'], ['zed', 'colon'], ['subl', 'colon']];
+let editorPick;
+function openInEditor(rel, line) {
+  const file = resolveRel(rel);
+  if (!file || !isFile(file) || writeRefusal(file, 'any')) return { status: 'error', reason: 'That file can\'t be opened from here.' };
+  const at = Number.isInteger(line) && line > 0 ? line : 1;
+  if (editorPick === undefined) {
+    editorPick = null;
+    const env = process.env.MNFST_EDITOR;
+    if (env) editorPick = [env, /code|cursor|windsurf/.test(basename(env)) ? 'goto' : /zed|subl/.test(basename(env)) ? 'colon' : 'plain'];
+    else for (const [cmd, style] of EDITORS) { try { execFileSync(process.platform === 'win32' ? 'where' : 'which', [cmd], { stdio: 'ignore' }); editorPick = [cmd, style]; break; } catch { } }
+  }
+  let cmd, args;
+  if (editorPick) { const [c, style] = editorPick; cmd = c; args = style === 'goto' ? ['-g', `${file}:${at}`] : style === 'colon' ? [`${file}:${at}`] : [file]; }
+  else if (process.platform === 'darwin') { cmd = 'open'; args = [file]; }
+  else if (process.platform === 'win32') { cmd = 'cmd'; args = ['/c', 'start', '', file]; }
+  else { cmd = 'xdg-open'; args = [file]; }
+  try { const c = spawn(cmd, args, { detached: true, stdio: 'ignore', shell: process.platform === 'win32' && cmd !== 'cmd' }); c.on('error', () => { }); c.unref(); }
+  catch (e) { return { status: 'error', reason: `Couldn't open an editor: ${e.message}` }; }
+  return { status: 'ok', editor: editorPick ? editorPick[0] : 'default app' };
 }
 function pageTarget(p, manifest, referer) {
   if (p.file !== undefined) {
@@ -2410,7 +2477,7 @@ const server = createServer((req, res) => {
     return;
   }
 
-  if (urlPath === '/__edit/text') {
+  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open') {
     if (!TEXT_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== TEXT_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
@@ -2420,7 +2487,10 @@ const server = createServer((req, res) => {
       let out;
       try {
         let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch { }
-        out = writeTextEdit(JSON.parse(raw), manifest);
+        const body = JSON.parse(raw);
+        if (urlPath === '/__edit/open') out = body && typeof body.file === 'string' ? openInEditor(body.file, body.line) : { status: 'error', reason: 'malformed request' };
+        else if (urlPath === '/__edit/locate') out = locateText(body, manifest);
+        else out = writeTextEdit(body, manifest);
       } catch (e) { out = { status: 'error', reason: String(e && e.message || e) }; }
       if (out.status === 'written') console.log(`[mnfst-run] text edit saved to ${out.file}`);
       res.writeHead(200, { 'Content-Type': 'application/json' });
