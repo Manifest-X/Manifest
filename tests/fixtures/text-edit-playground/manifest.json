@@ -1,0 +1,9 @@
+{
+  "name": "Text edit playground",
+  "data": {
+    "team": "/data/team.json",
+    "products": "/data/products.csv",
+    "site": "/data/site.yaml",
+    "strings": { "locales": "/data/strings.csv" }
+  }
+}

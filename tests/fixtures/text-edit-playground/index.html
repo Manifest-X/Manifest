@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Text edit playground</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/mnfst@latest/lib/manifest.min.css">
+  <script src="https://cdn.jsdelivr.net/npm/mnfst@latest/lib/manifest.min.js" data-tailwind></script>
+</head>
+
+<body class="col gap-10 p-8 max-w-3xl mx-auto">
+
+  <!-- Page -->
+  <section class="col gap-3">
+    <small class="text-content-subtle">Source: index.html</small>
+    <h1>Edit anything you can read</h1>
+    <p>This paragraph has <b>bold words</b>, a <a href="https://manifestx.dev">link</a> and plain text around them.</p>
+    <div class="row gap-2">
+      <button>Learn more</button>
+      <button>Learn more</button>
+    </div>
+  </section>
+
+  <!-- Component -->
+  <section class="col gap-3">
+    <small class="text-content-subtle">Source: components/feature-card.html (used twice, so both change)</small>
+    <div class="row gap-4">
+      <x-feature-card></x-feature-card>
+      <x-feature-card></x-feature-card>
+    </div>
+  </section>
+
+  <!-- Markdown -->
+  <section class="col gap-3">
+    <small class="text-content-subtle">Source: content/about.md</small>
+    <div x-markdown="'/content/about.md'"></div>
+  </section>
+
+  <!-- JSON -->
+  <section class="col gap-3">
+    <small class="text-content-subtle">Source: data/team.json</small>
+    <ul>
+      <template x-for="person in $x.team" :key="person.id">
+        <li><b x-text="person.name"></b> — <span x-text="person.role"></span></li>
+      </template>
+    </ul>
+  </section>
+
+  <!-- CSV -->
+  <section class="col gap-3">
+    <small class="text-content-subtle">Source: data/products.csv (prices are computed, so they can't be edited)</small>
+    <table>
+      <tbody>
+        <template x-for="product in $x.products" :key="product.id">
+          <tr><td x-text="product.name"></td><td x-text="'$' + product.price"></td></tr>
+        </template>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- YAML -->
+  <section class="col gap-3">
+    <small class="text-content-subtle">Source: data/site.yaml</small>
+    <p x-text="$x.site.tagline">Placeholder the page replaces</p>
+  </section>
+
+  <!-- Translations -->
+  <section class="col gap-3">
+    <small class="text-content-subtle">Source: data/strings.csv (switch language, then edit)</small>
+    <div class="row gap-2">
+      <button @click="$locale.set('en')">English</button>
+      <button @click="$locale.set('fr')">Français</button>
+    </div>
+    <h2 x-text="$x.strings.welcome"></h2>
+    <p x-text="$x.strings.intro"></p>
+  </section>
+
+</body>
+
+</html>
