@@ -25,7 +25,12 @@ const PAGE = `<!doctype html>
 </body>
 </html>
 `
-const FILES = { 'index.html': PAGE, 'components/card.html': '<div>\n  <h2>Card title</h2>\n</div>\n' }
+const MD = '# Setup\n\nOpen Manifest X and select **Finish setup**, then\nconnect Manifest.\n\nRepeat me. Repeat me.\n'
+const FILES = {
+    'index.html': PAGE, 'components/card.html': '<div>\n  <h2>Card title</h2>\n</div>\n', 'articles/setup.md': MD,
+    'data/team.json': '[{"id":1,"bio":"Builds \\"things\\" daily"}]\n', 'data/products.csv': 'id,name\n1,"Blue mug"\n2,Red cup\n',
+    'locales/en.yaml': 'hero:\n  title: Build faster\n'
+}
 let dir, port, token
 
 const start = (args, at = dir) => new Promise((resolve, reject) => {
@@ -97,7 +102,7 @@ it('tells duplicates apart by their order on the page', async () => {
 
 it('refuses text bound to data, text not in the source, and formatting changes', async () => {
     expect((await edit({ tag: 'p', before: ['Fallback'], after: ['New'] })).status).toBe('error')
-    expect((await edit({ tag: 'p', before: ['Not here'], after: ['New'] })).reason).toMatch(/data, a translation or markdown/)
+    expect((await edit({ tag: 'p', before: ['Not here'], after: ['New'] })).reason).toMatch(/wasn't found/)
     expect((await edit({ tag: 'p', before: ['a', 'b'], after: ['ab'] })).reason).toMatch(/not formatting/)
     expect(src('index.html')).toBe(PAGE)
 })
@@ -119,3 +124,25 @@ it('--no-text-edit turns it off', async () => {
         expect((await fetch(`http://localhost:${off.port}/__edit/text`, { method: 'POST' })).status).toBe(404)
     } finally { off.proc.kill(); rmSync(other, { recursive: true, force: true }) }
 }, 15000)
+
+it('writes markdown text, across a wrapped line, escaping new markdown characters', async () => {
+    const r = await edit({ tag: 'li', before: ['Open Manifest X and select ', 'Finish setup', ', then connect Manifest.'], after: ['Open Manifest X and select ', 'Finish setup', ', then sign in to Manifest_now.'] })
+    expect(r).toMatchObject({ status: 'written', file: 'articles/setup.md' })
+    expect(src('articles/setup.md')).toBe(MD.replace(', then\nconnect Manifest.', ', then sign in to Manifest\\_now.'))
+})
+
+it('writes JSON, CSV and YAML values in their own escaping', async () => {
+    expect((await edit({ tag: 'p', before: ['Builds "things" daily'], after: ['Ships "things" daily'] })).file).toBe('data/team.json')
+    expect(JSON.parse(src('data/team.json'))[0].bio).toBe('Ships "things" daily')
+    expect((await edit({ tag: 'td', before: ['Red cup'], after: ['Green cup'] })).file).toBe('data/products.csv')
+    expect(src('data/products.csv')).toContain('2,Green cup')
+    expect((await edit({ tag: 'td', before: ['Blue mug'], after: ['Mug, blue'] })).status).toBe('error')
+    expect((await edit({ tag: 'h1', before: ['Build faster'], after: ['Build sooner'] })).file).toBe('locales/en.yaml')
+    expect(src('locales/en.yaml')).toContain('title: Build sooner')
+})
+
+it('refuses text that appears more than once across files', async () => {
+    const r = await edit({ tag: 'p', before: ['Repeat me.'], after: ['Once.'] })
+    expect(r.reason).toMatch(/appears 2 times/)
+    expect(src('articles/setup.md')).toBe(MD)
+})

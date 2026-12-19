@@ -1785,7 +1785,7 @@ function writeTextEdit(p, manifest) {
       if (runKey(texts) === want) matches.push({ file, html, runs });
     }
   }
-  if (!matches.length) return { status: 'error', reason: 'This text isn\'t written in the page or a component file. It may come from data, a translation or markdown; ask your AI to change it there.' };
+  if (!matches.length) return writeTextSearch(p, manifest);
   let m = matches[0];
   if (matches.length > 1) {
     const oneFile = matches.every(x => x.file === m.file);
@@ -1802,6 +1802,50 @@ function writeTextEdit(p, manifest) {
   if (out === m.html) return { status: 'noop', file: rel };
   commitFiles(new Map([[m.file, out]]));
   return { status: 'written', file: rel, hash: createHash('sha1').update(out).digest('hex') };
+}
+// Fallback for text rendered from markdown, data or translation files: each changed text node
+// is found by its exact text across the project's text files, in that file type's escaping,
+// and must occur exactly once.
+const SEARCH_EXT = new Set(['.md', '.html', '.json', '.csv', '.yaml', '.yml']);
+const SEARCH_SKIP = new Set(['package.json', 'package-lock.json', 'manifest.json']);
+function textSearchFiles(manifest) {
+  return Object.keys(baseHashes()).filter(rel => SEARCH_EXT.has(extname(rel).toLowerCase()) && !SEARCH_SKIP.has(basename(rel)) && !/\.min\./.test(rel))
+    .map(rel => join(root, rel)).filter(f => { try { return statSync(f).size < 2e6 && !inRenderOutput(f, manifest) && !writeRefusal(f, 'any'); } catch { return false; } });
+}
+const flexible = (t) => new RegExp(escapeReg(t).replace(/\s+/g, '\\s+'), 'g');
+// Forms the text can take in a file, each with how to write the replacement there.
+function textForms(ext, oldT, newT) {
+  const unsafe = (re) => re.test(newT) && !re.test(oldT);
+  if (ext === '.json') { const enc = (t) => JSON.stringify(t).slice(1, -1); return [{ re: new RegExp(escapeReg(enc(oldT)), 'g'), to: enc(newT) }]; }
+  if (ext === '.csv') { if (unsafe(/[,"\r\n]/)) return []; const enc = (t) => t.replace(/"/g, '""'); return [{ re: new RegExp(escapeReg(enc(oldT)), 'g'), to: enc(newT) }]; }
+  if (ext === '.yaml' || ext === '.yml') { if (unsafe(/: | #|^[-?:,\[\]{}#&*!|>'"%@`]/)) return []; return [{ re: flexible(oldT), to: newT }]; }
+  if (ext === '.html') { const forms = [{ re: flexible(escText(oldT)), to: escText(newT) }]; if (escText(oldT) !== oldT) forms.push({ re: flexible(oldT), to: escText(newT) }); return forms; }
+  return [{ re: flexible(oldT), to: newT.replace(/([*_`\\[\]<])/g, (m, c, i) => oldT.includes(c) ? c : '\\' + c) }];
+}
+function writeTextSearch(p, manifest) {
+  const files = textSearchFiles(manifest), edits = new Map();
+  for (let i = 0; i < p.before.length; i++) {
+    if (p.after[i] === p.before[i]) continue;
+    const oldT = p.before[i].trim().replace(/ /g, ' '), newT = p.after[i].trim().replace(/ /g, ' ');
+    if (!oldT) return { status: 'error', reason: 'Only existing text can be edited here.' };
+    const hits = [];
+    for (const file of files) {
+      const text = edits.get(file) ?? readFileSync(file, 'utf8'), ext = extname(file).toLowerCase();
+      // In HTML, text inside x-text/x-html elements is a placeholder the page replaces.
+      const boundRanges = ext !== '.html' ? [] : allElements(parseHTML(text)).filter(n => !n.implied && hasAttrNamed(openOf(text, n), (a) => BOUND_TEXT.test(a))).map(n => [n.innerStart, n.innerEnd]);
+      for (const f of textForms(ext, oldT, newT)) for (const m of text.matchAll(f.re)) {
+        if (!boundRanges.some(([a, b]) => m.index >= a && m.index < b)) hits.push({ file, index: m.index, len: m[0].length, to: f.to });
+      }
+    }
+    if (!hits.length) return { status: 'error', reason: 'This text wasn\'t found in the project\'s files, or the new text can\'t be written in that file type. Ask your AI to change it.' };
+    if (hits.length > 1) { const where = [...new Set(hits.map(h => relKey(relative(root, h.file))))]; return { status: 'error', reason: `This text appears ${hits.length} times (${where.slice(0, 3).join(', ')}${where.length > 3 ? ', …' : ''}), so it can't be told apart. Ask your AI to change it.` }; }
+    const h = hits[0], text = edits.get(h.file) ?? readFileSync(h.file, 'utf8');
+    edits.set(h.file, text.slice(0, h.index) + h.to + text.slice(h.index + h.len));
+  }
+  if (!edits.size) return { status: 'noop' };
+  commitFiles(edits);
+  const [file, out] = [...edits][0];
+  return { status: 'written', file: relKey(relative(root, file)), files: [...edits.keys()].map(f => relKey(relative(root, f))), hash: createHash('sha1').update(out).digest('hex') };
 }
 function pageTarget(p, manifest, referer) {
   if (p.file !== undefined) {
