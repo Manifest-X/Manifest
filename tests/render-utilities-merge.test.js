@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { mergeUtilityCssBlocks, mergeRuleSequences, cssRuleKey, splitCssStatements } from '../src/scripts/manifest.render.page.mjs'
+import { mergeUtilityCssBlocks, mergeUtilityCss, mergeRuleSequences, cssRuleKey, splitCssStatements, ruleProfile, htmlElementSignatures, applyPageUtilities } from '../src/scripts/manifest.render.page.mjs'
 
 const layer = (rules) => `@layer utilities {\n${rules.join('\n\n')}\n}`
 const shared = [
@@ -23,10 +23,6 @@ const blocks = pages.flatMap((rules, i) => [
 ])
 
 const count = (s, sub) => s.split(sub).length - 1
-const isSubsequence = (seq, out) => {
-  let at = -1
-  return seq.every((r) => (at = out.indexOf(r, at + 1)) >= 0)
-}
 
 describe('mergeUtilityCssBlocks', () => {
   it('keeps one copy of each custom utility in one utilities layer', () => {
@@ -35,7 +31,7 @@ describe('mergeUtilityCssBlocks', () => {
     for (const r of [...shared, '.text-a { color: red }', '.bg-b { background: blue }']) expect(count(css, r)).toBe(1)
     expect(count(css, '.x-cloak { display: none }')).toBe(1)
     expect(css.indexOf('manifest utilities: critical')).toBeLessThan(css.indexOf('@layer utilities'))
-    for (const rules of pages) expect(isSubsequence(rules, css)).toBe(true)
+    expect(mergeUtilityCss(blocks).fallbackPages.size).toBe(0)
   })
 
   it('is byte-identical whatever order pages finish in', () => {
@@ -84,14 +80,14 @@ describe('mergeUtilityCssBlocks conflicts', () => {
     expect(css.indexOf(a)).toBeLessThan(css.indexOf(smHidden))
   })
 
-  it('orders unrelated rules by mean relative position before rule text', () => {
+  it('orders unconstrained rules by rule text', () => {
     const css = mergeUtilityCssBlocks([
       { kind: 'main', css: layer(['.z { top: 0 }']) },
       { kind: 'main', css: layer(['.b { top: 0 }', '.a { top: 0 }']) },
     ])
     const at = (r) => css.indexOf(r)
-    expect(at('.b {')).toBeLessThan(at('.z {'))
-    expect(at('.z {')).toBeLessThan(at('.a {'))
+    expect(at('.b {')).toBeLessThan(at('.a {'))
+    expect(at('.a {')).toBeLessThan(at('.z {'))
   })
 
   it('dedupes rules that differ only in whitespace', () => {
@@ -151,13 +147,13 @@ describe('mergeRuleSequences constraints', () => {
     const pages = Array.from({ length: N }, (_, i) => ['r' + i, 'r' + ((i + 1) % N)])
     pages.push(['rA', 'rB', '@y'], ['@y', 'r0'], ['r150', 'rA'])
     for (let k = 0; k < 20; k++) pages.push(['rB'])
-    const out = mergeRuleSequences(pages, isAt)
+    const out = mergeRuleSequences(pages, isAt).order
     expect(out.indexOf('rA')).toBeLessThan(out.indexOf('@y'))
     expect(out.indexOf('rB')).toBeLessThan(out.indexOf('@y'))
   })
 
   it('puts base rules before at-rules when no page orders them', () => {
-    expect(mergeRuleSequences([['@m'], ['.a', '.b']], isAt)).toEqual(['.a', '.b', '@m'])
+    expect(mergeRuleSequences([['@m'], ['.a', '.b']], isAt).order).toEqual(['.a', '.b', '@m'])
   })
 
   it('holds the ordering invariants on random page orders', () => {
@@ -171,14 +167,14 @@ describe('mergeRuleSequences constraints', () => {
         if (rnd() < 0.5 && sub.length > 1) { const i = Math.floor(rnd() * (sub.length - 1)); [sub[i], sub[i + 1]] = [sub[i + 1], sub[i]] }
         return sub
       })
-      const out = mergeRuleSequences(pages, isAt)
+      const out = mergeRuleSequences(pages, isAt).order
       const pos = new Map(out.map((k, i) => [k, i]))
       const nodes = [...new Set(pages.flat())]
       const undisputed = pairsOf(pages)
       expect(out.length).toBe(nodes.length)
       for (const [a, b] of undisputed) if (isAt(b) && !isAt(a)) expect(pos.get(a)).toBeLessThan(pos.get(b))
       if (!hasCycle(nodes, undisputed)) for (const [a, b] of undisputed) expect(pos.get(a)).toBeLessThan(pos.get(b))
-      expect(mergeRuleSequences([...pages].reverse(), isAt)).toEqual(out)
+      expect(mergeRuleSequences([...pages].reverse(), isAt).order).toEqual(out)
     }
   })
 })
@@ -200,5 +196,140 @@ describe('cssRuleKey and comments', () => {
     expect(splitCssStatements('.m{margin:1px/**/2px}')).toEqual(['.m{margin:1px/**/2px}'])
     expect(splitCssStatements('div/* x */span{x:y}')).toEqual(['div/**/span{x:y}'])
     expect(splitCssStatements('/* lead */.a{x:y}/* tail */')).toEqual(['.a{x:y}'])
+  })
+})
+
+describe('url() and whitespace tokens', () => {
+  it('reads /* inside an unquoted url() as part of the url', () => {
+    const css = '.a{background:url(/img/*.png)}.b{color:red}/* c */.d{color:blue}'
+    expect(splitCssStatements(css)).toEqual(['.a{background:url(/img/*.png)}', '.b{color:red}', '.d{color:blue}'])
+    expect(cssRuleKey('.a{background:url(/img/*.png)}.b{color:red}')).toBe('.a{background:url(/img/*.png)}.b{color:red}')
+    expect(splitCssStatements('.a{background:URL( "x/*.png" )}.b{x:y}')).toEqual(['.a{background:URL( "x/*.png" )}', '.b{x:y}'])
+    expect(splitCssStatements('.curl(x/*y*/){a:b}')[0]).toBe('.curl(x/**/){a:b}')
+  })
+
+  it('treats only CSS whitespace as whitespace', () => {
+    expect(cssRuleKey('.a  b{x:y}')).toBe('.a  b{x:y}')
+    expect(cssRuleKey('.a　b{x:y}')).not.toBe(cssRuleKey('.a b{x:y}'))
+    expect(cssRuleKey('.a \f\t b{x:y}')).toBe('.a b{x:y}')
+  })
+})
+
+describe('ruleProfile', () => {
+  it('groups properties that can override each other', () => {
+    const fam = (r) => ruleProfile(r).families
+    expect(fam('.p{padding-left:1px}')).toEqual(fam('.q{padding:0}'))
+    expect(fam('.l{margin-inline-start:0}')).toEqual(fam('.m{margin-left:0}'))
+    expect(fam('.t{top:0}')).toEqual(fam('.i{inset:0}'))
+    expect(fam('.w{white-space:nowrap}')).toEqual(fam('.x{text-wrap:balance}'))
+    expect(fam('.f{font:12px a}')).toEqual(fam('.g{line-height:1}'))
+    expect(fam('.k{-webkit-mask:none}')).toEqual(fam('.n{mask-image:none}'))
+    expect(fam('.c{--x:1}')).toEqual(['--x'])
+    expect(fam('.i{color:red !important}')).toEqual(['color!'])
+    expect(fam('.a{color:red}')).not.toEqual(fam('.b{background-color:red}'))
+    expect(fam('.u{all:unset}')).toBeNull()
+    expect(fam('@page{margin:0}')).toBeNull()
+    expect(fam('@media (min-width:1px){.a{color:red}}')).toEqual(['color'])
+  })
+
+  it('reads the subject compound of each selector', () => {
+    expect(ruleProfile('.dark .dark\\:bg-x:hover, .a.b::after{color:red}').subjects)
+      .toEqual([{ tag: null, classes: ['dark:bg-x'] }, { tag: null, classes: ['a', 'b'] }])
+    expect(ruleProfile('.\\[\\&\\_th\\]\\:x th{color:red}').subjects).toEqual([{ tag: 'th', classes: [] }])
+    expect(ruleProfile('.a:not(.b){color:red}').subjects).toEqual([{ tag: null, classes: ['a'] }])
+    expect(ruleProfile('.\\31 0{color:red}').subjects).toEqual([{ tag: null, classes: ['10'] }])
+    expect(ruleProfile('[open]{color:red}').subjects).toBeNull()
+    expect(ruleProfile('.u:user-valid{& line{stroke:red}}')).toEqual({ families: ['stroke'], subjects: null })
+  })
+
+  it('reads element signatures from markup', () => {
+    expect(htmlElementSignatures('<div x-show="a > b" class="a  [&amp;_th]:x"><TH class=y><p>'))
+      .toEqual([{ tag: 'div', classes: ['[&_th]:x', 'a'] }, { tag: 'th', classes: ['y'] }, { tag: 'p', classes: [] }])
+  })
+})
+
+describe('mergeUtilityCss per-page correctness', () => {
+  const header = '<header class="row items-center gap-2 w-full p-4 bg-stone-400 dark:bg-stone-800 text-stone-50 !gap-0 text-white bg-stone-600">'
+  // Reduced from a Website bake: round-3 merging put bg-stone-600 before bg-stone-400 here
+  const components = [
+    '.bg-stone-400 { background-color: var(--color-stone-400) }',
+    '.bg-stone-600 { background-color: var(--color-stone-600) }',
+    '.dark .dark\\:bg-stone-800 { background-color: var(--color-stone-800) }',
+    '.text-white { color: var(--color-white) }',
+    '.hover\\:text-field-inverse:hover { color: var(--color-field-inverse) }',
+  ]
+  const sidebars = [
+    '.hover\\:text-field-inverse:hover { color: var(--color-field-inverse) }',
+    '.bg-popover-surface { background-color: var(--color-popover-surface) }',
+    '.bg-stone-400 { background-color: var(--color-stone-400) }',
+  ]
+  const html = {
+    components: `${header}<a class="hover:text-field-inverse">`,
+    sidebars: '<nav class="bg-popover-surface"><a class="hover:text-field-inverse"><div class="bg-stone-400">',
+  }
+  const elementsOf = (page) => htmlElementSignatures(html[page])
+  const blocks = [
+    { kind: 'main', page: 'components', css: layer(components) },
+    { kind: 'main', page: 'sidebars', css: layer(sidebars) },
+  ]
+
+  it('keeps the components header order that incidental cycles used to flip', () => {
+    for (const bs of [blocks, [...blocks].reverse()]) {
+      const { css, fallbackPages } = mergeUtilityCss(bs, { elementsOf })
+      expect(css.indexOf('.bg-stone-400 {')).toBeLessThan(css.indexOf('.bg-stone-600 {'))
+      expect([...fallbackPages]).toEqual([])
+    }
+  })
+
+  it('constrains only rules that meet on one element', () => {
+    const a = '.a { color: red }'
+    const b = '.b { color: blue }'
+    const pages = { p: '<i class="a"><i class="b">', q: '<i class="a b">' }
+    const { css, fallbackPages } = mergeUtilityCss([
+      { kind: 'main', page: 'p', css: layer([b, a]) },
+      { kind: 'main', page: 'q', css: layer([a, b]) },
+      { kind: 'main', page: 'r', css: layer([b, a]) },
+    ], { elementsOf: (pg) => (pages[pg] ? htmlElementSignatures(pages[pg]) : htmlElementSignatures('<i class="a">')) })
+    expect(css.indexOf(a)).toBeLessThan(css.indexOf(b))
+    expect([...fallbackPages]).toEqual([])
+  })
+
+  it('falls back to a page sheet when pages disagree on one element', () => {
+    const a = '.a { color: red }'
+    const b = '.b { color: blue }'
+    const res = mergeUtilityCss([
+      { kind: 'main', page: 'p', css: layer([a, b]) },
+      { kind: 'main', page: 'q', css: layer([b, a]) },
+    ], { elementsOf: () => htmlElementSignatures('<i class="a b">') })
+    expect(count(res.css, a)).toBe(1)
+    expect(res.fallbackPages.size).toBe(1)
+    const pageBlocks = [{ kind: 'main', css: layer([b, a]) }, { kind: 'critical', css: '.x-cloak { display: none }' }]
+    const once = applyPageUtilities('<html><head><link rel="stylesheet" href="/t.css"></head><body></body></html>', pageBlocks)
+    expect(once.indexOf('/t.css')).toBeLessThan(once.indexOf('data-mnfst-page-utilities'))
+    expect(once.indexOf('.x-cloak')).toBeLessThan(once.indexOf(b))
+    expect(applyPageUtilities(once, pageBlocks)).toBe(once)
+    expect(applyPageUtilities(once, [])).not.toContain('data-mnfst-page-utilities')
+  })
+
+  it('treats pages without signatures as if every rule met', () => {
+    const a = '.a { color: red }'
+    const b = '.b { color: blue }'
+    const res = mergeUtilityCss([
+      { kind: 'main', page: 'p', css: layer([a, b]) },
+      { kind: 'main', page: 'q', css: layer([b, a]) },
+    ])
+    expect(res.fallbackPages.size).toBe(1)
+    const unrelated = mergeUtilityCss([
+      { kind: 'main', page: 'p', css: layer([a, '.c { margin: 0 }']) },
+      { kind: 'main', page: 'q', css: layer(['.c { margin: 0 }', a]) },
+    ])
+    expect(unrelated.fallbackPages.size).toBe(0)
+  })
+
+  it('keeps every page sheet when a page is too large to merge', () => {
+    const big = Array.from({ length: 4097 }, (_, i) => `.r${i} { color: red }`)
+    const res = mergeUtilityCss([{ kind: 'main', page: 'p', css: layer(big) }, { kind: 'main', page: 'q', css: layer([big[0]]) }])
+    expect(res.css).toBe('')
+    expect([...res.fallbackPages].sort()).toEqual(['p', 'q'])
   })
 })

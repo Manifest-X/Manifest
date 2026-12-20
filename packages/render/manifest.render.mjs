@@ -36,7 +36,9 @@ import {
   debakeThemeClass,
   extractUtilityStyleBlocks,
   injectBeforeHeadClose,
-  mergeUtilityCssBlocks,
+  mergeUtilityCss,
+  applyPageUtilities,
+  htmlElementSignatures,
   buildRootAssetPath,
   stripDuplicatedLoopDirectives,
   isHydrateMarkedAttrs,
@@ -2516,7 +2518,10 @@ function createIncrementalRun({ rootResolved, previousOutput, stagingOutput, glo
         if (!verdict.skip) { noteRender(verdict.reason, entry); toRender.push(seg); continue; }
         if (entry.promoted) deps.promoteVariants(seg);
         else if (rawHtml) deps.cacheRawHtml(seg, rawHtml);
-        if (Array.isArray(entry.utility)) for (const b of entry.utility) deps.pushUtilityBlock(b);
+        if (Array.isArray(entry.utility)) {
+          const page = Object.keys(entry.outputs).find((rel) => rel.endsWith('.html'));
+          for (const b of entry.utility) deps.pushUtilityBlock({ ...b, page });
+        }
         carried.set(seg, entry);
         state.skipped++;
         process.stdout.write(`  [skip] ${seg === '' ? '/' : '/' + seg} (unchanged)\n`);
@@ -3486,8 +3491,9 @@ async function runPrerender(config) {
         localeRouteExclude: config.localeRouteExclude,
         liveUrl: config.liveUrl,
       });
-      for (const b of routeUtilityBlocks) utilityBlocks.push(b);
       if (attempt?.abandoned) return; // a retry owns the output now
+      const pageRel = relative(config.output, outFile).split(sep).join('/');
+      for (const b of routeUtilityBlocks) utilityBlocks.push({ ...b, page: pageRel });
       mkdirSync(outDir, { recursive: true });
       writeFileSync(outFile, html, 'utf8');
       if (capture) {
@@ -3598,10 +3604,10 @@ async function runPrerender(config) {
           config, manifest, routerBasePath, tailwindBuilt, bundleUtilities,
           substitutionPairs: pairs,
         });
-        for (const b of pageBlocks) utilityBlocks.push(b);
-
         const fileSegments = pathToFileSegments(pathSeg ? '/' + pathSeg : '/');
         const outDir = join(config.output, ...fileSegments);
+        const pageRel = relative(config.output, join(outDir, 'index.html')).split(sep).join('/');
+        for (const b of pageBlocks) utilityBlocks.push({ ...b, page: pageRel });
         mkdirSync(outDir, { recursive: true });
         writeFileSync(join(outDir, 'index.html'), ensureDoctype(html), 'utf8');
       } catch (err) {
@@ -3661,7 +3667,17 @@ async function runPrerender(config) {
   }
 
   if (bundleUtilities) {
-    const utilMerged = mergeUtilityCssBlocks(utilityBlocks);
+    const signatures = new Map();
+    const elementsOf = (page) => {
+      if (!page) return undefined;
+      if (!signatures.has(page)) {
+        let sig;
+        try { sig = htmlElementSignatures(readFileSync(join(outputResolved, page), 'utf8')); } catch { sig = undefined; }
+        signatures.set(page, sig);
+      }
+      return signatures.get(page);
+    };
+    const { css: utilMerged, fallbackPages } = mergeUtilityCss(utilityBlocks, { elementsOf });
     if (utilMerged.trim()) {
       // Append to prerender.tailwind.css when it exists — one render-blocking
       // stylesheet instead of two, same cascade order (utilities last). The
@@ -3675,6 +3691,23 @@ async function runPrerender(config) {
         process.stdout.write('prerender: wrote prerender.utilities.css (Manifest custom utilities)\n');
         postProcessInjectStylesheetLink(outputResolved, 'prerender.utilities.css', routerBasePath || '', 'data-mnfst-utilities');
       }
+    }
+    // Pages the shared order can't serve keep their own utilities inline after it
+    const blocksByPage = new Map();
+    for (const b of utilityBlocks) {
+      if (!fallbackPages.has(b.page)) continue;
+      if (!blocksByPage.has(b.page)) blocksByPage.set(b.page, []);
+      blocksByPage.get(b.page).push(b);
+    }
+    for (const file of walkHtmlFiles(outputResolved)) {
+      const rel = relative(outputResolved, file).split(sep).join('/');
+      const html = readFileSync(file, 'utf8');
+      if (!blocksByPage.has(rel) && !html.includes('data-mnfst-page-utilities')) continue;
+      const next = applyPageUtilities(html, blocksByPage.get(rel) || []);
+      if (next !== html) writeFileSync(file, next, 'utf8');
+    }
+    if (fallbackPages.size) {
+      process.stdout.write(`prerender: ${fallbackPages.size} page(s) keep their own utilities inline (conflicting rule order)\n`);
     }
   }
 

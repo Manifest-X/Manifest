@@ -958,7 +958,7 @@ function injectBeforeHeadClose(html, snippet) {
   return out.replace(/<\/head>/i, `${snippet}\n</head>`);
 }
 
-/** Top-level CSS statements; comments inside one empty out (bang comments also go to `keep`); brace- and string-aware. */
+/** Top-level CSS statements; comments inside one empty out (bang comments also go to `keep`); brace-, string- and url()-aware. */
 function splitCssStatements(css, keep) {
   const out = [];
   const src = String(css || '');
@@ -986,6 +986,12 @@ function splitCssStatements(css, keep) {
       i = j;
       continue;
     }
+    const url = unquotedUrlEnd(src, i);
+    if (url > i) {
+      cur += src.slice(i, url);
+      i = url - 1;
+      continue;
+    }
     cur += ch;
     if (ch === '{') depth++;
     else if (ch === '}') {
@@ -1001,7 +1007,19 @@ function splitCssStatements(css, keep) {
 }
 
 const HEX_RE = /[0-9a-fA-F]/;
-const WS_RE = /\s/;
+const WS_RE = /[ \t\n\r\f]/;
+const IDENT_CH_RE = /[\w\u0080-\uffff-]/;
+
+/** End index of an unquoted `url(…)` token starting at i (its `)` included), else -1. */
+function unquotedUrlEnd(src, i) {
+  if ((src[i] !== 'u' && src[i] !== 'U') || src[i + 3] !== '(' || src.slice(i, i + 3).toLowerCase() !== 'url') return -1;
+  if (i > 0 && (IDENT_CH_RE.test(src[i - 1]) || src[i - 1] === '\\')) return -1;
+  let j = i + 4;
+  while (j < src.length && WS_RE.test(src[j])) j++;
+  if (src[j] === '"' || src[j] === "'") return -1;
+  while (j < src.length && src[j] !== ')') j += src[j] === '\\' ? 2 : 1;
+  return Math.min(j + 1, src.length);
+}
 
 /**
  * Whitespace-insensitive dedupe key: runs collapse, none around unescaped
@@ -1034,6 +1052,13 @@ function cssRuleKey(rule) {
       while (j < src.length && src[j] !== ch) j += src[j] === '\\' ? 2 : 1;
       out += src.slice(i, j + 1);
       i = j;
+      sep = semi = false;
+      continue;
+    }
+    const url = unquotedUrlEnd(src, i);
+    if (url > i) {
+      out += src.slice(i, url);
+      i = url - 1;
       sep = semi = false;
       continue;
     }
@@ -1106,40 +1131,259 @@ function stronglyConnected(nodes, succ) {
   return comps;
 }
 
+const CONTEXT_AT_RE = /^@(?:media|supports|container|layer|scope|starting-style|document|-moz-document)\b/i;
+const PROP_RE = /^(--[^:\s]+|-?[a-zA-Z][\w-]*)\s*:/;
+const IMPORTANT_RE = /!\s*important\s*$/i;
+const FAMILY_OF_HEAD = {
+  inset: 'inset', top: 'inset', left: 'inset', right: 'inset', bottom: 'inset',
+  width: 'size', height: 'size', min: 'size', max: 'size', inline: 'size', block: 'size',
+  align: 'align', justify: 'align', place: 'align',
+  gap: 'grid', row: 'grid', column: 'grid', columns: 'grid', grid: 'grid',
+  font: 'font', line: 'font',
+  text: 'text', white: 'text',
+  vertical: 'valign', alignment: 'valign', baseline: 'valign', dominant: 'valign',
+  page: 'break', break: 'break',
+};
+
+/** Properties that can override each other share a family (shorthand, longhand, logical, alias); null = could touch anything. */
+function propertyFamily(prop) {
+  if (prop.startsWith('--')) return prop;
+  let p = prop.toLowerCase().replace(/^-(?:webkit|moz|ms|o)-/, '');
+  if (p === 'all') return null;
+  if (p === 'word-wrap') p = 'overflow-wrap';
+  const head = p.split('-')[0];
+  return FAMILY_OF_HEAD[head] || head;
+}
+
+/** Index just past the escape at i (hex escapes take one trailing whitespace). */
+function escapeEnd(src, i) {
+  let j = i + 1;
+  if (!HEX_RE.test(src[j] || '')) return j + 1;
+  while (j < i + 7 && HEX_RE.test(src[j] || '')) j++;
+  if (src[j] === '\r' && src[j + 1] === '\n') return j + 2;
+  return WS_RE.test(src[j] || '') ? j + 1 : j;
+}
+
+/** Unescaped CSS identifier starting at i: [name, end]. */
+function readCssIdent(src, i) {
+  let name = '';
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '\\') {
+      let j = i + 1;
+      if (HEX_RE.test(src[j] || '')) {
+        while (j < i + 7 && HEX_RE.test(src[j] || '')) j++;
+        name += String.fromCodePoint(parseInt(src.slice(i + 1, j), 16) || 0xfffd);
+        if (src[j] === '\r' && src[j + 1] === '\n') j += 2;
+        else if (WS_RE.test(src[j] || '')) j++;
+        i = j;
+      } else { name += src[j] || ''; i = j + 1; }
+      continue;
+    }
+    if (!IDENT_CH_RE.test(ch)) break;
+    name += ch;
+    i++;
+  }
+  return [name, i];
+}
+
 /**
- * Union of per-page rule sequences. A pair of rules that every page holding
- * both orders the same way is a constraint; disputed pairs are free. Free
- * choices put base rules before at-rules, then mean relative position, then
- * rule text, so input order never changes the result. Constraints only bend
- * inside a cycle of them, where a base rule is pulled forward (fewest broken
- * constraints first): an at-rule never precedes a base rule it followed
- * unless some page disagrees.
+ * What an element needs to match one selector: { tag, classes } from its
+ * subject compound (top level only); null when it could match anything.
  */
-function mergeRuleSequences(sequences, isConditional = () => false) {
+function selectorSubject(sel) {
+  let start = 0;
+  let depth = 0;
+  for (let i = 0; i < sel.length; i++) {
+    const ch = sel[i];
+    if (ch === '\\') { i = escapeEnd(sel, i) - 1; continue; }
+    if (ch === '"' || ch === "'") { let j = i + 1; while (j < sel.length && sel[j] !== ch) j += sel[j] === '\\' ? 2 : 1; i = j; continue; }
+    if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth--;
+    else if (ch === '&' && depth === 0) return null;
+    else if (depth === 0 && (WS_RE.test(ch) || ch === '>' || ch === '+' || ch === '~')) start = i + 1;
+  }
+  const comp = sel.slice(start);
+  const classes = [];
+  let tag = null;
+  depth = 0;
+  for (let i = 0; i < comp.length;) {
+    const ch = comp[i];
+    if (ch === '\\') { i = escapeEnd(comp, i); continue; }
+    if (ch === '"' || ch === "'") { let j = i + 1; while (j < comp.length && comp[j] !== ch) j += comp[j] === '\\' ? 2 : 1; i = j + 1; continue; }
+    if (ch === '(' || ch === '[') { depth++; i++; continue; }
+    if (ch === ')' || ch === ']') { depth--; i++; continue; }
+    if (depth === 0 && ch === '.') {
+      const [name, end] = readCssIdent(comp, i + 1);
+      if (name) classes.push(name);
+      i = Math.max(end, i + 1);
+      continue;
+    }
+    if (depth === 0 && i === 0 && /[a-zA-Z]/.test(ch)) {
+      const [name, end] = readCssIdent(comp, 0);
+      tag = name.toLowerCase();
+      i = end;
+      continue;
+    }
+    if (ch === '&') return null;
+    i++;
+  }
+  return classes.length || tag ? { tag, classes } : null;
+}
+
+/** Top-level comma split of a selector list. */
+function splitSelectorList(list) {
+  const out = [];
+  let depth = 0;
+  let cur = '';
+  for (let i = 0; i < list.length; i++) {
+    const ch = list[i];
+    if (ch === '\\') { cur += list.slice(i, i + 2); i++; continue; }
+    if (ch === '"' || ch === "'") { let j = i + 1; while (j < list.length && list[j] !== ch) j += list[j] === '\\' ? 2 : 1; cur += list.slice(i, j + 1); i = j; continue; }
+    if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth--;
+    if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+/**
+ * A rule's cascade footprint: `families` it declares (`!` suffix when
+ * important; null = could override anything) and `subjects` an element must satisfy for it to apply (null =
+ * any element). Nesting at any depth; unsure always widens.
+ */
+function ruleProfile(rule) {
+  const src = String(rule);
+  const fams = new Set();
+  let subjects = [];
+  const stack = [];
+  let seg = '';
+  const wide = { families: null, subjects: null };
+  const end = () => {
+    const decl = seg.trim();
+    seg = '';
+    if (!decl) return true;
+    if (stack[stack.length - 1] === 'skip') return true;
+    const m = stack.includes('style') ? decl.match(PROP_RE) : null;
+    const fam = m && propertyFamily(m[1]);
+    if (!fam) return false;
+    fams.add(IMPORTANT_RE.test(decl) ? fam + '!' : fam);
+    return true;
+  };
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '\\') { seg += src.slice(i, i + 2); i++; continue; }
+    if (ch === '/' && src[i + 1] === '*') {
+      const stop = src.indexOf('*/', i + 2);
+      i = stop < 0 ? src.length : stop + 1;
+      seg += ' ';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      while (j < src.length && src[j] !== ch) j += src[j] === '\\' ? 2 : 1;
+      seg += src.slice(i, j + 1);
+      i = j;
+      continue;
+    }
+    const url = unquotedUrlEnd(src, i);
+    if (url > i) { seg += src.slice(i, url); i = url - 1; continue; }
+    if (ch === '{') {
+      const prelude = seg.trim();
+      seg = '';
+      if (stack[stack.length - 1] === 'skip') { stack.push('skip'); continue; }
+      if (prelude[0] === '@' && CONTEXT_AT_RE.test(prelude)) { stack.push('context'); continue; }
+      if (prelude[0] !== '@') {
+        if (stack.includes('style')) subjects = null;
+        else if (subjects) {
+          for (const sel of splitSelectorList(prelude)) {
+            const subj = selectorSubject(sel);
+            if (!subj) { subjects = null; break; }
+            subjects.push(subj);
+          }
+        }
+        stack.push('style');
+        continue;
+      }
+      const [, name = '', rest = ''] = prelude.match(/^@([\w-]+)\s*([\s\S]*)$/) || [];
+      const at = name.toLowerCase().replace(/^-(?:webkit|moz|ms|o)-/, '');
+      if (at === 'keyframes' || at === 'property') fams.add(`@${at} ${rest.trim()}`);
+      else if (at === 'font-face') fams.add('@font-face');
+      else return wide;
+      subjects = null;
+      stack.push('skip');
+      continue;
+    }
+    if (ch === ';' || ch === '}') {
+      if (!end()) return wide;
+      if (ch === '}') stack.pop();
+      continue;
+    }
+    seg += ch;
+  }
+  if (seg.trim() || stack.length) return wide;
+  return { families: [...fams].sort(), subjects: subjects && subjects.length ? subjects : null };
+}
+
+const ENTITY = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
+const decodeEntities = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => (e[0] === '#'
+  ? String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10))
+  : ENTITY[e.toLowerCase()] ?? m));
+const START_TAG_RE = /<([a-zA-Z][\w:-]*)((?:\s+[^\s"'>\/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*\/?>/g;
+const CLASS_ATTR_RE = /\sclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+
+/** Distinct { tag, classes } of every element start tag in a page. */
+function htmlElementSignatures(html) {
+  const seen = new Map();
+  for (const m of String(html || '').matchAll(START_TAG_RE)) {
+    const tag = m[1].toLowerCase();
+    const c = m[2] && m[2].match(CLASS_ATTR_RE);
+    const classes = c ? [...new Set(decodeEntities(c[1] ?? c[2] ?? c[3]).split(/[ \t\n\r\f]+/).filter(Boolean))].sort() : [];
+    const sig = tag + ' ' + classes.join(' ');
+    if (!seen.has(sig)) seen.set(sig, { tag, classes });
+  }
+  return [...seen.values()];
+}
+
+const allPairs = (s, ks, visit) => { for (let i = 0; i < ks.length; i++) for (let j = i + 1; j < ks.length; j++) visit(i, j); };
+
+/**
+ * Union of per-page rule sequences. Only pairs a page reports through
+ * `overlaps(seqIndex, keys, visit(i, j))` (default: all) constrain each
+ * other there: a pair that every page reporting it orders the same way must
+ * keep that order. Free choices put base rules before at-rules, then rule
+ * text, so neither page order nor incidental per-page order changes the
+ * result. A cycle of constraints is broken at its least-constrained rule.
+ * Pages whose reported pairs the result reorders (disputed pairs, broken
+ * cycles) are listed in `violations` by sequence index.
+ */
+function mergeRuleSequences(sequences, isConditional = () => false, overlaps = allPairs) {
   const idOf = new Map();
   const keys = [];
-  const posSum = [];
-  const posCount = [];
-  const pages = new Map();
-  for (const seq of sequences) {
+  const pages = [];
+  sequences.forEach((seq, s) => {
     const last = new Map();
     for (let i = 0; i < seq.length; i++) {
       const k = seq[i];
       let id = idOf.get(k);
-      if (id === undefined) { id = keys.length; idOf.set(k, id); keys.push(k); posSum.push(0); posCount.push(0); }
-      posSum[id] += Math.floor((i * 1e6) / seq.length);
-      posCount[id]++;
+      if (id === undefined) { id = keys.length; idOf.set(k, id); keys.push(k); }
       last.delete(id);
       last.set(id, i);
     }
-    const ids = [...last.keys()];
-    pages.set(ids.join(','), ids);
-  }
+    pages.push([...last.keys()]);
+  });
   const U = keys.length;
-  if (!U) return [];
-  const rank = posSum.map((s, id) => s / posCount[id]);
-  const cmp = (a, b) => rank[a] - rank[b] || (keys[a] < keys[b] ? -1 : keys[a] > keys[b] ? 1 : 0);
+  const out = [];
+  const violations = [];
+  if (!U) return { order: out, violations };
+  const cmp = (a, b) => (keys[a] < keys[b] ? -1 : keys[a] > keys[b] ? 1 : 0);
   const cond = keys.map((k) => isConditional(k));
+  const pagePairs = (s, visit) => {
+    const ids = pages[s];
+    overlaps(s, ids.map((id) => keys[id]), visit);
+  };
 
   // a-before-b on some page: a bit matrix, or row sets past 16k rules
   const W = (U + 31) >>> 5;
@@ -1147,9 +1391,7 @@ function mergeRuleSequences(sequences, isConditional = () => false) {
   const rows = bits ? null : keys.map(() => new Set());
   const mark = (a, b) => { if (bits) bits[a * W + (b >>> 5)] |= 1 << (b & 31); else rows[a].add(b); };
   const before = (a, b) => (bits ? (bits[a * W + (b >>> 5)] >>> (b & 31)) & 1 : rows[a].has(b));
-  for (const ids of pages.values()) {
-    for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) mark(ids[i], ids[j]);
-  }
+  pages.forEach((ids, s) => pagePairs(s, (i, j) => mark(ids[i], ids[j])));
   const succ = keys.map(() => []);
   for (let a = 0; a < U; a++) {
     if (bits) {
@@ -1165,12 +1407,11 @@ function mergeRuleSequences(sequences, isConditional = () => false) {
     } else for (const b2 of rows[a]) if (!before(b2, a)) succ[a].push(b2);
   }
 
-  const out = [];
-  // Cycle break: a base rule if any, fewest unmet constraints, then rank.
+  // Cycle break: fewest unmet constraints, then a base rule, then text.
   const pickBreak = (nodes, indeg) => {
     let best = nodes[0];
     for (const k of nodes) {
-      const d = cond[k] - cond[best] || indeg.get(k) - indeg.get(best) || cmp(k, best);
+      const d = indeg.get(k) - indeg.get(best) || cond[k] - cond[best] || cmp(k, best);
       if (d < 0) best = k;
     }
     return best;
@@ -1233,20 +1474,87 @@ function mergeRuleSequences(sequences, isConditional = () => false) {
     }
   };
   order(keys.map((_, id) => id));
-  return out.map((id) => keys[id]);
+
+  const pos = new Int32Array(U);
+  out.forEach((id, i) => { pos[id] = i; });
+  pages.forEach((ids, s) => {
+    let bad = false;
+    pagePairs(s, (i, j) => { if (pos[ids[i]] > pos[ids[j]]) bad = true; });
+    if (bad) violations.push(s);
+  });
+  return { order: out.map((id) => keys[id]), violations };
 }
 
+/** Above these, merging is skipped: every page keeps its own sheet. */
+const MERGE_MAX_RULES = 16384;
+const MERGE_MAX_PAGE_RULES = 4096;
+
+const familiesMeet = (a, b) => !a.families || !b.families || a.families.some((f) => b.families.includes(f));
+
+/**
+ * Pairs of a page's rules that could override each other: shared families
+ * and, given the page's element signatures, some element both can match.
+ */
+function overlappingRules(profiles, elements, visit) {
+  const n = profiles.length;
+  const seen = new Set();
+  const emit = (i, j) => {
+    if (i > j) [i, j] = [j, i];
+    const k = i * n + j;
+    if (seen.has(k) || !familiesMeet(profiles[i], profiles[j])) return;
+    seen.add(k);
+    visit(i, j);
+  };
+  const anywhere = [];
+  const byKey = new Map();
+  profiles.forEach((p, i) => {
+    if (!elements || !p.subjects) { anywhere.push(i); return; }
+    for (const alt of p.subjects) {
+      const k = alt.classes.length ? '.' + alt.classes[0] : alt.tag;
+      if (!byKey.has(k)) byKey.set(k, []);
+      byKey.get(k).push(i);
+    }
+  });
+  for (const i of anywhere) for (let j = 0; j < n; j++) if (j !== i) emit(i, j);
+  if (!elements) return;
+  for (const el of elements) {
+    const has = new Set(el.classes);
+    const matched = new Set();
+    for (const k of [el.tag, ...el.classes.map((c) => '.' + c)]) {
+      for (const i of byKey.get(k) || []) {
+        if (profiles[i].subjects.some((alt) => (!alt.tag || alt.tag === el.tag) && alt.classes.every((c) => has.has(c)))) matched.add(i);
+      }
+    }
+    const list = [...matched];
+    for (let x = 0; x < list.length; x++) for (let y = x + 1; y < list.length; y++) emit(list[x], list[y]);
+  }
+}
+
+/** blocks: [{ css, elements? }]; elements = htmlElementSignatures of the page. */
 function mergeUtilityKind(blocks) {
   const SEP = '\u0000';
   const keep = [];
   const text = new Map();
-  const sequences = blocks.map((css) => utilityBlockItems(css, keep).map(([layer, rule]) => {
+  const sequences = blocks.map((b) => utilityBlockItems(b.css, keep).map(([layer, rule]) => {
     const key = layer + SEP + cssRuleKey(rule);
     const seen = text.get(key);
     if (seen === undefined || rule < seen) text.set(key, rule);
     return key;
   }));
-  const merged = mergeRuleSequences(sequences, (key) => key.charAt(key.indexOf(SEP) + 1) === '@');
+  if (text.size > MERGE_MAX_RULES || sequences.some((s) => s.length > MERGE_MAX_PAGE_RULES)) {
+    return { css: '', violations: blocks.map((_, i) => i) };
+  }
+  const profiles = new Map();
+  const profileOf = (key) => {
+    let p = profiles.get(key);
+    if (!p) profiles.set(key, (p = ruleProfile(text.get(key))));
+    return p;
+  };
+  const { order: merged, violations } = mergeRuleSequences(
+    sequences,
+    (key) => key.charAt(key.indexOf(SEP) + 1) === '@',
+    (s, ks, visit) => overlappingRules(ks.map(profileOf), blocks[s].elements, visit)
+  );
   const groups = [];
   for (const key of merged) {
     const layer = key.slice(0, key.indexOf(SEP));
@@ -1256,20 +1564,45 @@ function mergeUtilityKind(blocks) {
     else groups.push({ layer, rules: [rule] });
   }
   const notices = [...new Set(keep.map((c) => c.trim()))].sort();
-  return [...notices, ...groups.map((g) => (g.layer
+  const css = [...notices, ...groups.map((g) => (g.layer
     ? `@layer ${g.layer} {\n${g.rules.join('\n\n')}\n}`
     : g.rules.join('\n\n')))].join('\n\n');
+  return { css, violations };
 }
 
-/** One deduped, deterministic sheet from every page's utility blocks (critical first). */
-function mergeUtilityCssBlocks(allBlocks) {
-  const critical = [];
-  const main = [];
-  for (const b of allBlocks) (b.kind === 'critical' ? critical : main).push(b.css);
+/**
+ * One deduped, deterministic sheet from every page's utility blocks
+ * ({ kind, css, page }; critical first). `elementsOf(page)`: the page's
+ * htmlElementSignatures, narrowing which rule pairs must keep its order.
+ * `fallbackPages`: pages the shared order can't serve, which keep their own
+ * blocks inline after it.
+ */
+function mergeUtilityCss(allBlocks, { elementsOf = () => undefined } = {}) {
+  const fallbackPages = new Set();
   const parts = [];
-  if (critical.length) parts.push('/* manifest utilities: critical */\n', mergeUtilityKind(critical));
-  if (main.length) parts.push('/* manifest utilities */\n', mergeUtilityKind(main));
-  return parts.join('\n');
+  for (const kind of ['critical', 'main']) {
+    const blocks = allBlocks.filter((b) => (b.kind === 'critical') === (kind === 'critical'));
+    if (!blocks.length) continue;
+    const { css, violations } = mergeUtilityKind(blocks.map((b) => ({ css: b.css, elements: elementsOf(b.page) })));
+    for (const i of violations) fallbackPages.add(blocks[i].page);
+    if (css) parts.push(kind === 'critical' ? '/* manifest utilities: critical */\n' : '/* manifest utilities */\n', css);
+  }
+  return { css: parts.join('\n'), fallbackPages };
+}
+
+function mergeUtilityCssBlocks(allBlocks) {
+  return mergeUtilityCss(allBlocks).css;
+}
+
+const PAGE_UTILITIES_RE = /<style\b[^>]*\bdata-mnfst-page-utilities\b[^>]*>[\s\S]*?<\/style>\n?/gi;
+
+/** A fallback page's own utility blocks, inline after the shared sheet; prior copies are replaced. */
+function applyPageUtilities(html, blocks) {
+  const out = html.replace(PAGE_UTILITIES_RE, '');
+  const ordered = [...blocks.filter((b) => b.kind === 'critical'), ...blocks.filter((b) => b.kind !== 'critical')];
+  if (!ordered.length) return out;
+  const tag = `<style data-mnfst-page-utilities>\n${ordered.map((b) => b.css).join('\n')}\n</style>\n`;
+  return out.replace(/<\/head>/i, (m) => tag + m);
 }
 
 /** Root-absolute path for prerender bundles (same URL from every page depth; supports manifest:router-base). */
@@ -4449,6 +4782,10 @@ export {
   extractUtilityStyleBlocks,
   injectBeforeHeadClose,
   mergeUtilityCssBlocks,
+  mergeUtilityCss,
+  applyPageUtilities,
+  ruleProfile,
+  htmlElementSignatures,
   mergeRuleSequences,
   cssRuleKey,
   splitCssStatements,
