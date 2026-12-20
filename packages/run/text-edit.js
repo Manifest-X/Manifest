@@ -11,7 +11,7 @@
   var SIMPLE_EXPR = /^\s*\$?[\w$]+(\??\.[\w$]+|\[\d+\])*\s*$/;
   var MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   var OPT = MAC ? '⌥' : 'Alt', ALT = MAC ? '⌥' : 'Alt+', SHIFT = MAC ? '⇧' : 'Shift+';
-  var barHidden = false, active = null, hover = null, quiet = {}, mode = false, altDown = 0, passing = false, once = false, host, root, menu, toastEl, toastTimer = 0;
+  var barHidden = false, active = null, hover = null, quiet = {}, mode = false, altDown = 0, passing = false, host, root, menu, toastEl, toastTimer = 0;
 
   function store(k, v) { try { if (v === undefined) return JSON.parse(localStorage.getItem('preview-edit:' + k)); localStorage.setItem('preview-edit:' + k, JSON.stringify(v)); } catch (e) { } }
   function session(k, v) { try { if (v === undefined) return JSON.parse(sessionStorage.getItem('preview-edit:' + k)); sessionStorage.setItem('preview-edit:' + k, JSON.stringify(v)); } catch (e) { } }
@@ -172,11 +172,7 @@
       if (L) { if (L.cache) delete L.cache[res.component]; if (L._raw) delete L._raw[res.component]; }
     }
   }
-  function changed(before, after) {
-    for (var i = 0; i < before.length; i++) if (before[i] !== after[i]) return { from: before[i].trim(), to: after[i].trim() };
-    return { from: '', to: '' };
-  }
-  function remember(entry) { var h = session('history') || []; h.push(entry); session('history', h.slice(-20)); render(); }
+  function remember(entry) { var h = session('history') || []; h.push(entry); session('history', h.slice(-20)); session('redo', []); render(); }
 
   function commit() {
     var a = end(), after = texts(a.el);
@@ -196,31 +192,34 @@
     post('/__edit/text', body).then(function (res) {
       if (res.status === 'written') {
         applied(res, body);
-        var c = changed(a.before, after);
-        remember({ body: body, label: res.file, line: res.line, from: c.from, to: c.to });
+        remember({ body: body, label: res.file });
         if (sourceSetting() === 'save') toast('Saved to ' + res.file, false, { label: 'Open', fn: function () { openFile(res.file, res.line); } });
       } else if (res.status !== 'noop') fail(res.reason || 'Not saved.');
     }, function (e) { fail(serverError(e)); });
   }
 
-  function undo(index) {
-    var h = session('history') || [];
-    if (index == null) index = h.length - 1;
-    var entry = h[index];
-    if (!entry) { toast('Nothing to undo.'); return; }
-    var done = function () { h.splice(index, 1); session('history', h); render(); toast('Undid the change to ' + entry.label); };
+  // Undo (back) or redo the latest change, moving it to the other stack.
+  function step(back) {
+    var from = session(back ? 'history' : 'redo') || [], entry = from[from.length - 1], verb = back ? 'undo' : 'redo';
+    if (!entry) { toast('Nothing to ' + verb + '.'); return; }
+    var done = function () {
+      from.pop(); session(back ? 'history' : 'redo', from);
+      var to = session(back ? 'redo' : 'history') || []; to.push(entry); session(back ? 'redo' : 'history', to.slice(-20));
+      if (menu.hidden) toast((back ? 'Undid' : 'Redid') + ' the change to ' + entry.label); else render();
+    };
+    var failed = function (why) { toast('Couldn\'t ' + verb + ': ' + why, true); };
     if (entry.cloud) {
-      cloudSave(document.body, entry.cloud, entry.from).then(done, function (e) { toast('Couldn\'t undo: ' + ((e && e.message) || 'the cloud update failed') + '.', true); });
+      cloudSave(document.body, entry.cloud, back ? entry.from : entry.to).then(done, function (e) { failed((e && e.message) || 'the cloud update failed.'); });
       return;
     }
-    var b = entry.body, rev = { page: b.page, tag: b.tag, before: b.after, after: b.before, nth: b.nth, count: b.count };
-    post('/__edit/text', rev).then(function (res) {
-      if (res.status !== 'written' && res.status !== 'noop') { toast('Couldn\'t undo: ' + (res.reason || 'not saved'), true); return; }
-      var k = key(b.after);
-      document.querySelectorAll(b.tag).forEach(function (n) { if (key(texts(n)) === k) setTexts(n, b.before); });
-      if (res.status === 'written') applied(res, rev);
+    var b = entry.body, req = back ? { page: b.page, tag: b.tag, before: b.after, after: b.before, nth: b.nth, count: b.count } : b;
+    post('/__edit/text', req).then(function (res) {
+      if (res.status !== 'written' && res.status !== 'noop') { failed(res.reason || 'not saved.'); return; }
+      var k = key(req.before);
+      document.querySelectorAll(req.tag).forEach(function (n) { if (key(texts(n)) === k) setTexts(n, req.after); });
+      if (res.status === 'written') applied(res, req);
       done();
-    }, function (e) { toast(serverError(e).replace('Not saved', 'Couldn\'t undo'), true); });
+    }, function (e) { toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
   }
 
   function ownWrite(e) {
@@ -238,6 +237,7 @@
     pencil: '<path d="M21.17 6.81a1 1 0 0 0-3.99-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z"/><path d="m15 5 4 4"/>',
     dots: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
     undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>',
+    redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/>',
     open: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'
   };
   function svg(name, size) { return '<svg viewBox="0 0 24 24" width="' + (size || 16) + '" height="' + (size || 16) + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON[name] + '</svg>'; }
@@ -246,7 +246,7 @@
     ':host([data-scheme=dark]) .wrap{--bg:rgba(30,30,33,.92);--line:rgba(255,255,255,.12);--fg:#a1a1aa;--strong:#fafafa;--on:rgba(255,255,255,.14);--hover:rgba(255,255,255,.07);--mute:#8b8b94;--err:#f97066;--shadow:0 8px 28px rgba(0,0,0,.5),0 1px 3px rgba(0,0,0,.4)}' +
     '*{box-sizing:border-box}' +
     '.bar{display:flex;align-items:center;gap:2px;padding:4px;border-radius:999px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}' +
-    'button{all:unset;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:999px;color:var(--fg);cursor:pointer}' +
+    'button{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:999px;color:var(--fg);cursor:pointer}' +
     'button:hover{background:var(--hover);color:var(--strong)}button[aria-pressed=true]{background:var(--on);color:var(--strong)}button:focus-visible{outline:2px solid var(--mute);outline-offset:1px}' +
     '.sep{width:1px;height:18px;background:var(--line);margin:0 3px}' +
     '.menu{position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);width:340px;max-height:min(70vh,560px);overflow:auto;padding:6px;border-radius:12px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);color:var(--fg)}' +
@@ -254,11 +254,8 @@
     '.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 8px;border-radius:8px;color:var(--strong);min-height:32px}' +
     '.menu button.row{width:100%;height:auto}.menu button.row[disabled]{opacity:.45;cursor:default;background:none}' +
     '.seg{display:flex;gap:2px;padding:2px;border-radius:8px;background:var(--hover)}.seg button{width:auto;height:24px;padding:0 8px;border-radius:6px;font-size:12px}' +
-    '.change{display:flex;align-items:center;gap:4px;padding:4px 4px 4px 8px;border-radius:8px}.change:hover{background:var(--hover)}' +
-    '.change .what{flex:1;min-width:0}.change .file{display:block;color:var(--strong);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
-    '.change .diff{display:block;font-size:12px;color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.change button{width:28px;height:28px;flex:none}' +
     '.empty{padding:6px 8px;color:var(--mute)}' +
-    '.head{display:flex;align-items:center;gap:8px;padding:6px 6px 8px 8px;margin-bottom:2px;border-bottom:1px solid var(--line)}.head strong{flex:1;font-weight:600;color:var(--strong)}' +
+    '.head{display:flex;align-items:center;gap:8px;padding:6px 6px 8px 8px;margin-bottom:2px;border-bottom:1px solid var(--line)}.head strong{font-weight:600;color:var(--strong)}.head .grow{flex:1}.head button{width:26px;height:26px;border-radius:6px}.head button[disabled]{opacity:.35;cursor:default;background:none;color:var(--fg)}' +
     '.head a{all:unset;display:inline-flex;align-items:center;gap:3px;height:24px;padding:0 7px;border-radius:6px;font-size:12px;color:var(--fg);cursor:pointer}.head a:hover{background:var(--hover);color:var(--strong)}.head a:focus-visible{outline:2px solid var(--mute)}' +
     '.keys{display:flex;flex-wrap:wrap;gap:4px 12px;padding:2px 8px 6px;font-size:12px;color:var(--mute)}.keys span{display:inline-flex;align-items:center;gap:5px}' +
     'kbd{font:11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;padding:3px 5px;border-radius:5px;border:1px solid var(--line);color:var(--fg);white-space:nowrap}' +
@@ -284,14 +281,13 @@
     root.addEventListener('mousedown', function (e) { if (e.target.closest('.toast button')) e.preventDefault(); });
     root.addEventListener('click', function (e) {
       var b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
-      var act = b.getAttribute('data-act'), i = b.hasAttribute('data-i') ? +b.getAttribute('data-i') : NaN;
+      var act = b.getAttribute('data-act');
       if (act === 'preview') setMode(false);
       else if (act === 'edit') setMode(true);
       else if (act === 'menu') openMenu(menu.hidden);
       else if (act === 'mode') setMode(!mode);
-      else if (act === 'once') { once = true; toast(mode ? 'Your next click uses the page.' : 'Click any text to edit it.', false, null, true); }
-      else if (act === 'undo') undo(isNaN(i) ? null : i);
-      else if (act === 'open') { var h = session('history') || []; if (h[i]) openFile(h[i].label, h[i].line); }
+      else if (act === 'undo') step(true);
+      else if (act === 'redo') step(false);
       else if (act === 'hide') { openMenu(false); setHidden(true); }
       else if (act === 'start') { store('startInEdit', !store('startInEdit')); render(); }
       else if (act === 'source') { store('source', b.getAttribute('data-v')); render(); }
@@ -341,48 +337,27 @@
     return paint.getImageData(0, 0, 1, 1).data;
   }
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
-  function clip(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
-  // The differing middle of two texts, with a word of context.
-  function diffText(a, b) {
-    a = String(a || ''); b = String(b || '');
-    var i = 0, j = 0;
-    while (i < a.length && i < b.length && a[i] === b[i]) i++;
-    while (j < a.length - i && j < b.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
-    var from = i > 0 ? a.lastIndexOf(' ', i - 1) + 1 : 0;
-    var cut = function (s) { var end = s.length - j, k = s.indexOf(' ', end); return k < 0 ? s.length : k; };
-    var part = function (s) { var e = cut(s); return (from > 0 ? '…' : '') + clip(s.slice(from, e), 26) + (e < s.length ? '…' : ''); };
-    return part(a) + ' → ' + part(b);
-  }
   function render() {
     root.querySelector('[data-act=preview]').setAttribute('aria-pressed', String(!mode));
     root.querySelector('[data-act=edit]').setAttribute('aria-pressed', String(mode));
     if (menu.hidden) return;
-    var h = session('history') || [], src = sourceSetting(), changes = '';
-    for (var i = h.length - 1; i >= 0 && i >= h.length - 10; i--) {
-      var e = h[i];
-      changes += '<div class="change"><span class="what"><span class="file">' + esc(e.label) + (e.line ? ':' + e.line : '') + '</span>' +
-        '<span class="diff">' + esc(diffText(e.from, e.to)) + '</span></span>' +
-        (e.cloud ? '' : '<button data-act="open" data-i="' + i + '" aria-label="Open in editor" title="Open in editor">' + svg('open', 14) + '</button>') +
-        '<button data-act="undo" data-i="' + i + '" aria-label="Undo this change" title="Undo this change">' + svg('undo', 14) + '</button></div>';
-    }
+    var src = sourceSetting(), canUndo = (session('history') || []).length, canRedo = (session('redo') || []).length;
     var seg = function (v, label) { return '<button data-act="source" data-v="' + v + '" aria-pressed="' + (src === v) + '">' + label + '</button>'; };
-    var head = '<div class="head">' + LOGO + '<strong>Manifest</strong>' +
-      '<a href="' + DOCS + '" target="_blank" rel="noopener">Docs</a>' +
-      '<a href="' + esc(DASH) + '" target="_blank" rel="noopener">Dashboard</a></div>';
-    var action = function (act, label, keys, off) { return '<button class="row" role="menuitem" data-act="' + act + '"' + (off ? ' disabled' : '') + '><span>' + label + '</span><kbd>' + keys + '</kbd></button>'; };
     var key = function (keys, label) { return '<span><kbd>' + keys + '</kbd>' + label + '</span>'; };
-    menu.innerHTML = head +
-      '<h4>Changes this session</h4>' + (changes || '<div class="empty">No changes yet.</div>') +
-      '<h4>Actions</h4>' +
-      action('mode', mode ? 'Switch to preview' : 'Switch to edit', 'Tap ' + OPT) +
-      action('once', mode ? 'Use the page for one click' : 'Edit one text', OPT + ' + click') +
-      action('undo', 'Undo the last change', ALT + 'Z', !h.length) +
-      action('hide', 'Hide this bar', ALT + SHIFT + 'H') +
-      '<h4>While editing text</h4>' +
-      '<div class="keys">' + key('Enter', 'Save') + key('Esc', 'Cancel') + key('Tab', 'Next') + key(SHIFT + 'Tab', 'Previous') + '</div>' +
+    menu.innerHTML =
+      '<div class="head">' + LOGO + '<strong>Manifest</strong>' +
+      '<button data-act="undo" aria-label="Undo" title="Undo (' + ALT + 'Z)"' + (canUndo ? '' : ' disabled') + '>' + svg('undo', 15) + '</button>' +
+      '<button data-act="redo" aria-label="Redo" title="Redo (' + ALT + SHIFT + 'Z)"' + (canRedo ? '' : ' disabled') + '>' + svg('redo', 15) + '</button>' +
+      '<span class="grow"></span>' +
+      '<a href="' + DOCS + '" target="_blank" rel="noopener">Docs</a>' +
+      '<a href="' + esc(DASH) + '" target="_blank" rel="noopener">Dashboard</a></div>' +
+      '<h4>Shortcuts</h4>' +
+      '<div class="keys">' + key('Tap ' + OPT, 'Switch mode') + key(OPT + ' click', 'Use the page') + key('Enter', 'Save') + key('Esc', 'Cancel') +
+      key('Tab', 'Next') + key(SHIFT + 'Tab', 'Previous') + key(ALT + 'Z', 'Undo') + key(ALT + SHIFT + 'Z', 'Redo') + '</div>' +
       '<h4>Options</h4>' +
       '<div class="row"><span>Show source file</span><span class="seg" role="group" aria-label="Show source file">' + seg('none', 'Never') + seg('select', 'On select') + seg('save', 'On save') + '</span></div>' +
       '<button class="row" role="menuitemcheckbox" aria-checked="' + !!store('startInEdit') + '" data-act="start"><span>Start in edit mode</span><span>' + (store('startInEdit') ? '✓' : '') + '</span></button>' +
+      '<button class="row" role="menuitem" data-act="hide"><span>Hide this bar</span><kbd>' + ALT + SHIFT + 'H</kbd></button>' +
       '<div class="note">Edits save to the project\'s files. To turn this off for a project, start the dev server with <code>--no-text-edit</code>.</div>';
   }
   function openMenu(open) {
@@ -404,7 +379,6 @@
   }
   function setMode(on) {
     mode = on;
-    if (once) { once = false; hideToast(); }
     if (!on) { if (active) commit(); setHover(null); }
     session('mode', on);
     render();
@@ -419,8 +393,7 @@
   // Input. Holding Option/Alt flips the mode for one click: use the page while editing, or edit once while previewing.
   function isAlt(e) { return e.key === 'Alt' || e.code === 'AltLeft' || e.code === 'AltRight' || e.keyCode === 18; }
   function flipped(e) { return e.altKey && !e.metaKey && !e.ctrlKey; }
-  function editing(e) { return !barHidden && (mode !== (flipped(e) || once)); }
-  function spend() { if (once) { once = false; hideToast(); } }
+  function editing(e) { return !barHidden && (mode !== flipped(e)); }
   function typingIn(t) { return t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)); }
 
   document.addEventListener('keydown', function (e) {
@@ -439,8 +412,8 @@
       return;
     }
     if (barHidden) return;
-    if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === 'KeyZ' && !typingIn(e.target)) { e.preventDefault(); undo(); }
-    else if (e.key === 'Escape' && once) spend();
+    if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === 'KeyZ' && !typingIn(e.target)) { e.preventDefault(); step(true); }
+    else if (e.altKey && !e.metaKey && !e.ctrlKey && e.shiftKey && e.code === 'KeyZ' && !typingIn(e.target)) { e.preventDefault(); step(false); }
     else if (e.key === 'Escape' && !menu.hidden) openMenu(false);
     else if (e.key === 'Escape' && mode) setMode(false);
   }, true);
@@ -459,7 +432,6 @@
     var el = leafAt(e.target);
     if (!el) return;
     e.preventDefault(); e.stopPropagation();
-    spend();
     begin(el, e.clientX, e.clientY);
   }, true);
   document.addEventListener('click', function (e) {
@@ -473,7 +445,6 @@
       try { e.target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, view: window, clientX: e.clientX, clientY: e.clientY, screenX: e.screenX, screenY: e.screenY, button: 0 })); }
       finally { passing = false; }
     }
-    spend();
   }, true);
   document.addEventListener('mousemove', function (e) { setHover(editing(e) && !active && e.target !== host ? leafAt(e.target) : null); }, true);
   document.addEventListener('focusout', function (e) { if (active && e.target === active.el) commit(); }, true);
