@@ -4,7 +4,7 @@
 
 import { readFileSync, readSync, mkdirSync, writeFileSync, appendFileSync, existsSync, rmSync, statSync, readdirSync, cpSync, unlinkSync, renameSync, linkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { join, resolve, dirname, relative, basename, sep, delimiter } from 'node:path';
+import { join, resolve, dirname, relative, basename, sep, delimiter, isAbsolute } from 'node:path';
 import { createServer } from 'node:http';
 import { cpus, hostname } from 'node:os';
 import { createRequire } from 'node:module';
@@ -751,13 +751,15 @@ function authorTailwindCss(html) {
  * CLI entry CSS, mirroring the live engine: author blocks, then Manifest's variants
  * (live appends them last); an author's dark wins. Author `@import`s replace the default.
  */
-function buildTailwindCliInput({ importPath = 'tailwindcss', inputCss = '', indexHtml = '' } = {}) {
+function buildTailwindCliInput({ importPath = 'tailwindcss', inputCss = '', indexHtml = '', excludeSources = [] } = {}) {
   let author = authorTailwindCss(indexHtml);
   const custom = importPath !== 'tailwindcss';
   if (custom) author = author.replace(/@import\s(?:"[^"]*"|'[^']*'|[^;"'])*;/g, '').trim();
   const lines = [];
   if (custom || !/@import\s/.test(author)) lines.push(`@import ${JSON.stringify(importPath)};`);
   if (author) lines.push(author);
+  // v4 auto-detects sources (gitignore only); never scan render output or caches
+  for (const dir of excludeSources) lines.push(`@source not ${JSON.stringify('./' + dir)};`);
   lines.push(...TAILWIND_CUSTOM_VARIANTS);
   if (!AUTHOR_DARK_RE.test(author) && !AUTHOR_DARK_RE.test(stripCssComments(inputCss))) lines.push(TAILWIND_DARK_VARIANT);
   return lines.join('\n') + '\n';
@@ -789,29 +791,17 @@ function runTailwindCliForPrerender(rootDir, outputDir, pre, roots = globalModul
     if (!existsSync(userPath)) userPath = null;
   }
   const inputPath = join(rootDir, `.mnfst-prerender-tailwind-input.${process.pid}-${Math.random().toString(36).slice(2, 8)}.css`);
+  const outRel = relative(rootDir, outputDir).split(sep).join('/');
+  const excludeSources = ['.mnfst-cache', 'dist'];
+  if (outRel && !outRel.startsWith('..') && !isAbsolute(outRel)) excludeSources.unshift(outRel);
   writeFileSync(inputPath, buildTailwindCliInput({
+    excludeSources,
     importPath: userPath ? './' + relative(rootDir, userPath).split(sep).join('/') : 'tailwindcss',
     inputCss: userPath ? readFileSync(userPath, 'utf8') : '',
     indexHtml: readFileSync(join(rootDir, 'index.html'), 'utf8'),
   }), 'utf8');
 
-  const outputBasename = basename(outputDir);
-  const contentGlobs = [
-    '**/*.html',
-    '!**/node_modules/**',
-    '!**/dist/**',
-    `!**/${outputBasename}/**`,
-  ];
-
-  const args = [
-    '-i',
-    inputPath,
-    '-o',
-    outCss,
-  ];
-  for (const g of contentGlobs) {
-    args.push('--content', g);
-  }
+  const args = ['-i', inputPath, '-o', outCss];
 
   process.stdout.write('prerender: compiling Tailwind CSS (this may take a minute)...\n');
   const run = tailwindCliCommand(tailwind, args);

@@ -36,7 +36,7 @@ beforeAll(async () => {
 
 afterEach(() => vi.restoreAllMocks())
 
-const cmp = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0 }
+const cmp = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return typeof a[i] === 'string' ? (a[i] < b[i] ? -1 : 1) : a[i] - b[i]; return 0 }
 const order = (css, needles) => needles.map(n => { const i = css.indexOf(n); expect(i, n).toBeGreaterThan(-1); return i })
 const ascending = (xs) => xs.every((x, i) => i === 0 || xs[i - 1] < x)
 
@@ -116,7 +116,7 @@ describe('order keys', () => {
 
     it('keys are uniform, sorted, and carry each at-rule variant\'s order', () => {
         const entries = compiler.generateKeyedUtilities(THEME, ALL)
-        expect(new Set(entries.map(e => e.key.length))).toEqual(new Set([9]))
+        expect(new Set(entries.map(e => e.key.length))).toEqual(new Set([16]))
         expect(entries.every((e, i) => i === 0 || cmp(entries[i - 1].key, e.key) <= 0)).toBe(true)
         const key = (needle) => entries.find(e => e.rule.includes(needle)).key
         const BP = 10e7, NO = -1e9

@@ -1156,7 +1156,7 @@ function isDevHostname(host) {
 
 // Fetch theme content from CSS files
 TailwindCompiler.prototype.fetchThemeContent = async function () {
-    const themeContents = new Set();
+    const contents = [];
     const fetchPromises = [];
 
     // If we haven't discovered CSS files yet, do it now
@@ -1164,8 +1164,10 @@ TailwindCompiler.prototype.fetchThemeContent = async function () {
         this.discoverCssFiles();
     }
 
-    // Process all files concurrently
+    // Process all files concurrently; results keep stylesheet order, not arrival order
+    let index = -1;
     for (const source of this.cssFiles) {
+        const slot = ++index;
         const fetchPromise = (async () => {
             try {
                 let content = '';
@@ -1233,7 +1235,7 @@ TailwindCompiler.prototype.fetchThemeContent = async function () {
                 }
 
                 if (content) {
-                    themeContents.add(content);
+                    contents[slot] = content;
                 }
             } catch (error) {
                 console.warn(`Error fetching CSS from ${source}:`, error);
@@ -1244,6 +1246,7 @@ TailwindCompiler.prototype.fetchThemeContent = async function () {
 
     // Wait for all fetches to complete
     await Promise.all(fetchPromises);
+    const themeContents = new Set(contents.filter(Boolean));
 
     // Order-free identity (fetches land in any order) for "theme unchanged" checks
     this.lastThemeKey = Array.from(themeContents).sort().join('\n');
@@ -2008,7 +2011,10 @@ TailwindCompiler.prototype.generateUtilitiesFromVars = function (cssText, usedDa
         // Optional: raw rules + their full-regen order keys (incremental apply places deltas by them)
         const rulesOut = usedData.rulesOut, keysOut = usedData.keysOut;
         let slot = null;
-        const emit = (rule, sub, order) => { out.push({ rule, key: ruleKey(rule, order, slot.concat(slot[3] ? 2 : sub)) }); }; // opacity rules order by discovery
+        const emit = (rule, sub, order, parsed, cls) => {
+            const tail = [sub].concat(parsed ? this.selectorVariantOrder(parsed.variants) : BASE_TAIL, [cls]);
+            out.push({ rule, key: ruleKey(rule, order, slot.concat(tail)) });
+        };
 
         if (variables.size === 0) {
             return '';
@@ -2033,7 +2039,7 @@ TailwindCompiler.prototype.generateUtilitiesFromVars = function (cssText, usedDa
             if (usedClasses.includes(baseClass)) {
                 const rule = `.${escapeClassName(baseClass)} { ${css} }`;
                 if (!generatedRules.has(rule)) {
-                    emit(rule, 0);
+                    emit(rule, 0, undefined, null, baseClass);
                     generatedRules.add(rule);
                 }
             }
@@ -2044,7 +2050,7 @@ TailwindCompiler.prototype.generateUtilitiesFromVars = function (cssText, usedDa
                     css + ' !important';
                 const rule = `.${escapeClassName('!' + baseClass)} { ${importantCss} }`;
                 if (!generatedRules.has(rule)) {
-                    emit(rule, 1);
+                    emit(rule, 1, undefined, null, '!' + baseClass);
                     generatedRules.add(rule);
                 }
             }
@@ -2114,7 +2120,7 @@ TailwindCompiler.prototype.generateUtilitiesFromVars = function (cssText, usedDa
                 const finalRule = hasMediaQuery ? wrapAtRules(atRules, rule) : rule;
 
                 if (!generatedRules.has(finalRule)) {
-                    emit(finalRule, 2, atRuleOrder(parsed.variants));
+                    emit(finalRule, 2, atRuleOrder(parsed.variants), parsed, variantClass);
                     generatedRules.add(finalRule);
                 }
             }
@@ -2123,10 +2129,8 @@ TailwindCompiler.prototype.generateUtilitiesFromVars = function (cssText, usedDa
         // Every generated class ends in its variable's suffix: skip variables no used class mentions
         const usedBases = usedClasses.map(cls => this.parseClassName(cls).baseClass);
 
-        // Generate utilities based on variable prefix
-        let vi = -1;
-        for (const [varName, varValue] of variables.entries()) {
-            vi++;
+        // Generate utilities based on variable prefix; order comes from the key, not variable order
+        for (const [varName] of variables.entries()) {
             if (!varName.match(this.regexPatterns.tailwindPrefix)) {
                 continue;
             }
@@ -2139,8 +2143,7 @@ TailwindCompiler.prototype.generateUtilitiesFromVars = function (cssText, usedDa
 
             if (generator) {
                 const utilityPairs = generator(suffix, value);
-                for (let pi = 0; pi < utilityPairs.length; pi++) {
-                    const [className, css] = utilityPairs[pi];
+                for (const [className, css] of utilityPairs) {
                     // Check if this specific utility class is actually used (including variants and important)
                     const isUsed = usedClasses.some(cls => {
                         // Parse the class to extract the base utility name
@@ -2153,7 +2156,7 @@ TailwindCompiler.prototype.generateUtilitiesFromVars = function (cssText, usedDa
                             (baseClass.startsWith('!') && baseClass.slice(1) === className);
                     });
                     if (isUsed) {
-                        slot = [0, vi, pi, 0];
+                        slot = utilitySlot(0, css, className);
                         generateUtility(className, css);
                     }
 
@@ -2185,7 +2188,7 @@ TailwindCompiler.prototype.generateUtilitiesFromVars = function (cssText, usedDa
                         const opacity = opacityBaseClass.split('/')[1];
                         const opacityValue = `color-mix(in oklch, ${value} ${opacity}%, transparent)`;
                         const opacityCss = css.replace(value, opacityValue);
-                        slot = [0, vi, pi, 1];
+                        slot = utilitySlot(0, opacityCss, opacityBaseClass);
                         generateUtility(opacityBaseClass, opacityCss);
                     }
                 }
@@ -2281,7 +2284,75 @@ function atRuleOrder(variants) {
     return [0, 1, 2].map(i => i < orders.length ? orders[i] : NO_RANK);
 }
 
-// Full order key: [at-rule, o1, o2, o3, section, var/entry, pair/array, opacity, sub]
+// ---- Utility order (Tailwind v4: property order, then more declarations first, then candidate name) ----
+// Tailwind v4's property order (tailwindcss/dist/lib.mjs); tests/utilities-stable-order.test.js checks it
+const TAILWIND_PROPERTY_ORDER = 'container-type pointer-events visibility position inset inset-inline inset-block inset-inline-start inset-inline-end inset-block-start inset-block-end top right bottom left isolation z-index order grid-column grid-column-start grid-column-end grid-row grid-row-start grid-row-end float clear --tw-container-component margin margin-inline margin-block margin-inline-start margin-inline-end margin-block-start margin-block-end margin-top margin-right margin-bottom margin-left box-sizing display field-sizing aspect-ratio height max-height min-height width max-width min-width flex flex-shrink flex-grow flex-basis table-layout caption-side border-collapse border-spacing transform-origin translate --tw-translate-x --tw-translate-y --tw-translate-z scale --tw-scale-x --tw-scale-y --tw-scale-z rotate --tw-rotate-x --tw-rotate-y --tw-rotate-z --tw-skew-x --tw-skew-y transform zoom animation cursor touch-action --tw-pan-x --tw-pan-y --tw-pinch-zoom resize scroll-snap-type --tw-scroll-snap-strictness scroll-snap-align scroll-snap-stop scroll-margin scroll-margin-inline scroll-margin-block scroll-margin-inline-start scroll-margin-inline-end scroll-margin-block-start scroll-margin-block-end scroll-margin-top scroll-margin-right scroll-margin-bottom scroll-margin-left scroll-padding scroll-padding-inline scroll-padding-block scroll-padding-inline-start scroll-padding-inline-end scroll-padding-block-start scroll-padding-block-end scroll-padding-top scroll-padding-right scroll-padding-bottom scroll-padding-left scrollbar-width scrollbar-color scrollbar-gutter list-style-position list-style-type list-style-image appearance columns break-before break-inside break-after grid-auto-columns grid-auto-flow grid-auto-rows grid-template-columns grid-template-rows flex-direction flex-wrap place-content place-items align-content align-items justify-content justify-items gap column-gap row-gap --tw-space-x-reverse --tw-space-y-reverse divide-x-width divide-y-width --tw-divide-y-reverse divide-style divide-color place-self align-self justify-self overflow overflow-x overflow-y overscroll-behavior overscroll-behavior-x overscroll-behavior-y scroll-behavior border-radius border-start-radius border-end-radius border-top-radius border-right-radius border-bottom-radius border-left-radius border-start-start-radius border-start-end-radius border-end-end-radius border-end-start-radius border-top-left-radius border-top-right-radius border-bottom-right-radius border-bottom-left-radius border-width border-inline-width border-block-width border-inline-start-width border-inline-end-width border-block-start-width border-block-end-width border-top-width border-right-width border-bottom-width border-left-width border-style border-inline-style border-block-style border-inline-start-style border-inline-end-style border-block-start-style border-block-end-style border-top-style border-right-style border-bottom-style border-left-style border-color border-inline-color border-block-color border-inline-start-color border-inline-end-color border-block-start-color border-block-end-color border-top-color border-right-color border-bottom-color border-left-color background-color background-image --tw-gradient-position --tw-gradient-stops --tw-gradient-via-stops --tw-gradient-from --tw-gradient-from-position --tw-gradient-via --tw-gradient-via-position --tw-gradient-to --tw-gradient-to-position mask-image --tw-mask-top --tw-mask-top-from-color --tw-mask-top-from-position --tw-mask-top-to-color --tw-mask-top-to-position --tw-mask-right --tw-mask-right-from-color --tw-mask-right-from-position --tw-mask-right-to-color --tw-mask-right-to-position --tw-mask-bottom --tw-mask-bottom-from-color --tw-mask-bottom-from-position --tw-mask-bottom-to-color --tw-mask-bottom-to-position --tw-mask-left --tw-mask-left-from-color --tw-mask-left-from-position --tw-mask-left-to-color --tw-mask-left-to-position --tw-mask-linear --tw-mask-linear-position --tw-mask-linear-from-color --tw-mask-linear-from-position --tw-mask-linear-to-color --tw-mask-linear-to-position --tw-mask-radial --tw-mask-radial-shape --tw-mask-radial-size --tw-mask-radial-position --tw-mask-radial-from-color --tw-mask-radial-from-position --tw-mask-radial-to-color --tw-mask-radial-to-position --tw-mask-conic --tw-mask-conic-position --tw-mask-conic-from-color --tw-mask-conic-from-position --tw-mask-conic-to-color --tw-mask-conic-to-position box-decoration-break background-size background-attachment background-clip background-position background-repeat background-origin mask-composite mask-mode mask-type mask-size mask-clip mask-position mask-repeat mask-origin fill stroke stroke-width object-fit object-position padding padding-inline padding-block padding-inline-start padding-inline-end padding-block-start padding-block-end padding-top padding-right padding-bottom padding-left text-align text-indent vertical-align font-family font-feature-settings font-size line-height font-weight letter-spacing text-wrap overflow-wrap word-break text-overflow hyphens white-space tab-size color text-transform font-style font-stretch font-variant-numeric text-decoration-line text-decoration-color text-decoration-style text-decoration-thickness text-underline-offset -webkit-font-smoothing placeholder-color caret-color accent-color color-scheme opacity background-blend-mode mix-blend-mode box-shadow --tw-shadow --tw-shadow-color --tw-ring-shadow --tw-ring-color --tw-inset-shadow --tw-inset-shadow-color --tw-inset-ring-shadow --tw-inset-ring-color --tw-ring-offset-width --tw-ring-offset-color outline outline-width outline-offset outline-color --tw-blur --tw-brightness --tw-contrast --tw-drop-shadow --tw-grayscale --tw-hue-rotate --tw-invert --tw-saturate --tw-sepia filter --tw-backdrop-blur --tw-backdrop-brightness --tw-backdrop-contrast --tw-backdrop-grayscale --tw-backdrop-hue-rotate --tw-backdrop-invert --tw-backdrop-opacity --tw-backdrop-saturate --tw-backdrop-sepia backdrop-filter transition-property transition-behavior transition-delay transition-duration transition-timing-function will-change contain content forced-color-adjust'.split(' ');
+let propertyRanks = null;
+const NO_PROPERTY = 1e6;
+const PROPERTY_SLOTS = 3;
+
+// Known-property ranks ascending (first three) and declaration count
+function propertySort(css) {
+    if (!propertyRanks) propertyRanks = new Map(TAILWIND_PROPERTY_ORDER.map((p, i) => [p, i]));
+    const ranks = new Set();
+    let count = 0;
+    const re = /(?:^|[{;])\s*(--[\w-]+|-?[a-zA-Z][\w-]*)\s*:\s*[^;{}]*(?=[;}]|$)/g;
+    let m;
+    while ((m = re.exec(typeof css === 'string' ? css : '')) !== null) {
+        count++;
+        const r = propertyRanks.get(m[1].toLowerCase());
+        if (r !== undefined) ranks.add(r);
+    }
+    const order = Array.from(ranks).sort((a, b) => a - b);
+    const out = [];
+    for (let i = 0; i < PROPERTY_SLOTS; i++) out.push(i < order.length ? order[i] : NO_PROPERTY);
+    out.push(-count);
+    return out;
+}
+
+// Tailwind v4's selector-variant order; Manifest-only variants follow it, arbitrary ones last
+const TAILWIND_SELECTOR_VARIANTS = ('not group peer first-letter first-line marker selection file placeholder backdrop ' +
+    'details-content before after first last only odd even first-of-type last-of-type only-of-type visited target open ' +
+    'default checked indeterminate placeholder-shown autofill optional required valid invalid user-valid user-invalid ' +
+    'in-range out-of-range read-only empty focus-within hover focus focus-visible active enabled disabled inert in has ' +
+    'aria data nth nth-last nth-of-type nth-last-of-type ltr rtl dark').split(' ');
+const VARIANT_FAMILIES = ['nth-last-of-type', 'nth-of-type', 'nth-last', 'nth', 'group', 'peer', 'not', 'has', 'aria', 'data', 'in'];
+let selectorVariantRanks = null;
+
+TailwindCompiler.prototype.selectorVariantRank = function (variant) {
+    if (!selectorVariantRanks) {
+        selectorVariantRanks = new Map(TAILWIND_SELECTOR_VARIANTS.map((n, i) => [n, i]));
+        let i = 100;
+        for (const n of Object.keys(this.variants || {})) if (!selectorVariantRanks.has(n)) selectorVariantRanks.set(n, i++);
+    }
+    const name = variant.name;
+    if (variant.isArbitrary || name.startsWith('[')) return 1000;
+    const exact = TAILWIND_SELECTOR_VARIANTS.indexOf(name);
+    if (exact !== -1) return exact;
+    for (const f of VARIANT_FAMILIES) if (name.startsWith(f + '-')) return selectorVariantRanks.get(f);
+    return selectorVariantRanks.has(name) ? selectorVariantRanks.get(name) : 999;
+};
+
+// Top three selector-variant ranks, highest first (Tailwind compares the highest variant first)
+TailwindCompiler.prototype.selectorVariantOrder = function (variants) {
+    const ranks = [];
+    for (const v of variants || []) {
+        if (v && typeof v.selector === 'string' && v.selector.startsWith('@')) continue;
+        if (v) ranks.push(this.selectorVariantRank(v));
+    }
+    ranks.sort((a, b) => b - a);
+    return [0, 1, 2].map(i => i < ranks.length ? ranks[i] : NO_RANK);
+};
+
+// Utility slot: [section, p1, p2, p3, -declarations, name, entry]
+function utilitySlot(section, css, name, entry) {
+    return [section].concat(propertySort(css), [name, entry || 0]);
+}
+
+// Rule tail: [sub, v1, v2, v3, class]; sub 0 base, 1 important, 2 variant
+const BASE_TAIL = [NO_RANK, NO_RANK, NO_RANK];
+
+// Full order key: [at-rule, o1, o2, o3, section, p1, p2, p3, -decls, name, entry, sub, v1, v2, v3, class]
 const KEY_SECTION = 4;
 function ruleKey(rule, order, slotKey) {
     const head = isAtRule(rule) ? [1].concat(order || [40 * ORDER_STEP, NO_RANK, NO_RANK]) : [0, 0, 0, 0];
@@ -2289,7 +2360,7 @@ function ruleKey(rule, order, slotKey) {
 }
 
 function sortEntries(entries) {
-    return entries.slice().sort((a, b) => compareKeys(a.key, b.key));
+    return entries.slice().sort(compareEntries);
 }
 
 // Sorted text; raw rules + keys go to rulesOut/keysOut when the caller asked for them
@@ -2349,7 +2420,10 @@ TailwindCompiler.prototype.generateCustomUtilities = function (usedData) {
         const { classes: usedClasses } = usedData;
         const rulesOut = usedData.rulesOut, keysOut = usedData.keysOut;
         let slot = null;
-        const emit = (rule, sub, order) => { out.push({ rule, key: ruleKey(rule, order, slot.concat(sub)) }); };
+        const emit = (rule, sub, order, parsed, cls) => {
+            const tail = [sub].concat(parsed ? this.selectorVariantOrder(parsed.variants) : BASE_TAIL, [cls]);
+            out.push({ rule, key: ruleKey(rule, order, slot.concat(tail)) });
+        };
         const responsiveDisplay = [];
 
         // Helper to clean up [object Object] from CSS strings
@@ -2506,7 +2580,7 @@ TailwindCompiler.prototype.generateCustomUtilities = function (usedData) {
                     rule = `.${escapeClassName('!' + baseClass)} { ${importantCss} }`;
                 }
                 if (!generatedRules.has(rule)) {
-                    emit(rule, 1);
+                    emit(rule, 1, undefined, null, '!' + baseClass);
                     generatedRules.add(rule);
                 }
             }
@@ -2693,16 +2767,14 @@ TailwindCompiler.prototype.generateCustomUtilities = function (usedData) {
                 }
 
                 if (!generatedRules.has(finalRule)) {
-                    emit(finalRule, 2, atRuleOrder(parsed.variants));
+                    emit(finalRule, 2, atRuleOrder(parsed.variants), parsed, variantClass);
                     generatedRules.add(finalRule);
                 }
             }
         };
 
         // Generate utilities for each custom class that's actually used
-        let ci = -1;
         for (const [className, cssOrSelector] of this.customUtilities.entries()) {
-            ci++;
             // Normalize class name: if it starts with !, extract the base name
             const hasImportantPrefix = className.startsWith('!');
             const baseClassName = hasImportantPrefix ? className.slice(1) : className;
@@ -2742,18 +2814,18 @@ TailwindCompiler.prototype.generateCustomUtilities = function (usedData) {
                 // Generate utility with base class name (without !)
                 // The CSS already has !important if className started with !
                 if (typeof cssOrSelector === 'string') {
-                    slot = [1, ci, 0, 0];
+                    slot = utilitySlot(1, normalizedCss, baseClassName);
                     generateUtility(baseClassName, normalizedCss, null);
                 } else if (Array.isArray(cssOrSelector)) {
                     for (let ai = 0; ai < cssOrSelector.length; ai++) {
                         const entry = cssOrSelector[ai];
-                        slot = [1, ci, ai, 0];
                         if (entry && entry.css && entry.selector) {
                             // Ensure entry.css is a string (not an object)
                             const extracted = typeof entry.css === 'string' ? entry.css :
                                 (entry.css && typeof entry.css === 'object' && entry.css.css ? entry.css.css :
                                     String(entry.css));
                             const entryCss = cleanCssString(extracted);
+                            slot = utilitySlot(1, entryCss, baseClassName, ai);
 
                             generateUtility(baseClassName, entryCss, {
                                 selector: entry.selector,
@@ -2768,7 +2840,7 @@ TailwindCompiler.prototype.generateCustomUtilities = function (usedData) {
                             String(cssOrSelector.css));
                     const selectorCss = cleanCssString(extracted);
 
-                    slot = [1, ci, 0, 0];
+                    slot = utilitySlot(1, selectorCss, baseClassName);
                     generateUtility(baseClassName, selectorCss, {
                         selector: cssOrSelector.selector,
                         fullBlock: cssOrSelector.fullBlock || false
@@ -2786,8 +2858,8 @@ TailwindCompiler.prototype.generateCustomUtilities = function (usedData) {
                 const rule = `${e.media} { ${own}${own} { display: ${e.css} } }`;
                 if (generatedRules.has(rule)) continue;
                 generatedRules.add(rule);
-                slot = [2, 0, 0, 0];
-                emit(rule, 2, [BREAKPOINT_ORDER * ORDER_STEP + e.rank, NO_RANK, NO_RANK]);
+                slot = utilitySlot(2, '', e.cls);
+                emit(rule, 2, [BREAKPOINT_ORDER * ORDER_STEP + e.rank, NO_RANK, NO_RANK], null, e.cls);
             }
         }
 
@@ -2819,8 +2891,38 @@ const utilitiesCssFrom = (applied) => `@layer utilities {\n${applied.entries.map
 const isAtRule = (rule) => rule.trim().startsWith('@');
 
 function compareKeys(a, b) {
-    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i];
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] === b[i]) continue;
+        return typeof a[i] === 'string' ? compareNames(a[i], b[i]) : a[i] - b[i];
+    }
     return 0;
+}
+
+// Total order: key, then rule text
+function compareEntries(a, b) {
+    return compareKeys(a.key, b.key) || (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0);
+}
+
+// Tailwind's candidate compare: digit runs by value
+function compareNames(a, b) {
+    const n = Math.min(a.length, b.length);
+    for (let i = 0; i < n; i++) {
+        let x = a.charCodeAt(i), y = b.charCodeAt(i);
+        if (x >= 48 && x <= 57 && y >= 48 && y <= 57) {
+            let ea = i + 1, eb = i + 1;
+            while (ea < a.length && (x = a.charCodeAt(ea)) >= 48 && x <= 57) ea++;
+            while (eb < b.length && (y = b.charCodeAt(eb)) >= 48 && y <= 57) eb++;
+            const da = a.slice(i, ea), db = b.slice(i, eb);
+            const d = Number(da) - Number(db);
+            if (d) return d;
+            if (da !== db) return da < db ? -1 : 1;
+            if (ea !== eb) return ea - eb;
+            i = ea - 1;
+            continue;
+        }
+        if (x !== y) return x - y;
+    }
+    return a.length - b.length;
 }
 
 // Raw rules + order keys for a class set, as a full regen would emit them
@@ -2855,7 +2957,7 @@ TailwindCompiler.prototype.recordAppliedUtilities = function (entries, themeCss,
     if (window.__manifestRender === true || !this.entriesMatchSheet(entries)) return;
     this._applied = {
         themeKey: this.lastThemeKey,
-        themeCss,           // keys index this exact variable order
+        themeCss,           // deltas generate against this theme
         entries,
         rules: new Set(entries.map(e => e.rule)),
         classes: new Set(compiledClasses), // only what this write covered
@@ -2878,7 +2980,7 @@ TailwindCompiler.prototype.canCompileDelta = function () {
 };
 
 // Generate only never-compiled classes and insert each rule where a full regen would put it.
-// Returns false when a rule's place depends on class discovery order: caller does a full compile.
+// Returns false when a full compile must decide (display block, shipped at-rule partners, parser splits).
 TailwindCompiler.prototype.compileDelta = function (themeCss) {
     const applied = this._applied;
     const candidates = [];
@@ -2894,17 +2996,11 @@ TailwindCompiler.prototype.compileDelta = function (themeCss) {
     if (fresh.some(e => e.key[KEY_SECTION] === 2)) return false;
     const entries = applied.entries;
 
-    // Place every rule first; bail before touching the sheet if any is ambiguous
+    // Place every rule first
     const plan = [];
     for (const e of fresh) {
         let lo = 0, hi = entries.length;
-        while (lo < hi) { const mid = (lo + hi) >> 1; if (compareKeys(entries[mid].key, e.key) <= 0) lo = mid + 1; else hi = mid; }
-        // Same utility, same media rank, both variants: full regen orders them by discovery
-        const last = e.key.length - 1;
-        if (e.key[last] === 2) {
-            const sameSlot = (x) => x && compareKeys(x.key.slice(0, last), e.key.slice(0, last)) === 0 && x.key[last] === 2;
-            if (sameSlot(entries[lo - 1]) || sameSlot(entries[lo]) || plan.some(q => sameSlot(q.e))) return false;
-        }
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (compareEntries(entries[mid], e) <= 0) lo = mid + 1; else hi = mid; }
         plan.push({ e, at: lo });
     }
     for (const cls of candidates) applied.classes.add(cls);
@@ -2913,7 +3009,7 @@ TailwindCompiler.prototype.compileDelta = function (themeCss) {
     const layer = this.utilitiesLayerRule();
     try {
         // Insert in key order; each insert shifts later indices by one
-        plan.sort((x, y) => compareKeys(x.e.key, y.e.key));
+        plan.sort((x, y) => compareEntries(x.e, y.e));
         plan.forEach((q, n) => {
             layer.insertRule(q.e.rule, q.at + n);
             entries.splice(q.at + n, 0, q.e);
