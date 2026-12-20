@@ -28,9 +28,11 @@ describe('Tailwind CLI variants', () => {
     });
 
     it('excludes render output from v4 source detection', () => {
-        const css = buildTailwindCliInput({ indexHtml: shell(), excludeSources: ['website', '.mnfst-cache'] });
+        const css = buildTailwindCliInput({ indexHtml: shell(), excludeSources: ['website', '.mnfst-cache', 'website'] });
         expect(css).toContain('@source not "./website";');
         expect(css).toContain('@source not "./.mnfst-cache";');
+        expect(css.match(/@source not "\.\/website";/g)).toHaveLength(1);
+        expect(css).not.toContain('./dist');
     });
 
     it('adds the class-based dark variant by default', () => {
@@ -209,11 +211,14 @@ describe.skipIf(!hasCli)('runTailwindCliForPrerender (real CLI)', () => {
         writeFileSync(join(site, 'index.html'), shell());
         writeFileSync(join(out, 'index.html'), '<div class="blur"></div>');
         writeFileSync(join(site, '.mnfst-cache', 'page.html'), '<div class="grayscale"></div>');
+        mkdirSync(join(site, 'dist'), { recursive: true });
+        writeFileSync(join(site, 'dist', 'page.html'), '<div class="sepia"></div>');
         expect(runTailwindCliForPrerender(site, out, null, [repoModules])).toBe(true);
         const css = readFileSync(join(out, 'prerender.tailwind.css'), 'utf8');
         expect(css).toContain('.dark\\:bg-black');
         expect(css).not.toContain('.blur');
         expect(css).not.toContain('.grayscale');
+        expect(css).toContain('.sepia'); // a dist/ that is not the output stays a source
     }, 30000);
 
     it('honours an author dark override in tailwindInput', () => {

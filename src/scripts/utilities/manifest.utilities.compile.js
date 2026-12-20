@@ -11,8 +11,8 @@ TailwindCompiler.prototype.generateUtilitiesFromVars = function (cssText, usedDa
         const rulesOut = usedData.rulesOut, keysOut = usedData.keysOut;
         let slot = null;
         const emit = (rule, sub, order, parsed, cls) => {
-            const tail = [sub].concat(parsed ? this.selectorVariantOrder(parsed.variants) : BASE_TAIL, [cls]);
-            out.push({ rule, key: ruleKey(rule, order, slot.concat(tail)) });
+            const variants = parsed ? this.selectorVariantOrder(parsed.variants) : NO_VARIANTS;
+            out.push({ rule, key: ruleKey(rule, order, variants.concat(slot, [sub, cls])) });
         };
 
         if (variables.size === 0) {
@@ -348,11 +348,11 @@ function utilitySlot(section, css, name, entry) {
     return [section].concat(propertySort(css), [name, entry || 0]);
 }
 
-// Rule tail: [sub, v1, v2, v3, class]; sub 0 base, 1 important, 2 variant
-const BASE_TAIL = [NO_RANK, NO_RANK, NO_RANK];
+const NO_VARIANTS = [NO_RANK, NO_RANK, NO_RANK];
 
-// Full order key: [at-rule, o1, o2, o3, section, p1, p2, p3, -decls, name, entry, sub, v1, v2, v3, class]
-const KEY_SECTION = 4;
+// Full order key: [at-rule, o1, o2, o3, v1, v2, v3, section, p1, p2, p3, -decls, name, entry, sub, class]
+// Variants decide before properties (Tailwind's variant bitmask); sub 0 base, 1 important, 2 variant
+const KEY_SECTION = 7;
 function ruleKey(rule, order, slotKey) {
     const head = isAtRule(rule) ? [1].concat(order || [40 * ORDER_STEP, NO_RANK, NO_RANK]) : [0, 0, 0, 0];
     return head.concat(slotKey);
@@ -420,8 +420,8 @@ TailwindCompiler.prototype.generateCustomUtilities = function (usedData) {
         const rulesOut = usedData.rulesOut, keysOut = usedData.keysOut;
         let slot = null;
         const emit = (rule, sub, order, parsed, cls) => {
-            const tail = [sub].concat(parsed ? this.selectorVariantOrder(parsed.variants) : BASE_TAIL, [cls]);
-            out.push({ rule, key: ruleKey(rule, order, slot.concat(tail)) });
+            const variants = parsed ? this.selectorVariantOrder(parsed.variants) : NO_VARIANTS;
+            out.push({ rule, key: ruleKey(rule, order, variants.concat(slot, [sub, cls])) });
         };
         const responsiveDisplay = [];
 
@@ -901,6 +901,8 @@ function compareKeys(a, b) {
 function compareEntries(a, b) {
     return compareKeys(a.key, b.key) || (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0);
 }
+
+TailwindCompiler.prototype.compareUtilityEntries = function (a, b) { return compareEntries(a, b); };
 
 // Tailwind's candidate compare: digit runs by value
 function compareNames(a, b) {

@@ -91,12 +91,62 @@ describe('Tailwind v4 order', () => {
         before(css, '.md\\:p-4 {', '.md\\:px-2 {')
     })
 
-    it('selector variants of one utility follow Tailwind variant order (first, group, hover, focus)', async () => {
+    it('variants decide before properties: every base rule precedes every selector-variant rule', async () => {
         const css = await compileUtilities({ classes: CLASSES, themeCss: SHEETS.join('\n') })
-        before(css, '.group:hover .group-hover\\:text-blue', '.text-red {')
+        before(css, '.text-red {', '.group:hover .group-hover\\:text-blue')
+        before(css, '.group:hover .group-hover\\:text-blue', '.first\\:text-red')
         before(css, '.first\\:text-red', '.hover\\:text-red')
         before(css, '.hover\\:text-red', '.focus\\:text-red')
     })
+
+    it('cross-utility variant conflicts resolve as in Tailwind (hover/focus, first/hover, hover/active, rtl, dark)', async () => {
+        const classes = ['hover:bg-red', 'focus:bg-blue', 'first:bg-ink', 'active:bg-red', 'rtl:text-red', 'text-blue',
+            'ltr:text-ink', 'dark:text-red', 'hover:text-ink', 'md:hover:bg-red', 'md:focus:bg-blue']
+        const css = await compileUtilities({ classes, themeCss: SHEETS.join('\n') })
+        before(css, '.hover\\:bg-red', '.focus\\:bg-blue')
+        before(css, '.first\\:bg-ink', '.hover\\:bg-red')
+        before(css, '.hover\\:bg-red', '.active\\:bg-red')
+        before(css, '.text-blue {', '.rtl\\:text-red')
+        before(css, '.hover\\:text-ink', '.ltr\\:text-ink')
+        before(css, '.rtl\\:text-red', '.dark .dark\\:text-red')
+        before(css, '.md\\:hover\\:bg-red', '.md\\:focus\\:bg-blue')
+    })
+
+    it('pairwise order matches the Tailwind engine across utilities and variants', async () => {
+        const { compile } = await import('tailwindcss')
+        const twDir = dirname(require.resolve('tailwindcss/package.json'))
+        const utilitiesCss = readFileSync(join(twDir, 'utilities.css'), 'utf8')
+        const theme = '@theme { --color-red: #f00; --color-blue: #00f; --color-ink: #111; --text-sm: 0.875rem; --text-lg: 1.125rem; --spacing: 0.25rem; --radius-sm: 2px; --radius-lg: 8px; --breakpoint-md: 48rem; --breakpoint-lg: 64rem; }'
+        const tw = await compile(`${theme}\n@custom-variant dark (&:where(.dark, .dark *));\n@import "tailwindcss/utilities";`, {
+            loadStylesheet: async () => ({ base: twDir, content: utilitiesCss, path: 'utilities.css' })
+        })
+        const utilities = ['bg-red', 'bg-blue', 'text-red', 'text-ink', 'text-sm', 'text-lg', 'p-4', 'px-2', 'm-4', 'rounded-lg', 'rounded-sm']
+        const selectorVariants = ['', 'hover:', 'focus:', 'focus-visible:', 'focus-within:', 'active:', 'disabled:', 'first:', 'last:',
+            'odd:', 'checked:', 'invalid:', 'group-hover:', 'peer-focus:', 'aria-expanded:', 'rtl:', 'ltr:', 'dark:', 'before:', 'placeholder:']
+        const atVariants = ['md:', 'lg:', 'max-md:', 'motion-safe:', 'print:']
+        const groups = [selectorVariants.flatMap(v => utilities.map(u => v + u))]
+        for (const at of atVariants) groups.push(['', 'hover:', 'focus:', 'active:', 'first:', 'rtl:'].flatMap(v => utilities.map(u => at + v + u)))
+        const esc = (c) => '.' + c.replace(/[^a-zA-Z0-9-]/g, '\\$&')
+        const at = (css, c) => {
+            const needle = esc(c)
+            for (let i = css.indexOf(needle); i !== -1; i = css.indexOf(needle, i + 1)) {
+                if (!/[\w\\-]/.test(css[i + needle.length] || '')) return i
+            }
+            return -1
+        }
+        const disagreements = []
+        for (const group of groups) {
+            const twCss = tw.build(group)
+            const ours = manifestLayer(await compileUtilities({ classes: group, themeCss: SHEETS.join('\n') }))
+            const present = group.filter(c => at(twCss, c) >= 0 && at(ours, c) >= 0)
+            for (let i = 0; i < present.length; i++) for (let j = i + 1; j < present.length; j++) {
+                const a = present[i], b = present[j]
+                if ((at(twCss, a) < at(twCss, b)) !== (at(ours, a) < at(ours, b))) disagreements.push(`${a} / ${b}`)
+            }
+            expect(present.length).toBeGreaterThan(group.length * 0.8)
+        }
+        expect(disagreements).toEqual([])
+    }, 30000)
 
     it('custom utilities sort by property too (line-height, then letter-spacing)', async () => {
         const css = await compileUtilities({ classes: CLASSES, themeCss: SHEETS.join('\n') })
@@ -108,7 +158,7 @@ describe('Tailwind v4 order', () => {
         const { compile } = await import('tailwindcss')
         const twDir = dirname(require.resolve('tailwindcss/package.json'))
         const utilitiesCss = readFileSync(join(twDir, 'utilities.css'), 'utf8')
-        const theme = '@theme { --color-red: #f00; --color-blue: #00f; --color-ink: #111; --text-sm: 0.875rem; --text-lg: 1.125rem; --text-2xl: 1.5rem; --text-10xl: 9rem; --spacing: 0.25rem; --radius-sm: 2px; --radius-lg: 8px; }'
+        const theme = '@theme { --color-red: #f00; --color-blue: #00f; --color-ink: #111; --text-sm: 0.875rem; --text-lg: 1.125rem; --text-2xl: 1.5rem; --text-10xl: 9rem; --spacing: 0.25rem; --radius-sm: 2px; --radius-lg: 8px; --breakpoint-md: 48rem; --breakpoint-lg: 64rem; }'
         const tw = await compile(`${theme}\n@import "tailwindcss/utilities";`, {
             loadStylesheet: async () => ({ base: twDir, content: utilitiesCss, path: 'utilities.css' })
         })

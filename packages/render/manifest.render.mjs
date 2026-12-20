@@ -759,7 +759,7 @@ function buildTailwindCliInput({ importPath = 'tailwindcss', inputCss = '', inde
   if (custom || !/@import\s/.test(author)) lines.push(`@import ${JSON.stringify(importPath)};`);
   if (author) lines.push(author);
   // v4 auto-detects sources (gitignore only); never scan render output or caches
-  for (const dir of excludeSources) lines.push(`@source not ${JSON.stringify('./' + dir)};`);
+  for (const dir of new Set(excludeSources)) lines.push(`@source not ${JSON.stringify('./' + dir)};`);
   lines.push(...TAILWIND_CUSTOM_VARIANTS);
   if (!AUTHOR_DARK_RE.test(author) && !AUTHOR_DARK_RE.test(stripCssComments(inputCss))) lines.push(TAILWIND_DARK_VARIANT);
   return lines.join('\n') + '\n';
@@ -792,8 +792,8 @@ function runTailwindCliForPrerender(rootDir, outputDir, pre, roots = globalModul
   }
   const inputPath = join(rootDir, `.mnfst-prerender-tailwind-input.${process.pid}-${Math.random().toString(36).slice(2, 8)}.css`);
   const outRel = relative(rootDir, outputDir).split(sep).join('/');
-  const excludeSources = ['.mnfst-cache', 'dist'];
-  if (outRel && !outRel.startsWith('..') && !isAbsolute(outRel)) excludeSources.unshift(outRel);
+  const excludeSources = ['.mnfst-cache'];
+  if (outRel && !outRel.startsWith('..') && !isAbsolute(outRel) && !excludeSources.includes(outRel)) excludeSources.unshift(outRel);
   writeFileSync(inputPath, buildTailwindCliInput({
     excludeSources,
     importPath: userPath ? './' + relative(rootDir, userPath).split(sep).join('/') : 'tailwindcss',
