@@ -387,7 +387,7 @@ function isDevHostname(host) {
 
 // Fetch theme content from CSS files
 TailwindCompiler.prototype.fetchThemeContent = async function () {
-    const themeContents = new Set();
+    const contents = [];
     const fetchPromises = [];
 
     // If we haven't discovered CSS files yet, do it now
@@ -395,8 +395,10 @@ TailwindCompiler.prototype.fetchThemeContent = async function () {
         this.discoverCssFiles();
     }
 
-    // Process all files concurrently
+    // Process all files concurrently; results keep stylesheet order, not arrival order
+    let index = -1;
     for (const source of this.cssFiles) {
+        const slot = ++index;
         const fetchPromise = (async () => {
             try {
                 let content = '';
@@ -464,7 +466,7 @@ TailwindCompiler.prototype.fetchThemeContent = async function () {
                 }
 
                 if (content) {
-                    themeContents.add(content);
+                    contents[slot] = content;
                 }
             } catch (error) {
                 console.warn(`Error fetching CSS from ${source}:`, error);
@@ -475,6 +477,7 @@ TailwindCompiler.prototype.fetchThemeContent = async function () {
 
     // Wait for all fetches to complete
     await Promise.all(fetchPromises);
+    const themeContents = new Set(contents.filter(Boolean));
 
     // Order-free identity (fetches land in any order) for "theme unchanged" checks
     this.lastThemeKey = Array.from(themeContents).sort().join('\n');

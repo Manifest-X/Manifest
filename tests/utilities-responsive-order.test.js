@@ -36,7 +36,6 @@ beforeAll(async () => {
 
 afterEach(() => vi.restoreAllMocks())
 
-const cmp = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0 }
 const order = (css, needles) => needles.map(n => { const i = css.indexOf(n); expect(i, n).toBeGreaterThan(-1); return i })
 const ascending = (xs) => xs.every((x, i) => i === 0 || xs[i - 1] < x)
 
@@ -116,8 +115,8 @@ describe('order keys', () => {
 
     it('keys are uniform, sorted, and carry each at-rule variant\'s order', () => {
         const entries = compiler.generateKeyedUtilities(THEME, ALL)
-        expect(new Set(entries.map(e => e.key.length))).toEqual(new Set([9]))
-        expect(entries.every((e, i) => i === 0 || cmp(entries[i - 1].key, e.key) <= 0)).toBe(true)
+        expect(new Set(entries.map(e => e.key.length))).toEqual(new Set([16]))
+        expect(entries.every((e, i) => i === 0 || compiler.compareUtilityEntries(entries[i - 1], e) <= 0)).toBe(true)
         const key = (needle) => entries.find(e => e.rule.includes(needle)).key
         const BP = 10e7, NO = -1e9
         expect(key('.md\\:text-c').slice(0, 4)).toEqual([1, BP + 768, NO, NO])
@@ -138,7 +137,7 @@ describe('order keys', () => {
             for (const e of compiler.generateKeyedUtilities(THEME, [cls])) {
                 if (live.some(x => x.rule === e.rule)) continue
                 let at = live.length
-                while (at > 0 && cmp(live[at - 1].key, e.key) > 0) at--
+                while (at > 0 && compiler.compareUtilityEntries(live[at - 1], e) > 0) at--
                 live.splice(at, 0, e)
             }
         }
@@ -146,7 +145,35 @@ describe('order keys', () => {
     })
 })
 
+describe('theme join', () => {
+    it('joins stylesheets in document order, whichever fetch lands first', async () => {
+        const saved = { files: compiler.cssFiles, cache: compiler.cssContentCache }
+        compiler.cssFiles = new Set(['https://site.test/a.css', 'https://site.test/b.css'])
+        compiler.cssContentCache = new Map()
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+            const first = String(url).includes('/a.css')
+            await wait(first ? 40 : 1)
+            return { ok: true, text: async () => (first ? ':root { --color-a: red; }' : ':root { --color-b: blue; }') }
+        })
+        try {
+            const css = await compiler.fetchThemeContent()
+            expect(css.indexOf('--color-a')).toBeLessThan(css.indexOf('--color-b'))
+        } finally {
+            compiler.cssFiles = saved.files
+            compiler.cssContentCache = saved.cache
+        }
+    })
+})
+
 describe('utilities cache', () => {
+    it('a sheet cached under the v2 key (variable-order rules) is dropped, not replayed', () => {
+        localStorage.setItem('tailwind-cache:v2', JSON.stringify({ 'x-y': { css: '@layer utilities {\n.stale-v2 { color: red }\n}', timestamp: Date.now() } }))
+        compiler.cache = new Map()
+        compiler.loadPersistentCache()
+        expect(localStorage.getItem('tailwind-cache:v2')).toBeNull()
+        expect([...compiler.cache.values()].some(v => v.css.includes('.stale-v2'))).toBe(false)
+    })
+
     it('a sheet cached under the pre-order key is dropped, not replayed', () => {
         localStorage.setItem('tailwind-cache', JSON.stringify({ 'x-y': { css: '@layer utilities {\n.stale { color: red }\n}', timestamp: Date.now() } }))
         compiler.cache = new Map()
