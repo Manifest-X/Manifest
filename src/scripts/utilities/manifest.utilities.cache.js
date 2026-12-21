@@ -2,8 +2,8 @@
 // Methods for loading, saving, and managing cached utilities
 
 // Bump when generated rule order changes: older sheets would replay in the old order
-const UTILITIES_CACHE_KEY = 'tailwind-cache:v2';
-const LEGACY_CACHE_KEYS = ['tailwind-cache'];
+const UTILITIES_CACHE_KEY = 'tailwind-cache:v3';
+const LEGACY_CACHE_KEYS = ['tailwind-cache', 'tailwind-cache:v2'];
 
 function dropLegacyUtilitiesCache() {
     for (const k of LEGACY_CACHE_KEYS) { try { localStorage.removeItem(k); } catch (_) { } }
