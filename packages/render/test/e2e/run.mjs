@@ -1087,6 +1087,22 @@ async function runIncrementalTests() {
   return total;
 }
 
+// ---- determinism: unchanged tree, full renders, same bytes ---------------------
+async function runDeterminismTests() {
+  log.head('Determinism (full re-render of an unchanged tree)');
+  await runPrerender(['--no-incremental'], true);
+  const first = await hashTree(FIXTURE_OUT_DIR);
+  await runPrerender(['--no-incremental'], true);
+  // OG screenshots are pixels, not markup.
+  const diff = treeDiff(first, await hashTree(FIXTURE_OUT_DIR)).filter((d) => !d.endsWith('.png'));
+  assert(diff.length === 0, 'two full renders of an unchanged tree are byte-identical (all but OG images)',
+    diff.slice(0, 5).join(' | '));
+  const home = await readFile(join(FIXTURE_OUT_DIR, 'index.html'), 'utf8');
+  const input = home.match(/<input id="fixture-combobox"[^>]*>/)?.[0] || '';
+  assert(/aria-controls="combobox-menu-p1"/.test(input) && /id="combobox-menu-p1"/.test(home),
+    'generated combobox menu ids are renumbered in DOM order', input);
+}
+
 // ---- recording policy & request blocking --------------------------------------
 async function runPolicyAndBlockingTests(total) {
   log.head('Recording policy & request blocking');
@@ -1471,6 +1487,7 @@ async function main() {
     await runPolicyAndBlockingTests(total);
     await runRunCacheTests();
     await runCausesTests();
+    await runDeterminismTests();
   } finally {
     externalServer.close();
     telemetryServer.close();

@@ -1966,6 +1966,181 @@ function groupLlmsSections(entries, siteName = '') {
   return ordered;
 }
 
+// Runs in the page (serialized by page.evaluate): self-contained.
+function buildHydrationContract() {
+  // Drain any mutations not yet delivered to the observer so our source
+  // map has the latest values.
+  try { window.__manifestFlushHydrateSources && window.__manifestFlushHydrateSources(); } catch (_) {}
+
+  const sourceAttrs = window.__manifestSourceAttrs || new Map();
+  const sourceInnerHTML = window.__manifestSourceInnerHTML || new Map();
+
+  // --- CATALOG: what makes an element a hydrate target ---
+  // Interactive Manifest-registered directives that attach click/hover/
+  // observer state at runtime and therefore need the live Alpine scope.
+  const INTERACTIVE_DIRECTIVES = new Set([
+    'x-color', 'x-dropdown', 'x-tooltip', 'x-tab', 'x-tabpanel',
+    'x-toast', 'x-carousel', 'x-anchors', 'x-model',
+  ]);
+  // Runtime-only Alpine magics whose values change after the prerender
+  // snapshot (e.g. via media query, route change, auth state).  Bindings
+  // referencing these must re-evaluate in the live page.
+  const RUNTIME_MAGIC_RX = /(?<!['"])\$(color|locale|url|auth|search|query|toast)\b/;
+
+  const isDiffBindingAttr = (name) =>
+    name === ':class' || name === 'x-bind:class' ||
+    name === ':style' || name === 'x-bind:style';
+
+  const isEventAttr = (name) =>
+    name.charCodeAt(0) === 64 /* @ */ || name.startsWith('x-on:');
+
+  const isBindingAttr = (name) =>
+    name.charCodeAt(0) === 58 /* : */ || name.startsWith('x-bind:') || name.startsWith('x-');
+
+  const classifyElement = (el) => {
+    // Explicit data-hydrate — subtree-wide restoration.
+    if (el.hasAttribute('data-hydrate')) return 'explicit';
+
+    // data-static: the author has frozen this subtree post-bake — Alpine
+    // is not re-rendering iteration here, and the baked class/style/etc.
+    // represent the intended final state.  Including these elements in
+    // the hydration contract would null out their baked class (per the
+    // diff-binding rule below), undoing the SEO-baked styling.  Skip.
+    if (el.hasAttribute('data-static') || el.closest('[data-static]')) return null;
+
+    const list = el.attributes;
+    for (let i = 0; i < list.length; i++) {
+      const name = list[i].name;
+      const val = list[i].value;
+
+      if (INTERACTIVE_DIRECTIVES.has(name)) return 'interactive';
+      if (isEventAttr(name)) return 'event';
+      if (isDiffBindingAttr(name)) return 'diff-binding';
+      if (isBindingAttr(name) && val && RUNTIME_MAGIC_RX.test(val)) return 'runtime-magic';
+    }
+    // Directives a plugin consumed during the bake (x-tabpanel → x-show)
+    const source = sourceAttrs.get(el);
+    if (source) {
+      for (const name in source) {
+        if (source[name] !== null && INTERACTIVE_DIRECTIVES.has(name)) return 'interactive';
+      }
+    }
+    return null;
+  };
+
+  // Bookkeeping the runtime rewrites anyway: data-order is reassigned by the
+  // router after the restore, and whether its write is observed races the
+  // component swap.
+  const SKIP_ATTRS = new Set(['data-hydrate-id', 'data-order']);
+
+  // --- Walk: collect all hydrate targets ---
+  const targets = new Set();
+  const subtreeRoots = new Set(); // explicit roots — restore innerHTML too
+  const all = document.body ? document.body.querySelectorAll('*') : [];
+  all.forEach((el) => {
+    const kind = classifyElement(el);
+    if (!kind) return;
+    if (kind === 'explicit') {
+      subtreeRoots.add(el);
+      targets.add(el);
+      el.querySelectorAll('*').forEach((d) => targets.add(d));
+    } else {
+      targets.add(el);
+    }
+  });
+
+  // --- Build contract entries ---
+  let nextId = 0;
+  const entries = [];
+  targets.forEach((el) => {
+    const source = sourceAttrs.get(el);
+    const attrsOut = {};
+    let dirty = false;
+
+    // Collect attributes that DIVERGED from source.  For each current
+    // attribute: if the source recorded a different value (or absent),
+    // we need to restore the source value.
+    const currentAttrs = {};
+    const list = el.attributes;
+    for (let i = 0; i < list.length; i++) {
+      currentAttrs[list[i].name] = list[i].value;
+    }
+
+    if (source) {
+      // For every attribute in source, check if current differs.
+      for (const name in source) {
+        if (SKIP_ATTRS.has(name)) continue;
+        const src = source[name];
+        const cur = name in currentAttrs ? currentAttrs[name] : null;
+        if (src !== cur) {
+          // If the source value is null (attribute didn't exist originally)
+          // but a reactive Alpine binding controls this attribute, skip the
+          // restoration.  Alpine will re-evaluate the binding on init and
+          // set the correct value; nulling it in the contract would flash
+          // the element unstyled until Alpine + async data loads catch up.
+          // The baked value IS the correct initial render.
+          if (src === null) {
+            // Keep baked `style` when an Alpine binding manages it.
+            // The baked value (e.g. `mask-image: url(...)` from a `:style`
+            // expression evaluating against $x data, or `display: none`
+            // from `x-show`) is the correct initial render — nulling it
+            // would flash the element while Alpine + async data catch up.
+            // Alpine's :style/x-show handlers diff against the current
+            // DOM correctly, so the baked value is safely toggled later.
+            const skipStyleNull = name === 'style' &&
+              (':style' in source || 'x-bind:style' in source || 'x-show' in source);
+            if (skipStyleNull) continue;
+            // NOTE: do NOT extend this skip to `class`.  Alpine's
+            // `:class="cond ? 'foo' : ''"` (string-form) treats the
+            // pre-existing className as the immutable baseline and only
+            // ADDS classes on top — it cannot REMOVE a baked class.  If
+            // the prerender baked `class="selected"` for the initial
+            // tab, clicking other tabs would never strip `selected`
+            // from the first one.  Always restoring class to null lets
+            // Alpine manage it cleanly from a blank slate.
+          }
+          attrsOut[name] = src; // may be null (means "remove this attribute")
+          dirty = true;
+        }
+      }
+      // For current attributes that weren't in source, remove them.
+      for (const name in currentAttrs) {
+        if (SKIP_ATTRS.has(name)) continue;
+        if (!(name in source)) {
+          attrsOut[name] = null;
+          dirty = true;
+        }
+      }
+    }
+    // If no source recorded and it's not an explicit subtree root, the
+    // element had no mutations observed — no restoration needed.
+
+    const innerHTMLSource = sourceInnerHTML.get(el);
+    let innerHTMLEntry;
+    if (subtreeRoots.has(el) && innerHTMLSource !== undefined) {
+      if (innerHTMLSource !== el.innerHTML) {
+        innerHTMLEntry = innerHTMLSource;
+        dirty = true;
+      }
+    }
+
+    if (!dirty) return;
+
+    const id = 'h' + nextId++;
+    el.setAttribute('data-hydrate-id', id);
+    // Restored values keep source order; removals (order-free) sort by name,
+    // since the order mutations were seen in varies run to run.
+    const attrsSorted = {};
+    for (const name in attrsOut) if (attrsOut[name] !== null) attrsSorted[name] = attrsOut[name];
+    for (const name of Object.keys(attrsOut).filter((n) => attrsOut[n] === null).sort()) attrsSorted[name] = null;
+    const entry = { id, attrs: attrsSorted };
+    if (innerHTMLEntry !== undefined) entry.html = innerHTMLEntry;
+    entries.push(entry);
+  });
+
+  return entries;
+}
+
 async function renderRouteDom(page, ctx) {
   const { url, pathSeg, is404, currentLocale, locales, timeout, displayPath } = ctx;
   const navTimeoutMs = ctx.navTimeoutMs ?? Math.min(timeout, 30000);
@@ -2007,6 +2182,7 @@ async function renderRouteDom(page, ctx) {
             const s = document.createElement('style');
             s.textContent = '@view-transition { navigation: none }';
             (document.head || document.documentElement).appendChild(s);
+            window.__mnfstVtKillStyle = s;
           } catch { /* no-op */ }
         };
         if (document.readyState === 'loading') {
@@ -2604,169 +2780,7 @@ async function renderRouteDom(page, ctx) {
   //
   // The catalog here is the authoritative list of "what counts as
   // interactive" and MUST match the docs/articles surface.
-  const hydrationContractRaw = await page.evaluate(() => {
-    // Drain any mutations not yet delivered to the observer so our source
-    // map has the latest values.
-    try { window.__manifestFlushHydrateSources && window.__manifestFlushHydrateSources(); } catch (_) {}
-
-    const sourceAttrs = window.__manifestSourceAttrs || new Map();
-    const sourceInnerHTML = window.__manifestSourceInnerHTML || new Map();
-
-    // --- CATALOG: what makes an element a hydrate target ---
-    // Interactive Manifest-registered directives that attach click/hover/
-    // observer state at runtime and therefore need the live Alpine scope.
-    const INTERACTIVE_DIRECTIVES = new Set([
-      'x-color', 'x-dropdown', 'x-tooltip', 'x-tab', 'x-tabpanel',
-      'x-toast', 'x-carousel', 'x-anchors', 'x-model',
-    ]);
-    // Runtime-only Alpine magics whose values change after the prerender
-    // snapshot (e.g. via media query, route change, auth state).  Bindings
-    // referencing these must re-evaluate in the live page.
-    const RUNTIME_MAGIC_RX = /(?<!['"])\$(color|locale|url|auth|search|query|toast)\b/;
-
-    const isDiffBindingAttr = (name) =>
-      name === ':class' || name === 'x-bind:class' ||
-      name === ':style' || name === 'x-bind:style';
-
-    const isEventAttr = (name) =>
-      name.charCodeAt(0) === 64 /* @ */ || name.startsWith('x-on:');
-
-    const isBindingAttr = (name) =>
-      name.charCodeAt(0) === 58 /* : */ || name.startsWith('x-bind:') || name.startsWith('x-');
-
-    const classifyElement = (el) => {
-      // Explicit data-hydrate — subtree-wide restoration.
-      if (el.hasAttribute('data-hydrate')) return 'explicit';
-
-      // data-static: the author has frozen this subtree post-bake — Alpine
-      // is not re-rendering iteration here, and the baked class/style/etc.
-      // represent the intended final state.  Including these elements in
-      // the hydration contract would null out their baked class (per the
-      // diff-binding rule below), undoing the SEO-baked styling.  Skip.
-      if (el.hasAttribute('data-static') || el.closest('[data-static]')) return null;
-
-      const list = el.attributes;
-      for (let i = 0; i < list.length; i++) {
-        const name = list[i].name;
-        const val = list[i].value;
-
-        if (INTERACTIVE_DIRECTIVES.has(name)) return 'interactive';
-        if (isEventAttr(name)) return 'event';
-        if (isDiffBindingAttr(name)) return 'diff-binding';
-        if (isBindingAttr(name) && val && RUNTIME_MAGIC_RX.test(val)) return 'runtime-magic';
-      }
-      // Directives a plugin consumed during the bake (x-tabpanel → x-show)
-      const source = sourceAttrs.get(el);
-      if (source) {
-        for (const name in source) {
-          if (source[name] !== null && INTERACTIVE_DIRECTIVES.has(name)) return 'interactive';
-        }
-      }
-      return null;
-    };
-
-    // --- Walk: collect all hydrate targets ---
-    const targets = new Set();
-    const subtreeRoots = new Set(); // explicit roots — restore innerHTML too
-    const all = document.body ? document.body.querySelectorAll('*') : [];
-    all.forEach((el) => {
-      const kind = classifyElement(el);
-      if (!kind) return;
-      if (kind === 'explicit') {
-        subtreeRoots.add(el);
-        targets.add(el);
-        el.querySelectorAll('*').forEach((d) => targets.add(d));
-      } else {
-        targets.add(el);
-      }
-    });
-
-    // --- Build contract entries ---
-    let nextId = 0;
-    const entries = [];
-    targets.forEach((el) => {
-      const source = sourceAttrs.get(el);
-      const attrsOut = {};
-      let dirty = false;
-
-      // Collect attributes that DIVERGED from source.  For each current
-      // attribute: if the source recorded a different value (or absent),
-      // we need to restore the source value.
-      const currentAttrs = {};
-      const list = el.attributes;
-      for (let i = 0; i < list.length; i++) {
-        currentAttrs[list[i].name] = list[i].value;
-      }
-
-      if (source) {
-        // For every attribute in source, check if current differs.
-        for (const name in source) {
-          if (name === 'data-hydrate-id') continue;
-          const src = source[name];
-          const cur = name in currentAttrs ? currentAttrs[name] : null;
-          if (src !== cur) {
-            // If the source value is null (attribute didn't exist originally)
-            // but a reactive Alpine binding controls this attribute, skip the
-            // restoration.  Alpine will re-evaluate the binding on init and
-            // set the correct value; nulling it in the contract would flash
-            // the element unstyled until Alpine + async data loads catch up.
-            // The baked value IS the correct initial render.
-            if (src === null) {
-              // Keep baked `style` when an Alpine binding manages it.
-              // The baked value (e.g. `mask-image: url(...)` from a `:style`
-              // expression evaluating against $x data, or `display: none`
-              // from `x-show`) is the correct initial render — nulling it
-              // would flash the element while Alpine + async data catch up.
-              // Alpine's :style/x-show handlers diff against the current
-              // DOM correctly, so the baked value is safely toggled later.
-              const skipStyleNull = name === 'style' &&
-                (':style' in source || 'x-bind:style' in source || 'x-show' in source);
-              if (skipStyleNull) continue;
-              // NOTE: do NOT extend this skip to `class`.  Alpine's
-              // `:class="cond ? 'foo' : ''"` (string-form) treats the
-              // pre-existing className as the immutable baseline and only
-              // ADDS classes on top — it cannot REMOVE a baked class.  If
-              // the prerender baked `class="selected"` for the initial
-              // tab, clicking other tabs would never strip `selected`
-              // from the first one.  Always restoring class to null lets
-              // Alpine manage it cleanly from a blank slate.
-            }
-            attrsOut[name] = src; // may be null (means "remove this attribute")
-            dirty = true;
-          }
-        }
-        // For current attributes that weren't in source, remove them.
-        for (const name in currentAttrs) {
-          if (name === 'data-hydrate-id') continue;
-          if (!(name in source)) {
-            attrsOut[name] = null;
-            dirty = true;
-          }
-        }
-      }
-      // If no source recorded and it's not an explicit subtree root, the
-      // element had no mutations observed — no restoration needed.
-
-      const innerHTMLSource = sourceInnerHTML.get(el);
-      let innerHTMLEntry;
-      if (subtreeRoots.has(el) && innerHTMLSource !== undefined) {
-        if (innerHTMLSource !== el.innerHTML) {
-          innerHTMLEntry = innerHTMLSource;
-          dirty = true;
-        }
-      }
-
-      if (!dirty) return;
-
-      const id = 'h' + nextId++;
-      el.setAttribute('data-hydrate-id', id);
-      const entry = { id, attrs: attrsOut };
-      if (innerHTMLEntry !== undefined) entry.html = innerHTMLEntry;
-      entries.push(entry);
-    });
-
-    return entries;
-  });
+  const hydrationContractRaw = await page.evaluate(buildHydrationContract);
   // Stash the contract on the route record for HTML injection later.
   // We carry it through as a string to avoid re-stringifying multiple times.
   const hydrationContractJSON = JSON.stringify(hydrationContractRaw || []);
@@ -3319,23 +3333,39 @@ async function renderRouteDom(page, ctx) {
     document.querySelectorAll('[data-virtual-spacer]').forEach((el) => { el.style.height = '0px'; });
   });
 
-  // Deterministic output: randomized CSS anchor-positioning names
-  // (--dropdown-x7f2, --popover-…, --anchor-…) are regenerated per run and
-  // made every render a phantom diff. Renumber them sequentially in DOM
-  // order so identical content serializes identically.
+  // Deterministic output: randomized anchor names (--dropdown-x7f2, --combobox-…)
+  // and generated ids (combobox-menu-…) are regenerated per run and made every
+  // render a phantom diff. Renumber them sequentially in DOM order so identical
+  // content serializes identically; one map keeps id/aria-controls pairs linked.
   await page.evaluate(() => {
-    const RE = /--(dropdown|popover|anchor)-[a-z0-9]+/g;
+    // The view-transition override lands at DOMContentLoaded, before or after
+    // late head styles (#manifest-tailwind-variants): pin it last in <head>.
+    const vt = window.__mnfstVtKillStyle;
+    if (vt && vt.isConnected && document.head && vt.parentNode === document.head) document.head.appendChild(vt);
+
+    // Anchor names are values (never `--name:` declarations or `var(--name)` reads).
+    const ANCHOR_RE = /(?<!var\(\s*)--(dropdown|popover|anchor|combobox|tooltip)-[a-z0-9]+(?![\w-]|\s*:)/g;
+    const ID_RE = /(?<![\w-])(combobox-menu|combobox-editor|mnfst-dropdown|mnfst-tooltip)-[a-z0-9]+(?!\w)/g; // keeps -opt-N suffixes
+    const ID_ATTRS = new Set(['id', 'for', 'list', 'popovertarget', 'aria-controls', 'aria-owns',
+      'aria-labelledby', 'aria-describedby', 'aria-activedescendant']);
     const map = new Map();
-    const counters = { dropdown: 0, popover: 0, anchor: 0 };
-    const rename = (m, kind) => {
-      if (!map.has(m)) map.set(m, `--${kind}-p${++counters[kind]}`);
+    const counters = {};
+    const rename = (prefix) => (m, kind) => {
+      if (!map.has(m)) {
+        counters[prefix + kind] = (counters[prefix + kind] || 0) + 1;
+        map.set(m, `${prefix}${kind}-p${counters[prefix + kind]}`);
+      }
       return map.get(m);
     };
+    const renameAnchor = rename('--');
+    const renameId = rename('');
     for (const el of document.querySelectorAll('*')) {
-      for (const attr of el.attributes) {
-        if (!attr.value || attr.value.indexOf('--') === -1) continue;
-        const next = attr.value.replace(RE, (m, kind) => rename(m, kind));
-        if (next !== attr.value) el.setAttribute(attr.name, next);
+      for (const attr of [...el.attributes]) {
+        const v = attr.value;
+        if (!v || v.indexOf('-') === -1) continue;
+        let next = v.indexOf('--') !== -1 ? v.replace(ANCHOR_RE, renameAnchor) : v;
+        if (ID_ATTRS.has(attr.name)) next = next.replace(ID_RE, renameId);
+        if (next !== v) el.setAttribute(attr.name, next);
       }
     }
 
@@ -4186,6 +4216,7 @@ export {
   htmlToText,
   groupLlmsSections,
   renderRouteDom,
+  buildHydrationContract,
   finalizeRouteHtml,
   extractRouteContentFromHtml,
   buildRobotsTxt,

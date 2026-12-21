@@ -89,6 +89,14 @@ describe('code fence language aliases', () => {
         expect(PLAINTEXT.has('tsv')).toBe(true)
     })
 
+    it('HTML loads the grammars its <script> and <style> embed before highlighting', async () => {
+        expect(DEPS.xml).toEqual(['javascript', 'css'])
+        const code = boot(true)
+        await code.loadHighlightJS('html')
+        const langPaths = vendor.script.mock.calls.map(c => c[0]).filter(p => p.startsWith(LANG_PREFIX))
+        expect(langPaths).toEqual(['javascript', 'css', 'xml'].map(l => `${LANG_PREFIX}${l}.min.js`))
+    })
+
     it('integrity mode: only locked files load, never a missing grammar', async () => {
         for (const name of FENCES) {
             const code = boot(true)
