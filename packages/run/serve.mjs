@@ -4,7 +4,7 @@
  *
  * Usage:
  *   npx mnfst-run [dir] [--port 5001] [--idle-shutdown 30] [--no-idle-shutdown]
- *                 [--open | --no-open]
+ *                 [--open | --no-open] [--edit]
  *   npx mnfst-run --list
  *
  *   dir                 Directory to serve (default: current directory). Any
@@ -31,6 +31,9 @@
  *                       panel already shows the page, so a second browser tab
  *                       is just noise. Put `--no-open` in an LLM preview's
  *                       launch config to guarantee suppression.
+ *   --edit              Editable preview: an edit bar on every page saves changes
+ *                       to the project's files. Off by default; AI clients pass it
+ *                       for the preview in their browser pane. MNFST_EDIT=1 too.
  *   --attach            Supervised/agent mode (e.g. an LLM preview panel that
  *                       assigns a port and tracks the process it spawns). Never
  *                       starts a SECOND dev server for a project already running:
@@ -364,10 +367,11 @@ if (listMode) {
 }
 
 const root = resolve(process.cwd(), dir);
-const EDIT_ENABLED = process.argv.includes('--edit') || process.env.MNFST_EDIT === '1';   // gates /__edit/save (edit-plugin source write-back, authoring only)
-// Preview editing: an edit bar on every page; saving writes the source.
-// On by default; --no-editing or MNFST_EDITING=0 turns it off. The token keeps other sites' pages out.
-const PREVIEW_EDIT_ENABLED = !process.argv.includes('--no-editing') && process.env.MNFST_EDITING !== '0';
+// Editable preview (--edit or MNFST_EDIT=1; off by default): the edit bar on every page, and the Edit
+// module's source write-back. AI clients pass it when they open a preview in their browser pane.
+const EDIT_ENABLED = process.argv.includes('--edit') || process.env.MNFST_EDIT === '1';
+// The token keeps other sites' pages out of the edit endpoints.
+const PREVIEW_EDIT_ENABLED = EDIT_ENABLED;
 const PREVIEW_EDIT_TOKEN = randomBytes(16).toString('hex');
 // Where the project is hosted, read fresh: the Manifest block in CLAUDE.md/AGENTS.md, else .mcp.json for the id.
 const HOSTINGS = ['Manifest managed', 'Own host via GitHub', 'External (self-managed)'];

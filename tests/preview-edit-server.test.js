@@ -47,7 +47,7 @@ beforeAll(async () => {
     dir = mkdtempSync(path.join(tmpdir(), 'mnfst-preview-edit-'))
     writeFileSync(path.join(dir, 'manifest.json'), '{"name":"p"}')
     for (const [f, t] of Object.entries(FILES)) { mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); writeFileSync(path.join(dir, f), t) }
-    server = await start([]); port = server.port
+    server = await start(['--edit']); port = server.port
     const html = await fetch(`http://localhost:${port}/`).then(r => r.text())
     token = html.match(/__mnfst_preview_edit__\.js" data-token="([0-9a-f]+)"/)[1]
 }, 15000)
@@ -116,10 +116,10 @@ it('refuses requests without the token or from another origin', async () => {
     expect(src('components/card.html')).toBe(FILES['components/card.html'])
 })
 
-it('--no-editing turns it off', async () => {
+it('is off without --edit', async () => {
     const other = mkdtempSync(path.join(tmpdir(), 'mnfst-preview-edit-off-'))
     writeFileSync(path.join(other, 'index.html'), PAGE)
-    const off = await start(['--no-editing'], other)
+    const off = await start([], other)
     try {
         const html = await fetch(`http://localhost:${off.port}/`).then(r => r.text())
         expect(html).not.toContain('__mnfst_preview_edit__')
@@ -178,7 +178,7 @@ it('reports where the project is hosted, from the project record or .mcp.json, a
         const at = mkdtempSync(path.join(tmpdir(), 'mnfst-preview-edit-project-'))
         writeFileSync(path.join(at, 'index.html'), '<html><body><p>Hi</p></body></html>')
         for (const [f, body] of Object.entries(files)) writeFileSync(path.join(at, f), body)
-        const s = await start([], at)
+        const s = await start(['--edit'], at)
         try {
             const tag = (await fetch(`http://localhost:${s.port}/`).then(r => r.text())).match(/<script src="\/__mnfst_preview_edit__\.js"[^>]*>/)[0]
             const token = tag.match(/data-token="(\w+)"/)[1]

@@ -394,7 +394,7 @@
       key([ALT + 'Z'], 'Undo') + key([ALT + SHIFT + 'Z'], 'Redo') + key([ALT + SHIFT + 'H'], 'Hide or show the bar') + key(['?'], 'This help') + '</dl>' +
       '<div class="links"><a href="' + DOCS + '" target="_blank" rel="noopener">Preview editing docs' + svg('open', 13) + '</a>' +
       '<a href="https://manifestx.dev/docs" target="_blank" rel="noopener">Manifest docs' + svg('open', 13) + '</a></div>' +
-      '<p class="note">To turn editing off for a project, start the dev server with <code>--no-editing</code>.</p></div></div>';
+      '<p class="note">Editing is on because this preview was started with <code>--edit</code>. Without it, the preview is view-only.</p></div></div>';
   }
   function openHelp() { openMenu(false); hideToast(); if (!help.open) { help.showModal(); help.focus(); } }
   function loadInfo() {
