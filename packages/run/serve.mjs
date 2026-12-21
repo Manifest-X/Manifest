@@ -369,18 +369,34 @@ const EDIT_ENABLED = process.argv.includes('--edit') || process.env.MNFST_EDIT =
 // On by default; --no-text-edit or MNFST_TEXT_EDIT=0 turns it off. The token keeps other sites' pages out.
 const TEXT_EDIT_ENABLED = !process.argv.includes('--no-text-edit') && process.env.MNFST_TEXT_EDIT !== '0';
 const TEXT_EDIT_TOKEN = randomBytes(16).toString('hex');
-// The hosted project, when .mcp.json names one, so the bar can link to it in the dashboard.
-const HOSTED_PROJECT = (() => {
-  try {
+// Where the project is hosted, read fresh: the Manifest block in CLAUDE.md/AGENTS.md, else .mcp.json for the id.
+const HOSTINGS = ['Manifest managed', 'Own host via GitHub', 'External (self-managed)'];
+function projectInfo() {
+  const out = {};
+  const field = (text, name) => { const m = text.match(new RegExp('^\\s*[-*]\\s*\\*\\*' + name + ':\\*\\*\\s*(.+?)\\s*$', 'mi')); return m ? m[1].replace(/^[`<]+|[`>]+$/g, '') : ''; };
+  const url = (v) => { try { const u = new URL(v); return /^https?:$/.test(u.protocol) ? u.href : ''; } catch { return ''; } };
+  for (const f of ['CLAUDE.md', 'AGENTS.md']) {
+    let text; try { text = readFileSync(join(root, f), 'utf8'); } catch { continue; }
+    const block = text.match(/<!-- manifest:project -->([\s\S]*?)<!-- \/manifest:project -->/);
+    if (block) text = block[1];
+    const hosting = field(text, 'Hosting'), id = field(text, 'Project id');
+    if (HOSTINGS.includes(hosting)) out.hosting = hosting;
+    if (/^[\w-]{1,64}$/.test(id)) out.project = id;
+    const staging = url(field(text, 'Staging URL')), live = url(field(text, 'Production URL'));
+    if (staging) out.staging = staging;
+    if (live) out.live = live;
+    if (out.hosting || out.project || staging || live) break;
+  }
+  if (!out.project) try {
     const servers = JSON.parse(readFileSync(join(root, '.mcp.json'), 'utf8')).mcpServers || {};
     for (const s of Object.values(servers)) {
       const id = s && s.headers && s.headers['X-Manifest-Project'];
-      if (typeof id === 'string' && /^[\w-]{1,64}$/.test(id)) return id;
+      if (typeof id === 'string' && /^[\w-]{1,64}$/.test(id)) { out.project = id; break; }
     }
   } catch { }
-  return '';
-})();
-const TEXT_EDIT_SCRIPT = `<script src="/__mnfst_text_edit__.js" data-token="${TEXT_EDIT_TOKEN}"${HOSTED_PROJECT ? ` data-project="${HOSTED_PROJECT}"` : ''} defer>\x3c/script>`;
+  return out;
+}
+const TEXT_EDIT_SCRIPT = `<script src="/__mnfst_text_edit__.js" data-token="${TEXT_EDIT_TOKEN}" defer>\x3c/script>`;
 
 // Load .env from the serving root (if present) and pre-build the inject
 // script. Kept as a single string so serveFile doesn't re-stringify on every
@@ -2517,7 +2533,7 @@ const server = createServer((req, res) => {
     return;
   }
 
-  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open') {
+  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project') {
     if (!TEXT_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== TEXT_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
@@ -2527,6 +2543,7 @@ const server = createServer((req, res) => {
       let out;
       try {
         let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch { }
+        if (urlPath === '/__edit/project') { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(projectInfo())); return; }
         const body = JSON.parse(raw);
         if (urlPath === '/__edit/open') {
           const reply = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };

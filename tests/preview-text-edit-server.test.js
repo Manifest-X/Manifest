@@ -173,16 +173,26 @@ it('opens project files in the editor, and nothing outside the project', async (
     expect(await open({ file: 'index.html' }, { 'X-Manifest-Edit': 'nope' })).toBe(403)
 })
 
-it('passes the hosted project from .mcp.json to the bar, and nothing unsafe', async () => {
-    const page = async (mcp) => {
-        const at = mkdtempSync(path.join(tmpdir(), 'mnfst-text-edit-mcp-'))
+it('reports where the project is hosted, from the project record or .mcp.json, and nothing unsafe', async () => {
+    const info = async (files) => {
+        const at = mkdtempSync(path.join(tmpdir(), 'mnfst-text-edit-project-'))
         writeFileSync(path.join(at, 'index.html'), '<html><body><p>Hi</p></body></html>')
-        if (mcp) writeFileSync(path.join(at, '.mcp.json'), JSON.stringify({ mcpServers: { manifest: { type: 'http', url: 'https://mcp.manifestx.dev/mcp', headers: { 'X-Manifest-Project': mcp } } } }))
+        for (const [f, body] of Object.entries(files)) writeFileSync(path.join(at, f), body)
         const s = await start([], at)
-        try { return (await fetch(`http://localhost:${s.port}/`).then(r => r.text())).match(/<script src="\/__mnfst_text_edit__\.js"[^>]*>/)[0] }
+        try {
+            const tag = (await fetch(`http://localhost:${s.port}/`).then(r => r.text())).match(/<script src="\/__mnfst_text_edit__\.js"[^>]*>/)[0]
+            const token = tag.match(/data-token="(\w+)"/)[1]
+            const origin = `http://localhost:${s.port}`
+            expect((await fetch(`${origin}/__edit/project`, { method: 'POST', headers: { Origin: origin }, body: '{}' })).status).toBe(403)
+            return await fetch(`${origin}/__edit/project`, { method: 'POST', headers: { Origin: origin, 'X-Manifest-Edit': token }, body: '{}' }).then(r => r.json())
+        }
         finally { s.proc.kill(); rmSync(at, { recursive: true, force: true }) }
     }
-    expect(await page('proj_abc-1')).toContain('data-project="proj_abc-1"')
-    expect(await page('"><script>alert(1)</script>')).not.toContain('data-project')
-    expect(await page(null)).not.toContain('data-project')
-}, 30000)
+    const mcp = (id) => JSON.stringify({ mcpServers: { manifest: { type: 'http', url: 'https://mcp.manifestx.dev/mcp', headers: { 'X-Manifest-Project': id } } } })
+    expect(await info({ 'CLAUDE.md': '# Notes\n\n<!-- manifest:project -->\n## Manifest project\n\n- **Hosting:** Manifest managed\n- **Project id:** proj_abc-1\n- **Staging URL:** https://abc-staging.manifestx.ai\n- **Production URL:** <https://abc.example.com>\n<!-- /manifest:project -->\n' }))
+        .toEqual({ hosting: 'Manifest managed', project: 'proj_abc-1', staging: 'https://abc-staging.manifestx.ai/', live: 'https://abc.example.com/' })
+    expect(await info({ 'AGENTS.md': '# Project\n\n- **Hosting:** Own host via GitHub\n- **Staging URL:** javascript:alert(1)\n', '.mcp.json': mcp('proj_x') }))
+        .toEqual({ hosting: 'Own host via GitHub', project: 'proj_x' })
+    expect(await info({ '.mcp.json': mcp('"><script>alert(1)</script>') })).toEqual({})
+    expect(await info({})).toEqual({})
+}, 60000)

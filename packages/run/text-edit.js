@@ -1,7 +1,7 @@
 // Preview text editing (mnfst-run). A bar at the bottom switches between preview and edit; in edit mode
 // clicking text edits it, Enter or clicking away saves to its source, Escape cancels.
 (function () {
-  var me = document.currentScript, token = me && me.dataset.token, project = me && me.dataset.project;
+  var me = document.currentScript, token = me && me.dataset.token;
   if (!token || window.__manifestRender || window.__previewTextEdit) return;
   window.__previewTextEdit = true;
 
@@ -11,7 +11,7 @@
   var SIMPLE_EXPR = /^\s*\$?[\w$]+(\??\.[\w$]+|\[\d+\])*\s*$/;
   var MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   var OPT = MAC ? '⌥' : 'Alt', ALT = MAC ? '⌥' : 'Alt+', SHIFT = MAC ? '⇧' : 'Shift+';
-  var barHidden = false, active = null, hover = null, quiet = {}, mode = false, altDown = 0, passing = false, host, root, menu, toastEl, toastTimer = 0;
+  var barHidden = false, active = null, hover = null, quiet = {}, mode = false, altDown = 0, passing = false, info = null, host, root, menu, help, toastEl, toastTimer = 0;
 
   function store(k, v) { try { if (v === undefined) return JSON.parse(localStorage.getItem('preview-edit:' + k)); localStorage.setItem('preview-edit:' + k, JSON.stringify(v)); } catch (e) { } }
   function session(k, v) { try { if (v === undefined) return JSON.parse(sessionStorage.getItem('preview-edit:' + k)); sessionStorage.setItem('preview-edit:' + k, JSON.stringify(v)); } catch (e) { } }
@@ -231,13 +231,15 @@
   // The bar
   var LOGO = '<svg viewBox="40 90 432 334" width="18" height="14" aria-hidden="true"><g fill="none" stroke="#DFAC20" stroke-width="28" stroke-linejoin="round"><path d="M128 115H106Q84 115 84 137V226Q84 242 66 262Q84 282 84 298V387Q84 409 106 409H128"/><path d="M384 115H406Q428 115 428 137V226Q428 242 446 262Q428 282 428 298V387Q428 409 406 409H384"/></g><path fill="#DFAC20" d="M153 157H185L256 300 327 157H359V362H331V222L268 362H244L181 222V362H153Z"/></svg>';
   var DOCS = 'https://manifestx.dev/docs/platform/edit#preview';
-  var DASH = 'https://dash.manifestx.dev' + (project ? '/project/' + encodeURIComponent(project) : '');
+  var DASH = 'https://dash.manifestx.dev';
+  var PUBLISH = 'https://manifestx.dev/docs/platform/publish#put-it-online';
   var ICON = {
     eye: '<path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0"/><circle cx="12" cy="12" r="3"/>',
     pencil: '<path d="M21.17 6.81a1 1 0 0 0-3.99-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z"/><path d="m15 5 4 4"/>',
     dots: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
     undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>',
     redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/>',
+    close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
     open: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'
   };
   function svg(name, size) { return '<svg viewBox="0 0 24 24" width="' + (size || 16) + '" height="' + (size || 16) + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON[name] + '</svg>'; }
@@ -252,14 +254,20 @@
     '.menu{position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);width:340px;max-height:min(70vh,560px);overflow:auto;padding:6px;border-radius:12px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);color:var(--fg)}' +
     '.menu[hidden]{display:none}.menu h4{all:unset;display:block;padding:8px 8px 4px;font-size:11px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--mute)}' +
     '.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 8px;border-radius:8px;color:var(--strong);min-height:32px}' +
-    '.menu button.row{width:100%;height:auto}.menu button.row[disabled]{opacity:.45;cursor:default;background:none}' +
+    '.menu button.row{width:100%;height:auto}.menu a.row{all:unset;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 8px;border-radius:8px;color:var(--strong);min-height:32px;box-sizing:border-box;cursor:pointer}.menu a.row svg{color:var(--mute)}.menu a.row:hover{background:var(--hover)}.menu a.row:focus-visible{outline:2px solid var(--mute)}' +
     '.seg{display:flex;gap:2px;padding:2px;border-radius:8px;background:var(--hover)}.seg button{width:auto;height:24px;padding:0 8px;border-radius:6px;font-size:12px}' +
     '.empty{padding:6px 8px;color:var(--mute)}' +
     '.head{display:flex;align-items:center;gap:8px;padding:6px 6px 8px 8px;margin-bottom:2px;border-bottom:1px solid var(--line)}.head strong{font-weight:600;color:var(--strong)}.head .grow{flex:1}.head button{width:26px;height:26px;border-radius:6px}.head button[disabled]{opacity:.35;cursor:default;background:none;color:var(--fg)}' +
-    '.head a{all:unset;display:inline-flex;align-items:center;gap:3px;height:24px;padding:0 7px;border-radius:6px;font-size:12px;color:var(--fg);cursor:pointer}.head a:hover{background:var(--hover);color:var(--strong)}.head a:focus-visible{outline:2px solid var(--mute)}' +
-    '.keys{display:flex;flex-wrap:wrap;gap:4px 12px;padding:2px 8px 6px;font-size:12px;color:var(--mute)}.keys span{display:inline-flex;align-items:center;gap:5px}' +
+    '.foot{margin-top:4px;padding-top:4px;border-top:1px solid var(--line)}' +
+    '.help{padding:0;margin:auto;border:1px solid var(--line);border-radius:14px;background:var(--bg);color:var(--fg);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);width:min(520px,calc(100vw - 32px));max-height:min(85vh,720px);font:inherit;overflow:auto}' +
+    '.help::backdrop{background:rgba(0,0,0,.3)}.help:focus{outline:none}' +
+    '.dlg{padding:4px 18px 16px}.dlg .head{padding:12px 0 10px;margin:0 0 4px}.dlg .head strong{font-size:14px}' +
+    '.dlg h4{all:unset;display:block;margin:14px 0 6px;font-size:11px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--mute)}' +
+    '.dlg ul{margin:0;padding:0 0 0 18px}.dlg li{margin:0 0 5px;color:var(--strong)}.dlg li::marker{color:var(--mute)}' +
+    '.keys{display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;align-items:center;margin:0}.keys dt{margin:0}.keys dd{margin:0;color:var(--strong)}' +
+    '.links{display:flex;flex-wrap:wrap;gap:6px;margin-top:16px}.links a{all:unset;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px;cursor:pointer}.links a:hover{background:var(--on)}.links a:focus-visible{outline:2px solid var(--mute)}' +
     'kbd{font:11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;padding:3px 5px;border-radius:5px;border:1px solid var(--line);color:var(--fg);white-space:nowrap}' +
-    '.note{padding:6px 8px 4px;font-size:12px;color:var(--mute)}.note code{font:11px ui-monospace,Menlo,monospace}' +
+    '.note{padding:6px 8px 4px;font-size:12px;color:var(--mute)}.dlg .note{margin:0;padding:14px 0 0}.note code{font:11px ui-monospace,Menlo,monospace}' +
     '.toast{position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;width:max-content;max-width:min(90vw,460px);padding:6px 6px 6px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);color:var(--strong);transition:opacity .2s}' +
     '.toast:not(.act){padding:8px 12px;pointer-events:none}.toast button{width:auto;height:26px;padding:0 10px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px}.toast button:hover{background:var(--on)}' +
     '.toast.err{color:var(--err)}.toast[hidden]{display:none}';
@@ -270,16 +278,19 @@
     root.innerHTML = '<style>' + STYLE + '</style><div class="wrap">' +
       '<div class="toast" role="status" hidden></div>' +
       '<div class="menu" role="menu" hidden></div>' +
+      '<dialog class="help" aria-labelledby="help-title" tabindex="-1">' + helpHtml() + '</dialog>' +
       '<div class="bar" role="toolbar" aria-label="Preview editing">' +
       '<button data-act="preview" aria-label="Preview" title="Preview">' + svg('eye') + '</button>' +
       '<button data-act="edit" aria-label="Edit text" title="Edit text">' + svg('pencil') + '</button>' +
       '<span class="sep"></span>' +
       '<button data-act="menu" aria-label="Options" title="Options" aria-haspopup="menu" aria-expanded="false">' + svg('dots') + '</button>' +
       '</div></div>';
-    menu = root.querySelector('.menu'); toastEl = root.querySelector('.toast');
+    menu = root.querySelector('.menu'); help = root.querySelector('.help'); toastEl = root.querySelector('.toast');
     // The note's button keeps focus in the text, so the edit (and its note) stays open.
     root.addEventListener('mousedown', function (e) { if (e.target.closest('.toast button')) e.preventDefault(); });
     root.addEventListener('click', function (e) {
+      if (e.target === help) { help.close(); return; }
+      if (e.target.closest('.menu a')) { openMenu(false); return; }
       var b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
       var act = b.getAttribute('data-act');
       if (act === 'preview') setMode(false);
@@ -289,6 +300,8 @@
       else if (act === 'undo') step(true);
       else if (act === 'redo') step(false);
       else if (act === 'hide') { openMenu(false); setHidden(true); }
+      else if (act === 'help') openHelp();
+      else if (act === 'close') help.close();
       else if (act === 'start') { store('startInEdit', !store('startInEdit')); render(); }
       else if (act === 'source') { store('source', b.getAttribute('data-v')); render(); }
       else if (act === 'toast' && toastEl._action) { var fn = toastEl._action; hideToast(); fn(); }
@@ -343,27 +356,53 @@
     if (menu.hidden) return;
     var src = sourceSetting(), canUndo = (session('history') || []).length, canRedo = (session('redo') || []).length;
     var seg = function (v, label) { return '<button data-act="source" data-v="' + v + '" aria-pressed="' + (src === v) + '">' + label + '</button>'; };
-    var key = function (keys, label) { return '<span><kbd>' + keys + '</kbd>' + label + '</span>'; };
+    var link = function (href, label) { return '<a class="row" role="menuitem" href="' + esc(href) + '" target="_blank" rel="noopener"><span>' + label + '</span>' + svg('open', 14) + '</a>'; };
+    var p = info || {}, project = '';
+    if (p.staging) project += link(p.staging, 'Open staging site');
+    if (p.live) project += link(p.live, 'Open live site');
+    if (p.project || p.hosting === 'Manifest managed') project += link(DASH + (p.project ? '/project/' + encodeURIComponent(p.project) : ''), 'Dashboard');
+    if (!project && info && !p.hosting) project = link(PUBLISH, 'Put this online');
     menu.innerHTML =
       '<div class="head">' + LOGO + '<strong>Manifest</strong>' +
       '<button data-act="undo" aria-label="Undo" title="Undo (' + ALT + 'Z)"' + (canUndo ? '' : ' disabled') + '>' + svg('undo', 15) + '</button>' +
-      '<button data-act="redo" aria-label="Redo" title="Redo (' + ALT + SHIFT + 'Z)"' + (canRedo ? '' : ' disabled') + '>' + svg('redo', 15) + '</button>' +
-      '<span class="grow"></span>' +
-      '<a href="' + DOCS + '" target="_blank" rel="noopener">Docs</a>' +
-      '<a href="' + esc(DASH) + '" target="_blank" rel="noopener">Dashboard</a></div>' +
-      '<h4>Shortcuts</h4>' +
-      '<div class="keys">' + key('Tap ' + OPT, 'Switch mode') + key(OPT + ' click', 'Use the page') + key('Enter', 'Save') + key('Esc', 'Cancel') +
-      key('Tab', 'Next') + key(SHIFT + 'Tab', 'Previous') + key(ALT + 'Z', 'Undo') + key(ALT + SHIFT + 'Z', 'Redo') + '</div>' +
+      '<button data-act="redo" aria-label="Redo" title="Redo (' + ALT + SHIFT + 'Z)"' + (canRedo ? '' : ' disabled') + '>' + svg('redo', 15) + '</button></div>' +
+      (project ? '<h4>Project</h4>' + project : '') +
       '<h4>Options</h4>' +
       '<div class="row"><span>Show source file</span><span class="seg" role="group" aria-label="Show source file">' + seg('none', 'Never') + seg('select', 'On select') + seg('save', 'On save') + '</span></div>' +
       '<button class="row" role="menuitemcheckbox" aria-checked="' + !!store('startInEdit') + '" data-act="start"><span>Start in edit mode</span><span>' + (store('startInEdit') ? '✓' : '') + '</span></button>' +
       '<button class="row" role="menuitem" data-act="hide"><span>Hide this bar</span><kbd>' + ALT + SHIFT + 'H</kbd></button>' +
-      '<div class="note">Edits save to the project\'s files. To turn this off for a project, start the dev server with <code>--no-text-edit</code>.</div>';
+      '<div class="foot"><button class="row" role="menuitem" data-act="help"><span>Help and shortcuts</span><kbd>?</kbd></button></div>';
+  }
+  function helpHtml() {
+    var key = function (keys, label) { return '<dt>' + keys.map(function (k) { return '<kbd>' + k + '</kbd>'; }).join(' ') + '</dt><dd>' + label + '</dd>'; };
+    return '<div class="dlg"><div class="head">' + LOGO + '<strong id="help-title">Editing in the preview</strong><span class="grow"></span>' +
+      '<button data-act="close" aria-label="Close" title="Close (Esc)">' + svg('close', 15) + '</button></div>' +
+      '<h4>Editing text</h4><ul>' +
+      '<li>In edit mode, click any text to change it. Enter or clicking away saves it, and Esc cancels.</li>' +
+      '<li>Each change saves where the text comes from: the page, a component, a markdown or data file, or a translation.</li>' +
+      '<li>Text from a cloud record saves to the record, so it changes everywhere that record shows, published sites included.</li>' +
+      '<li>Only the words change. Formatting, links and layout stay as they are.</li>' +
+      '<li>Text a script works out, like a total or a date, can\'t be edited here and shows no outline.</li></ul>' +
+      '<h4>Everything else</h4><ul>' +
+      '<li>For layout, styling, new pages and features, ask in chat. The preview updates as the files change.</li>' +
+      '<li>Changes stay on your computer until they\'re published. Staging is for checking them, and the live site is what everyone sees.</li>' +
+      '<li>To publish, ask in chat to put it on staging or take it live.</li></ul>' +
+      '<h4>Shortcuts</h4><dl class="keys">' +
+      key(['Tap ' + OPT], 'Switch between preview and edit') + key([OPT + ' click'], 'Use the page while editing') +
+      key(['Enter'], 'Save') + key(['Esc'], 'Cancel') + key(['Tab', SHIFT + 'Tab'], 'Next or previous text') +
+      key([ALT + 'Z'], 'Undo') + key([ALT + SHIFT + 'Z'], 'Redo') + key([ALT + SHIFT + 'H'], 'Hide or show the bar') + key(['?'], 'This help') + '</dl>' +
+      '<div class="links"><a href="' + DOCS + '" target="_blank" rel="noopener">Preview editing docs' + svg('open', 13) + '</a>' +
+      '<a href="https://manifestx.dev/docs" target="_blank" rel="noopener">Manifest docs' + svg('open', 13) + '</a></div>' +
+      '<p class="note">To turn editing off for a project, start the dev server with <code>--no-text-edit</code>.</p></div>';
+  }
+  function openHelp() { openMenu(false); hideToast(); if (!help.open) { help.showModal(); help.focus(); } }
+  function loadInfo() {
+    post('/__edit/project', {}).then(function (r) { var same = JSON.stringify(r) === JSON.stringify(info); info = r; if (!same) render(); }, function () { });
   }
   function openMenu(open) {
     menu.hidden = !open;
     root.querySelector('[data-act=menu]').setAttribute('aria-expanded', String(open));
-    if (open) { hideToast(); render(); }
+    if (open) { hideToast(); render(); loadInfo(); }
   }
   function hideToast() { clearTimeout(toastTimer); toastEl.hidden = true; delete toastEl.dataset.sticky; toastEl._action = null; }
   // A note above the bar; errors stay longer, sticky notes stay until the edit ends.
@@ -386,6 +425,7 @@
   function setHidden(h) { barHidden = h; place(); store('hidden', h); if (h) setMode(false); else toast('Tap ' + OPT + ' to switch preview and edit.'); }
 
   build();
+  loadInfo();
   barHidden = !!store('hidden'); place();
   var saved = session('mode');
   setMode(!barHidden && (saved != null ? saved : !!store('startInEdit')));
@@ -397,6 +437,7 @@
   function typingIn(t) { return t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)); }
 
   document.addEventListener('keydown', function (e) {
+    if (help.open) return;
     if (isAlt(e)) { if (!e.repeat) altDown = Date.now(); return; }
     altDown = 0;
     if (e.altKey && !e.metaKey && !e.ctrlKey && e.shiftKey && e.code === 'KeyH') { e.preventDefault(); setHidden(!barHidden); return; }
@@ -414,11 +455,12 @@
     if (barHidden) return;
     if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === 'KeyZ' && !typingIn(e.target)) { e.preventDefault(); step(true); }
     else if (e.altKey && !e.metaKey && !e.ctrlKey && e.shiftKey && e.code === 'KeyZ' && !typingIn(e.target)) { e.preventDefault(); step(false); }
+    else if (e.key === '?' && !e.altKey && !e.metaKey && !e.ctrlKey && !typingIn(e.target)) { e.preventDefault(); openHelp(); }
     else if (e.key === 'Escape' && !menu.hidden) openMenu(false);
     else if (e.key === 'Escape' && mode) setMode(false);
   }, true);
   document.addEventListener('keyup', function (e) {
-    if (isAlt(e) && altDown && Date.now() - altDown < 600 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !barHidden) setMode(!mode);
+    if (isAlt(e) && altDown && Date.now() - altDown < 600 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !barHidden && !help.open) setMode(!mode);
     if (isAlt(e)) { altDown = 0; if (hover && !mode) setHover(null); }
   }, true);
   window.addEventListener('blur', function () { altDown = 0; setHover(null); });
