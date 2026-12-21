@@ -122,7 +122,7 @@ describe('case-insensitive fence names', () => {
     })
 
     it('lean mode: ENV, Vue, CSV, JSONC, Shell never escalate to the full bundle', async () => {
-        for (const [name, want] of [['ENV', ['bash']], ['Vue', ['xml']], ['CSV', []], ['JSONC', ['json']], ['Shell', ['bash', 'shell']]]) {
+        for (const [name, want] of [['ENV', ['bash']], ['Vue', ['css', 'javascript', 'xml']], ['CSV', []], ['JSONC', ['json']], ['Shell', ['bash', 'shell']]]) {
             const code = boot()
             await code.loadHighlightJS(name)
             expect(fullLoads(), name).toBe(0)
