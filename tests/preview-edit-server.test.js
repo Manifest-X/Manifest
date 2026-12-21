@@ -1,5 +1,5 @@
 /**
- * Preview text editing: /__edit/text finds the clicked element in the page or a component
+ * Preview editing: /__edit/text finds the clicked element in the page or a component
  * file by its text runs and rewrites only the runs that changed.
  */
 import { it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
@@ -44,12 +44,12 @@ const start = (args, at = dir) => new Promise((resolve, reject) => {
 let server
 beforeAll(async () => {
     process.env.MNFST_EDITOR = 'true'
-    dir = mkdtempSync(path.join(tmpdir(), 'mnfst-text-edit-'))
+    dir = mkdtempSync(path.join(tmpdir(), 'mnfst-preview-edit-'))
     writeFileSync(path.join(dir, 'manifest.json'), '{"name":"p"}')
     for (const [f, t] of Object.entries(FILES)) { mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); writeFileSync(path.join(dir, f), t) }
     server = await start([]); port = server.port
     const html = await fetch(`http://localhost:${port}/`).then(r => r.text())
-    token = html.match(/__mnfst_text_edit__\.js" data-token="([0-9a-f]+)"/)[1]
+    token = html.match(/__mnfst_preview_edit__\.js" data-token="([0-9a-f]+)"/)[1]
 }, 15000)
 afterAll(() => { try { server.proc.kill() } catch { } try { rmSync(dir, { recursive: true, force: true }) } catch { } })
 beforeEach(() => { for (const [f, t] of Object.entries(FILES)) writeFileSync(path.join(dir, f), t) })
@@ -63,7 +63,7 @@ const edit = call('text'), locate = call('locate'), open = call('open')
 
 it('injects the editor script with a per-run token, and serves it', async () => {
     expect(token).toMatch(/^[0-9a-f]{32}$/)
-    const js = await fetch(`http://localhost:${port}/__mnfst_text_edit__.js`)
+    const js = await fetch(`http://localhost:${port}/__mnfst_preview_edit__.js`)
     expect(js.status).toBe(200)
     expect(await js.text()).toContain('X-Manifest-Edit')
 })
@@ -116,13 +116,13 @@ it('refuses requests without the token or from another origin', async () => {
     expect(src('components/card.html')).toBe(FILES['components/card.html'])
 })
 
-it('--no-text-edit turns it off', async () => {
-    const other = mkdtempSync(path.join(tmpdir(), 'mnfst-text-edit-off-'))
+it('--no-editing turns it off', async () => {
+    const other = mkdtempSync(path.join(tmpdir(), 'mnfst-preview-edit-off-'))
     writeFileSync(path.join(other, 'index.html'), PAGE)
-    const off = await start(['--no-text-edit'], other)
+    const off = await start(['--no-editing'], other)
     try {
         const html = await fetch(`http://localhost:${off.port}/`).then(r => r.text())
-        expect(html).not.toContain('__mnfst_text_edit__')
+        expect(html).not.toContain('__mnfst_preview_edit__')
         expect((await fetch(`http://localhost:${off.port}/__edit/text`, { method: 'POST' })).status).toBe(404)
     } finally { off.proc.kill(); rmSync(other, { recursive: true, force: true }) }
 }, 15000)
@@ -175,12 +175,12 @@ it('opens project files in the editor, and nothing outside the project', async (
 
 it('reports where the project is hosted, from the project record or .mcp.json, and nothing unsafe', async () => {
     const info = async (files) => {
-        const at = mkdtempSync(path.join(tmpdir(), 'mnfst-text-edit-project-'))
+        const at = mkdtempSync(path.join(tmpdir(), 'mnfst-preview-edit-project-'))
         writeFileSync(path.join(at, 'index.html'), '<html><body><p>Hi</p></body></html>')
         for (const [f, body] of Object.entries(files)) writeFileSync(path.join(at, f), body)
         const s = await start([], at)
         try {
-            const tag = (await fetch(`http://localhost:${s.port}/`).then(r => r.text())).match(/<script src="\/__mnfst_text_edit__\.js"[^>]*>/)[0]
+            const tag = (await fetch(`http://localhost:${s.port}/`).then(r => r.text())).match(/<script src="\/__mnfst_preview_edit__\.js"[^>]*>/)[0]
             const token = tag.match(/data-token="(\w+)"/)[1]
             const origin = `http://localhost:${s.port}`
             expect((await fetch(`${origin}/__edit/project`, { method: 'POST', headers: { Origin: origin }, body: '{}' })).status).toBe(403)

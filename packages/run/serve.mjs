@@ -365,10 +365,10 @@ if (listMode) {
 
 const root = resolve(process.cwd(), dir);
 const EDIT_ENABLED = process.argv.includes('--edit') || process.env.MNFST_EDIT === '1';   // gates /__edit/save (edit-plugin source write-back, authoring only)
-// Preview text editing: Option/Alt-click text in the page to edit it in place; saving writes the source.
-// On by default; --no-text-edit or MNFST_TEXT_EDIT=0 turns it off. The token keeps other sites' pages out.
-const TEXT_EDIT_ENABLED = !process.argv.includes('--no-text-edit') && process.env.MNFST_TEXT_EDIT !== '0';
-const TEXT_EDIT_TOKEN = randomBytes(16).toString('hex');
+// Preview editing: an edit bar on every page; saving writes the source.
+// On by default; --no-editing or MNFST_EDITING=0 turns it off. The token keeps other sites' pages out.
+const PREVIEW_EDIT_ENABLED = !process.argv.includes('--no-editing') && process.env.MNFST_EDITING !== '0';
+const PREVIEW_EDIT_TOKEN = randomBytes(16).toString('hex');
 // Where the project is hosted, read fresh: the Manifest block in CLAUDE.md/AGENTS.md, else .mcp.json for the id.
 const HOSTINGS = ['Manifest managed', 'Own host via GitHub', 'External (self-managed)'];
 function projectInfo() {
@@ -396,7 +396,7 @@ function projectInfo() {
   } catch { }
   return out;
 }
-const TEXT_EDIT_SCRIPT = `<script src="/__mnfst_text_edit__.js" data-token="${TEXT_EDIT_TOKEN}" defer>\x3c/script>`;
+const PREVIEW_EDIT_SCRIPT = `<script src="/__mnfst_preview_edit__.js" data-token="${PREVIEW_EDIT_TOKEN}" defer>\x3c/script>`;
 
 // Load .env from the serving root (if present) and pre-build the inject
 // script. Kept as a single string so serveFile doesn't re-stringify on every
@@ -1764,7 +1764,7 @@ function pageOf(urlPath, manifest) {
 // The page a static or instance patch writes: the file it names, checked; a patch that names
 // none (an Edit module older than this server) writes index.html, unless its Referer is
 // served from another file.
-// Preview text edits. The page sends the clicked element's tag and its text nodes before and
+// Preview edits to text. The page sends the clicked element's tag and its text nodes before and
 // after; the source element whose text runs match is found in the page or a component file,
 // and only the runs that changed are rewritten.
 const COMMENTS = /<!--[\s\S]*?(?:--!?>|$)/g;
@@ -2281,7 +2281,7 @@ function serveFile(res, filePath) {
           : envInjectScript + injected;
       }
       // 2) Inject the live-reload script before </body> (or at end).
-      const tail = LIVE_RELOAD_SCRIPT + (TEXT_EDIT_ENABLED ? TEXT_EDIT_SCRIPT : '');
+      const tail = LIVE_RELOAD_SCRIPT + (PREVIEW_EDIT_ENABLED ? PREVIEW_EDIT_SCRIPT : '');
       injected = injected.includes('</body>')
         ? injected.replace('</body>', tail + '</body>')
         : injected + tail;
@@ -2526,17 +2526,17 @@ const server = createServer((req, res) => {
     return;
   }
 
-  if (urlPath === '/__mnfst_text_edit__.js') {
-    if (!TEXT_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
+  if (urlPath === '/__mnfst_preview_edit__.js') {
+    if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(readFileSync(new URL('./text-edit.js', import.meta.url)));
+    res.end(readFileSync(new URL('./preview-edit.js', import.meta.url)));
     return;
   }
 
   if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project') {
-    if (!TEXT_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
+    if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
-    if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== TEXT_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
+    if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
     let raw = '';
     req.on('data', c => { raw += c; if (raw.length > 2e5) req.destroy(); });
     req.on('end', () => {
@@ -2553,7 +2553,7 @@ const server = createServer((req, res) => {
         else if (urlPath === '/__edit/locate') out = locateText(body, manifest);
         else out = writeTextEdit(body, manifest);
       } catch (e) { out = { status: 'error', reason: String(e && e.message || e) }; }
-      if (out.status === 'written') console.log(`[mnfst-run] text edit saved to ${out.file}`);
+      if (out.status === 'written') console.log(`[mnfst-run] edit saved to ${out.file}`);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(out));
     });

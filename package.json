@@ -24,7 +24,7 @@
         "tailwindcss": "4.3.1"
     },
     "scripts": {
-    "playground": "node scripts/text-edit-playground.mjs",
+    "playground": "node scripts/preview-edit-playground.mjs",
         "clean": "rimraf src/styles/manifest.css src/styles/manifest.min.css src/styles/manifest.theme.css src/styles/manifest.code.css src/styles/manifest.code.min.css lib",
         "build": "cd src && node scripts/build.mjs",
         "start:src": "node packages/run/serve.mjs src",

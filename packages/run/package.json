@@ -9,7 +9,7 @@
   "files": [
     "bin",
     "serve.mjs",
-    "text-edit.js",
+    "preview-edit.js",
     "html-entities.json",
     "README.md"
   ],

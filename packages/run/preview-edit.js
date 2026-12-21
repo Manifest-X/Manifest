@@ -1,4 +1,4 @@
-// Preview text editing (mnfst-run). A bar at the bottom switches between preview and edit; in edit mode
+// Preview editing (mnfst-run). A bar at the bottom switches between preview and edit; in edit mode
 // clicking text edits it, Enter or clicking away saves to its source, Escape cancels.
 (function () {
   var me = document.currentScript, token = me && me.dataset.token;
@@ -259,15 +259,16 @@
     '.empty{padding:6px 8px;color:var(--mute)}' +
     '.head{display:flex;align-items:center;gap:8px;padding:6px 6px 8px 8px;margin-bottom:2px;border-bottom:1px solid var(--line)}.head strong{font-weight:600;color:var(--strong)}.head .grow{flex:1}.head button{width:26px;height:26px;border-radius:6px}.head button[disabled]{opacity:.35;cursor:default;background:none;color:var(--fg)}' +
     '.foot{margin-top:4px;padding-top:4px;border-top:1px solid var(--line)}' +
-    '.help{padding:0;margin:auto;border:1px solid var(--line);border-radius:14px;background:var(--bg);color:var(--fg);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);width:min(520px,calc(100vw - 32px));max-height:min(85vh,720px);font:inherit;overflow:auto}' +
-    '.help::backdrop{background:rgba(0,0,0,.3)}.help:focus{outline:none}' +
-    '.dlg{padding:4px 18px 16px}.dlg .head{padding:12px 0 10px;margin:0 0 4px}.dlg .head strong{font-size:14px}' +
-    '.dlg h4{all:unset;display:block;margin:14px 0 6px;font-size:11px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--mute)}' +
-    '.dlg ul{margin:0;padding:0 0 0 18px}.dlg li{margin:0 0 5px;color:var(--strong)}.dlg li::marker{color:var(--mute)}' +
-    '.keys{display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;align-items:center;margin:0}.keys dt{margin:0}.keys dd{margin:0;color:var(--strong)}' +
-    '.links{display:flex;flex-wrap:wrap;gap:6px;margin-top:16px}.links a{all:unset;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px;cursor:pointer}.links a:hover{background:var(--on)}.links a:focus-visible{outline:2px solid var(--mute)}' +
+    '.help{padding:0;margin:auto;border:1px solid var(--line);border-radius:14px;background:var(--bg);color:var(--fg);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);width:min(540px,calc(100vw - 32px));max-height:min(85vh,760px);font:inherit;overflow:hidden}' +
+    '.help[open]{display:flex;flex-direction:column}.help::backdrop{background:rgba(0,0,0,.3)}.help:focus{outline:none}' +
+    '.dlg{display:flex;flex-direction:column;flex:1;min-height:0}.dlg .head{flex:none;padding:14px 16px 12px 22px;margin:0}.dlg .head strong{font-size:14px}' +
+    '.dlg .body{flex:1;min-height:0;overflow:auto;padding:6px 22px 22px;line-height:1.5}' +
+    '.dlg h4{all:unset;display:block;margin:22px 0 10px;font-size:11px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--mute)}.dlg h4:first-child{margin-top:12px}' +
+    '.dlg ul{margin:0;padding:0 0 0 18px}.dlg li{margin:0 0 9px;color:var(--strong)}.dlg li:last-child{margin-bottom:0}.dlg li::marker{color:var(--mute)}' +
+    '.keys{display:grid;grid-template-columns:max-content 1fr;gap:10px 18px;align-items:center;margin:0}.keys dt{display:flex;gap:4px;margin:0}.keys dd{margin:0;color:var(--strong)}' +
+    '.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:26px}.links a{all:unset;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px;cursor:pointer}.links a:hover{background:var(--on)}.links a:focus-visible{outline:2px solid var(--mute)}' +
     'kbd{font:11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;padding:3px 5px;border-radius:5px;border:1px solid var(--line);color:var(--fg);white-space:nowrap}' +
-    '.note{padding:6px 8px 4px;font-size:12px;color:var(--mute)}.dlg .note{margin:0;padding:14px 0 0}.note code{font:11px ui-monospace,Menlo,monospace}' +
+    '.note{padding:6px 8px 4px;font-size:12px;color:var(--mute)}.dlg .note{margin:0;padding:18px 0 0}.note code{font:11px ui-monospace,Menlo,monospace}' +
     '.toast{position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;width:max-content;max-width:min(90vw,460px);padding:6px 6px 6px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);color:var(--strong);transition:opacity .2s}' +
     '.toast:not(.act){padding:8px 12px;pointer-events:none}.toast button{width:auto;height:26px;padding:0 10px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px}.toast button:hover{background:var(--on)}' +
     '.toast.err{color:var(--err)}.toast[hidden]{display:none}';
@@ -281,7 +282,7 @@
       '<dialog class="help" aria-labelledby="help-title" tabindex="-1">' + helpHtml() + '</dialog>' +
       '<div class="bar" role="toolbar" aria-label="Preview editing">' +
       '<button data-act="preview" aria-label="Preview" title="Preview">' + svg('eye') + '</button>' +
-      '<button data-act="edit" aria-label="Edit text" title="Edit text">' + svg('pencil') + '</button>' +
+      '<button data-act="edit" aria-label="Edit" title="Edit">' + svg('pencil') + '</button>' +
       '<span class="sep"></span>' +
       '<button data-act="menu" aria-label="Options" title="Options" aria-haspopup="menu" aria-expanded="false">' + svg('dots') + '</button>' +
       '</div></div>';
@@ -363,7 +364,7 @@
     if (p.project || p.hosting === 'Manifest managed') project += link(DASH + (p.project ? '/project/' + encodeURIComponent(p.project) : ''), 'Dashboard');
     if (!project && info && !p.hosting) project = link(PUBLISH, 'Put this online');
     menu.innerHTML =
-      '<div class="head">' + LOGO + '<strong>Manifest</strong>' +
+      '<div class="head">' + LOGO + '<strong>Manifest</strong><span class="grow"></span>' +
       '<button data-act="undo" aria-label="Undo" title="Undo (' + ALT + 'Z)"' + (canUndo ? '' : ' disabled') + '>' + svg('undo', 15) + '</button>' +
       '<button data-act="redo" aria-label="Redo" title="Redo (' + ALT + SHIFT + 'Z)"' + (canRedo ? '' : ' disabled') + '>' + svg('redo', 15) + '</button></div>' +
       (project ? '<h4>Project</h4>' + project : '') +
@@ -376,8 +377,8 @@
   function helpHtml() {
     var key = function (keys, label) { return '<dt>' + keys.map(function (k) { return '<kbd>' + k + '</kbd>'; }).join(' ') + '</dt><dd>' + label + '</dd>'; };
     return '<div class="dlg"><div class="head">' + LOGO + '<strong id="help-title">Editing in the preview</strong><span class="grow"></span>' +
-      '<button data-act="close" aria-label="Close" title="Close (Esc)">' + svg('close', 15) + '</button></div>' +
-      '<h4>Editing text</h4><ul>' +
+      '<button data-act="close" aria-label="Close" title="Close (Esc)">' + svg('close', 15) + '</button></div><div class="body">' +
+      '<h4>Editing</h4><ul>' +
       '<li>In edit mode, click any text to change it. Enter or clicking away saves it, and Esc cancels.</li>' +
       '<li>Each change saves where the text comes from: the page, a component, a markdown or data file, or a translation.</li>' +
       '<li>Text from a cloud record saves to the record, so it changes everywhere that record shows, published sites included.</li>' +
@@ -393,7 +394,7 @@
       key([ALT + 'Z'], 'Undo') + key([ALT + SHIFT + 'Z'], 'Redo') + key([ALT + SHIFT + 'H'], 'Hide or show the bar') + key(['?'], 'This help') + '</dl>' +
       '<div class="links"><a href="' + DOCS + '" target="_blank" rel="noopener">Preview editing docs' + svg('open', 13) + '</a>' +
       '<a href="https://manifestx.dev/docs" target="_blank" rel="noopener">Manifest docs' + svg('open', 13) + '</a></div>' +
-      '<p class="note">To turn editing off for a project, start the dev server with <code>--no-text-edit</code>.</p></div>';
+      '<p class="note">To turn editing off for a project, start the dev server with <code>--no-editing</code>.</p></div></div>';
   }
   function openHelp() { openMenu(false); hideToast(); if (!help.open) { help.showModal(); help.focus(); } }
   function loadInfo() {

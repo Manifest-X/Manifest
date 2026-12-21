@@ -1,5 +1,5 @@
 {
-  "name": "Text edit playground",
+  "name": "Preview editing playground",
   "data": {
     "team": "/data/team.json",
     "products": "/data/products.csv",
