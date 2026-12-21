@@ -13,7 +13,7 @@
        at DOMContentLoaded, racing against async plugin loads — by the time
        Alpine starts walking the DOM, plugin directives may not yet be
        registered and `$colors`/`$locale` magics will be undefined. -->
-  <script src="/scripts/manifest.js" data-plugins="components,router,data,icons,localization,color,markdown,dropdowns,code" data-plugin-base="/scripts" data-alpine="/scripts/alpine.cdn.js"></script>
+  <script src="/scripts/manifest.js" data-plugins="components,router,data,icons,localization,color,markdown,dropdowns,code,combobox" data-plugin-base="/scripts" data-alpine="/scripts/alpine.cdn.js"></script>
 
   <style>
     body {
@@ -87,6 +87,10 @@
     <!-- Modifier forms (x-markdown.safe) bake and clean up like plain x-markdown. -->
     <div id="markdown-safe-file" x-markdown.safe="data/safe.md"></div>
     <div id="markdown-safe-expr" x-data="{ note: 'safe **expr** <img src=data:, onerror=window.__mdXss=3>' }" x-markdown.safe="note"></div>
+
+    <!-- x-combobox mints random menu ids and anchor names: output renumbers them. -->
+    <input id="fixture-combobox" x-combobox="fixture-fruit" placeholder="Fruit">
+    <datalist id="fixture-fruit"><option>Apple</option><option>Pear</option></datalist>
   </section>
 
   <!-- Route: about -->
