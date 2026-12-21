@@ -1,0 +1,152 @@
+/**
+ * Preview editing of structure: /__edit/structure duplicates, deletes, moves, copies, cuts and
+ * pastes elements, makes and detaches components; /__edit/restore undoes and redoes them.
+ * /__edit/attr also adds and removes classes.
+ */
+import { it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync, unlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'path'
+import { fileURLToPath } from 'url'
+
+const SERVE = path.join(path.dirname(fileURLToPath(import.meta.url)), '../packages/run/serve.mjs')
+const PAGE = `<!doctype html>
+<html>
+<body>
+  <section class="hero p-4">
+    <h1>Title</h1>
+    <p class="lead">One</p>
+    <p class="lead">Two</p>
+  </section>
+  <ul>
+    <template x-for="i in items"><li class="item" x-text="i"></li></template>
+  </ul>
+  <x-card></x-card>
+  <x-card></x-card>
+  <x-badge tone="brand"></x-badge>
+</body>
+</html>
+`
+const FILES = {
+    'index.html': PAGE,
+    'components/card.html': '<article class="card">\n  <h2>Card</h2>\n</article>\n',
+    'components/badge.html': '<span x-text="$modify(\'tone\')"></span>\n'
+}
+let dir, port, token, server
+
+const start = (args) => new Promise((resolve, reject) => {
+    const ask = 49000 + Math.floor(Math.random() * 900)
+    const proc = spawn(process.execPath, [SERVE, dir, '--no-open', '--no-idle-shutdown', '--port', String(ask), ...args], { stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    const t = setTimeout(() => reject(new Error('server did not start: ' + out)), 10000)
+    const scan = c => { out += c; const m = out.match(/running at http:\/\/localhost:(\d+)/); if (m) { clearTimeout(t); resolve({ proc, port: +m[1] }) } }
+    proc.stdout.on('data', scan); proc.stderr.on('data', scan)
+})
+beforeAll(async () => {
+    dir = mkdtempSync(path.join(tmpdir(), 'mnfst-preview-structure-'))
+    writeFileSync(path.join(dir, 'manifest.json'), '{"name":"p","components":["components/card.html","components/badge.html"]}')
+    for (const [f, t] of Object.entries(FILES)) { mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); writeFileSync(path.join(dir, f), t) }
+    server = await start(['--edit']); port = server.port
+    token = (await fetch(`http://localhost:${port}/`).then(r => r.text())).match(/__mnfst_preview_edit__\.js" data-token="([0-9a-f]+)"/)[1]
+}, 15000)
+afterAll(() => { try { server.proc.kill() } catch { } try { rmSync(dir, { recursive: true, force: true }) } catch { } })
+beforeEach(() => {
+    for (const [f, t] of Object.entries(FILES)) { mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); writeFileSync(path.join(dir, f), t) }
+    for (const f of ['components/hero-block.html']) if (existsSync(path.join(dir, f))) unlinkSync(path.join(dir, f))
+})
+
+const src = (f) => readFileSync(path.join(dir, f), 'utf8')
+const call = (route) => (body, headers = {}) => fetch(`http://localhost:${port}/__edit/${route}`, {
+    method: 'POST', body: JSON.stringify({ page: '/', ...body }),
+    headers: { 'Content-Type': 'application/json', Origin: `http://localhost:${port}`, 'X-Manifest-Edit': token, ...headers }
+}).then(async r => r.status === 200 ? r.json() : r.status)
+const structure = call('structure'), restore = call('restore'), attr = call('attr')
+const second = { tag: 'p', match: { class: 'lead' }, before: ['Two'], nth: 1, count: 2 }
+const hero = { tag: 'section', match: { class: 'hero p-4' }, before: ['Title', 'One', 'Two'] }
+
+it('duplicates, deletes and moves, and undoes and redoes each', async () => {
+    let r = await structure({ op: 'duplicate', ...second })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<p class="lead">Two</p>\n    <p class="lead">Two</p>\n  </section>')
+    expect((await restore({ id: r.undo, back: true })).status).toBe('written')
+    expect(src('index.html')).toBe(PAGE)
+    expect((await restore({ id: r.undo, back: false })).status).toBe('written')
+    expect(src('index.html')).toContain('<p class="lead">Two</p>\n    <p class="lead">Two</p>')
+    writeFileSync(path.join(dir, 'index.html'), PAGE)
+
+    r = await structure({ op: 'delete', ...second })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<p class="lead">One</p>\n  </section>')
+
+    writeFileSync(path.join(dir, 'index.html'), PAGE)
+    r = await structure({ op: 'up', ...second })
+    expect(src('index.html')).toContain('<p class="lead">Two</p>\n    <p class="lead">One</p>')
+    expect((await structure({ op: 'up', tag: 'h1', match: {}, before: ['Title'] })).reason).toMatch(/already first/)
+})
+
+it('refuses undo once the file changed since', async () => {
+    const r = await structure({ op: 'delete', ...second })
+    writeFileSync(path.join(dir, 'index.html'), PAGE.replace('Title', 'Changed'))
+    expect((await restore({ id: r.undo, back: true })).reason).toMatch(/changed since/)
+    expect((await restore({ id: 'nope', back: true })).reason).toMatch(/can't be undone/)
+})
+
+it('copies, cuts and pastes after the selected element', async () => {
+    const c = await structure({ op: 'copy', tag: 'h1', match: {}, before: ['Title'] })
+    expect(c.status).toBe('ok'); expect(c.markup).toBe('<h1>Title</h1>')
+    expect(src('index.html')).toBe(PAGE)
+    let r = await structure({ op: 'paste', clip: c.clip, ...second })
+    expect(src('index.html')).toContain('<p class="lead">Two</p>\n    <h1>Title</h1>\n  </section>')
+    writeFileSync(path.join(dir, 'index.html'), PAGE)
+    r = await structure({ op: 'cut', tag: 'h1', match: {}, before: ['Title'] })
+    expect(r.status).toBe('written'); expect(src('index.html')).not.toContain('<h1>')
+    expect((await structure({ op: 'paste', clip: 'missing', ...second })).reason).toMatch(/Nothing to paste/)
+})
+
+it('refuses repeated, root and ambiguous elements', async () => {
+    expect((await structure({ op: 'delete', tag: 'li', match: { class: 'item', 'x-text': 'i' }, before: [] })).reason).toMatch(/repeats for each item/)
+    expect((await structure({ op: 'delete', tag: 'article', match: { class: 'card' }, before: ['Card'] })).reason).toMatch(/whole component/)
+    expect((await structure({ op: 'delete', tag: 'p', match: { class: 'lead' }, before: ['Two'], nth: 1, count: 3 })).status).toBe('written')
+    expect((await structure({ op: 'explode', ...second })).reason).toBe('malformed edit')
+})
+
+it('duplicates, deletes and detaches component copies by position', async () => {
+    const card = { tag: 'article', match: { class: 'card', 'data-component': 'card-2' }, before: ['Card'] }
+    let r = await structure({ op: 'delete', ...card, instance: { name: 'card', nth: 1, count: 2 } })
+    expect(r.status).toBe('written')
+    expect(src('index.html').match(/<x-card><\/x-card>/g).length).toBe(1)
+    writeFileSync(path.join(dir, 'index.html'), PAGE)
+    r = await structure({ op: 'detach', ...card, instance: { name: 'card', nth: 0, count: 2 } })
+    expect(src('index.html')).toContain('  <article class="card">\n    <h2>Card</h2>\n  </article>\n  <x-card></x-card>')
+    writeFileSync(path.join(dir, 'index.html'), PAGE)
+    expect((await structure({ op: 'detach', tag: 'span', match: {}, before: ['brand'], instance: { name: 'badge', nth: 0, count: 1 } })).reason).toMatch(/own settings/)
+    expect((await structure({ op: 'delete', ...card, instance: { name: 'card', nth: 0, count: 5 } })).reason).toMatch(/appears 2 times/)
+})
+
+it('makes a component and undoes it, removing the new file', async () => {
+    const r = await structure({ op: 'component', name: 'hero-block', ...hero })
+    expect(r.status).toBe('written'); expect(r.created).toBe('components/hero-block.html')
+    expect(src('index.html')).toContain('  <x-hero-block></x-hero-block>\n  <ul>')
+    expect(src('components/hero-block.html')).toBe('<section class="hero p-4">\n  <h1>Title</h1>\n  <p class="lead">One</p>\n  <p class="lead">Two</p>\n</section>\n')
+    expect((await structure({ op: 'component', name: 'card', ...second })).reason).toMatch(/already a component called card/)
+    expect((await structure({ op: 'component', name: 'Bad Name', ...second })).reason).toMatch(/lowercase/)
+    await restore({ id: r.undo, back: true })
+    expect(src('index.html')).toBe(PAGE); expect(existsSync(path.join(dir, 'components/hero-block.html'))).toBe(false)
+})
+
+it('adds and removes classes', async () => {
+    let r = await attr({ ...hero, classes: { add: ['bg-brand-surface', 'p-8'], remove: ['p-4'] } })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<section class="hero bg-brand-surface p-8">')
+    r = await attr({ ...hero, match: { class: 'hero bg-brand-surface p-8 runtime' }, classes: { add: [], remove: ['missing'] } })
+    expect(r.reason).toMatch(/added by the page's logic/)
+    r = await attr({ ...hero, match: { class: 'hero bg-brand-surface p-8' }, classes: { add: [], remove: ['hero', 'bg-brand-surface', 'p-8'] } })
+    expect(src('index.html')).toContain('  <section>\n')
+    expect((await attr({ ...second, classes: { add: ['a"b'] } })).reason).toBe('malformed edit')
+})
+
+it('rejects requests without the token', async () => {
+    expect(await structure({ op: 'delete', ...second }, { 'X-Manifest-Edit': 'bad' })).toBe(403)
+    expect(await restore({ id: 'x', back: true }, { 'X-Manifest-Edit': 'bad' })).toBe(403)
+})

@@ -1932,9 +1932,13 @@ function malformedAttr(p, needSet) {
   if (!p || typeof p.page !== 'string' || typeof p.tag !== 'string' || !/^[a-z][a-z0-9-]*$/.test(p.tag)) return 'malformed edit';
   if (!p.match || typeof p.match !== 'object' || Object.keys(p.match).length > 200 || !Object.values(p.match).every(v => typeof v === 'string')) return 'malformed edit';
   if (p.before != null && !Array.isArray(p.before)) return 'malformed edit';
+  if (p.classes != null) {
+    const c = p.classes, ok = (a) => Array.isArray(a) && a.length < 50 && a.every(t => typeof t === 'string' && /^[^\s"'<>`]{1,120}$/.test(t));
+    if (typeof c !== 'object' || !ok(c.add || []) || !ok(c.remove || [])) return 'malformed edit';
+  }
   if (needSet) {
-    if (!p.set || typeof p.set !== 'object' || !Object.keys(p.set).length) return 'malformed edit';
-    for (const [n, v] of Object.entries(p.set)) {
+    if ((!p.set || typeof p.set !== 'object' || !Object.keys(p.set).length) && !p.classes) return 'malformed edit';
+    for (const [n, v] of Object.entries(p.set || {})) {
       if (v != null && typeof v !== 'string') return 'malformed edit';
       const why = attrRefusal(n, v, p.tag);
       if (why) return `The ${n} attribute can't be set here (${why}).`;
@@ -1993,6 +1997,7 @@ function valueForms(ext, oldV, newV) {
   return textForms(ext, oldV, newV);
 }
 function writeAttrSearch(p, manifest) {
+  if (p.classes) return { status: 'error', reason: 'Styles can\'t be changed on content from markdown or data. Ask your AI to change it.' };
   const files = textSearchFiles(manifest), edits = new Map();
   let first = null;
   for (const [name, v] of Object.entries(p.set)) {
@@ -2021,8 +2026,19 @@ function writeAttrEdit(p, manifest) {
   if (!found) return writeAttrSearch(p, manifest);
   if (found.error) return { status: 'error', reason: found.error };
   const m = found.match;
-  if (Object.keys(p.set).some(n => boundAttr(m.open, n))) return writeAttrSearch(p, manifest);
-  const open = Object.entries(p.set).reduce((o, [n, v]) => setAttr(o, n, v), m.open);
+  p.set = p.set || {};
+  if (Object.keys(p.set || {}).some(n => boundAttr(m.open, n))) {
+    if (p.classes) return { status: 'error', reason: 'Styles can\'t be changed together with values filled in from data.' };
+    return writeAttrSearch(p, manifest);
+  }
+  let open = Object.entries(p.set || {}).reduce((o, [n, v]) => setAttr(o, n, v), m.open);
+  if (p.classes) {
+    const have = (attrOf(open, 'class') || '').split(/\s+/).filter(Boolean), drop = p.classes.remove || [];
+    const missing = drop.filter(c => !have.includes(c));
+    if (missing.length) return { status: 'error', reason: `The ${missing.join(', ')} style is added by the page's logic, not written on the element, so it can't be removed here.` };
+    const next = have.filter(c => !drop.includes(c)).concat((p.classes.add || []).filter((c, i, a) => !have.includes(c) && a.indexOf(c) === i));
+    open = setAttr(open, 'class', next.length ? next.join(' ') : null);
+  }
   const rel = relKey(relative(root, m.file));
   if (open === m.open) return { status: 'noop', file: rel };
   const out = m.html.slice(0, m.n.tagStart) + open + m.html.slice(m.n.openEnd + 1);
@@ -2037,6 +2053,120 @@ function locateElement(p, manifest) {
   if (found.error) return { status: 'error', reason: found.error };
   const rel = relKey(relative(root, found.match.file));
   return { status: 'ok', file: rel, line: lineAt(found.match.html, found.match.n.tagStart), component: componentName(rel, manifest) };
+}
+// Structural edits: duplicate, delete, copy, cut, paste, make or detach a component. Each is
+// snapshotted so it can be undone while the files are as it left them.
+const clips = new Map(), snaps = new Map();
+let snapSeq = 0;
+function snapshot(files) {
+  const id = 's' + (++snapSeq) + randomBytes(4).toString('hex');
+  snaps.set(id, [...files].map(([file, after]) => ({ file, before: existsSync(file) ? readFileSync(file, 'utf8') : null, after })));
+  if (snaps.size > 200) snaps.delete(snaps.keys().next().value);
+  return id;
+}
+function writeAll(files) {
+  const keep = new Map([...files].filter(([, c]) => c != null));
+  for (const [f] of keep) mkdirSync(dirname(f), { recursive: true });
+  if (keep.size) commitFiles(keep);
+  for (const [f, c] of files) if (c == null && existsSync(f) && !writeRefusal(f, 'html')) { quietPaths.set(relKey(relative(root, f)), Date.now() + 2000); unlinkSync(f); }
+}
+function restoreSnap(p) {
+  const entry = p && snaps.get(p.id);
+  if (!entry) return { status: 'error', reason: 'This change can\'t be undone any more (the dev server restarted).' };
+  const files = new Map();
+  for (const e of entry) {
+    const now = existsSync(e.file) ? readFileSync(e.file, 'utf8') : null;
+    if (now !== (p.back ? e.after : e.before)) return { status: 'error', reason: `${relKey(relative(root, e.file))} changed since, so this can't be undone here.` };
+    files.set(e.file, p.back ? e.before : e.after);
+  }
+  writeAll(files);
+  return { status: 'written', files: entry.map(e => relKey(relative(root, e.file))) };
+}
+function lineOf(html, n) {
+  const start = html.lastIndexOf('\n', n.tagStart - 1) + 1, lead = html.slice(start, n.tagStart);
+  let end = html.indexOf('\n', n.closeEnd); if (end < 0) end = html.length;
+  const alone = !lead.trim() && !html.slice(n.closeEnd, end).trim();
+  return { alone, indent: alone ? lead : '', start, end };
+}
+const reindent = (markup, from, to) => markup.split('\n').map((l, i) => i && l.startsWith(from) ? to + l.slice(from.length) : i ? to + l.replace(/^\s+/, '') : l).join('\n');
+function insertAfter(html, n, markup, fromIndent) {
+  const at = lineOf(html, n);
+  return at.alone ? html.slice(0, n.closeEnd) + '\n' + at.indent + reindent(markup, fromIndent, at.indent) + html.slice(n.closeEnd)
+    : html.slice(0, n.closeEnd) + ' ' + markup + html.slice(n.closeEnd);
+}
+function removeNode(html, n) {
+  const at = lineOf(html, n);
+  return at.alone ? html.slice(0, at.start) + html.slice(Math.min(at.end + 1, html.length)) : html.slice(0, n.tagStart) + html.slice(n.closeEnd);
+}
+function inLoop(html, n) {
+  for (let a = n.parent; a && a.name !== '#root'; a = a.parent) if (a.name === 'template' && hasAttrNamed(openOf(html, a), (x) => x === 'x-for')) return true;
+  return false;
+}
+// A component copy on the page: its <x-name> tag, the nth of those in the page's files.
+function findInstanceTag(p, manifest) {
+  const name = p.instance && p.instance.name;
+  if (typeof name !== 'string' || !/^[a-z][a-z0-9-]*$/.test(name)) return null;
+  const found = [];
+  for (const file of textEditFiles(p.page, manifest)) {
+    const html = readFileSync(file, 'utf8');
+    for (const n of allElements(parseHTML(html))) if (!n.implied && n.name === 'x-' + name) found.push({ file, html, n, open: openOf(html, n) });
+  }
+  if (found.length === 1) return { match: found[0] };
+  if (found.length && found.every(m => m.file === found[0].file) && found.length === p.instance.count && found[p.instance.nth]) return { match: found[p.instance.nth] };
+  return found.length ? { error: `This component appears ${found.length} times in the source, so this copy can't be told apart. Ask your AI to make this change.` } : null;
+}
+const NEW_COMPONENT = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+function componentFile(name, manifest) {
+  for (const r of [...(manifest.preloadedComponents || []), ...(manifest.components || [])]) if (basename(String(r), '.html') === name) { const f = resolveRel(String(r).replace(/^\/+/, '')); if (f && isFile(f)) return f; }
+  const f = join(root, 'components', name + '.html');
+  return isFile(f) ? f : null;
+}
+function structureEdit(p, manifest) {
+  if (!p || typeof p.op !== 'string') return { status: 'error', reason: 'malformed edit' };
+  if (p.op === 'paste' && !clips.has(p.clip)) return { status: 'error', reason: 'Nothing to paste. Copy or cut an element first.' };
+  const bad = malformedAttr(p, false); if (bad) return { status: 'error', reason: bad };
+  const found = p.instance ? findInstanceTag(p, manifest) : findElement(p, manifest);
+  if (!found) return { status: 'error', reason: 'This isn\'t written in the page\'s files (it comes from data, markdown or a script), so it can\'t be changed here. Ask your AI to change it.' };
+  if (found.error) return { status: 'error', reason: found.error };
+  const { file, html, n } = found.match, rel = relKey(relative(root, file));
+  if (['html', 'head', 'body'].includes(n.name) || n.implied) return { status: 'error', reason: 'This element can\'t be changed here.' };
+  if (inLoop(html, n)) return { status: 'error', reason: 'This repeats for each item in a list of data, so it can\'t be changed here. Ask your AI to change it.' };
+  const at = lineOf(html, n), markup = html.slice(n.tagStart, n.closeEnd), component = componentName(rel, manifest);
+  if (!p.instance && component && n.parent && n.parent.name === '#root' && ['delete', 'cut', 'duplicate', 'component', 'up', 'down'].includes(p.op)) return { status: 'error', reason: 'This is the whole component. Select its copy on the page instead.' };
+  const done = (files, extra) => { const id = snapshot(files); writeAll(files); return { status: 'written', file: rel, component, undo: id, ...extra }; };
+  if (p.op === 'copy' || p.op === 'cut') {
+    const clip = 'c' + randomBytes(6).toString('hex');
+    clips.set(clip, { markup, indent: at.indent }); if (clips.size > 50) clips.delete(clips.keys().next().value);
+    if (p.op === 'copy') return { status: 'ok', clip, markup };
+    return done(new Map([[file, removeNode(html, n)]]), { clip, markup });
+  }
+  if (p.op === 'delete') return done(new Map([[file, removeNode(html, n)]]));
+  if (p.op === 'duplicate') return done(new Map([[file, insertAfter(html, n, markup, at.indent)]]));
+  if (p.op === 'paste') { const c = clips.get(p.clip); return done(new Map([[file, insertAfter(html, n, c.markup, c.indent)]])); }
+  if (p.op === 'up' || p.op === 'down') {
+    const sibs = n.parent.children.filter(k => !k.implied), i = sibs.indexOf(n), o = sibs[p.op === 'up' ? i - 1 : i + 1];
+    if (!o) return { status: 'error', reason: p.op === 'up' ? 'It\'s already first.' : 'It\'s already last.' };
+    const [a, b] = p.op === 'up' ? [o, n] : [n, o];
+    return done(new Map([[file, html.slice(0, a.tagStart) + html.slice(b.tagStart, b.closeEnd) + html.slice(a.closeEnd, b.tagStart) + html.slice(a.tagStart, a.closeEnd) + html.slice(b.closeEnd)]]));
+  }
+  if (p.op === 'component') {
+    const name = String(p.name || '').trim().toLowerCase();
+    if (!NEW_COMPONENT.test(name) || name.length > 40) return { status: 'error', reason: 'Use lowercase letters, numbers and dashes for the name, like feature-card.' };
+    if (p.instance || /^x-/.test(n.name)) return { status: 'error', reason: 'This is already a component.' };
+    const target = join(root, 'components', name + '.html');
+    if (existsSync(target) || componentFile(name, manifest)) return { status: 'error', reason: `There's already a component called ${name}.` };
+    const tag = `<x-${name}></x-${name}>`;
+    return done(new Map([[file, html.slice(0, n.tagStart) + tag + html.slice(n.closeEnd)], [target, reindent(markup, at.indent, '') + '\n']]), { created: relKey(relative(root, target)) });
+  }
+  if (p.op === 'detach') {
+    if (!p.instance) return { status: 'error', reason: 'This isn\'t a component copy.' };
+    const cf = componentFile(p.instance.name, manifest);
+    if (!cf) return { status: 'error', reason: 'The component\'s file wasn\'t found.' };
+    const body = readFileSync(cf, 'utf8').trim();
+    if (scanTag(found.match.open).attrs.length || /\$modify\(/.test(body)) return { status: 'error', reason: 'This copy has its own settings, so detaching it needs care. Ask your AI to detach it.' };
+    return done(new Map([[file, html.slice(0, n.tagStart) + reindent(body, '', at.indent) + html.slice(n.closeEnd)]]));
+  }
+  return { status: 'error', reason: 'malformed edit' };
 }
 // Images the bar uploads: a project folder (made if new) that isn't hidden, node_modules or render output.
 const UPLOAD_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.svg', '.ico']);
@@ -2721,7 +2851,7 @@ const server = createServer((req, res) => {
     return;
   }
 
-  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element') {
+  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/restore') {
     if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
@@ -2741,6 +2871,8 @@ const server = createServer((req, res) => {
         else if (urlPath === '/__edit/locate') out = locateText(body, manifest);
         else if (urlPath === '/__edit/attr') out = writeAttrEdit(body, manifest);
         else if (urlPath === '/__edit/element') out = locateElement(body, manifest);
+        else if (urlPath === '/__edit/structure') out = structureEdit(body, manifest);
+        else if (urlPath === '/__edit/restore') out = restoreSnap(body);
         else out = writeTextEdit(body, manifest);
       } catch (e) { out = { status: 'error', reason: String(e && e.message || e) }; }
       if (out.status === 'written') console.log(`[mnfst-run] edit saved to ${out.file}`);
