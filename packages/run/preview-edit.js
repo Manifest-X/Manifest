@@ -1,5 +1,5 @@
 // Preview editing (mnfst-run). A bar at the bottom switches between preview and edit. In edit mode,
-// clicking text edits it; clicking anything else selects it, with a label and menu for its attributes.
+// clicking selects any element (label, panel, shortcuts); clicking selected text again edits its words.
 (function () {
   var me = document.currentScript, token = me && me.dataset.token;
   if (!token || window.__manifestRender || window.__previewTextEdit) return;
@@ -12,7 +12,7 @@
   var MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   var OPT = MAC ? '⌥' : 'Alt', ALT = MAC ? '⌥' : 'Alt+', SHIFT = MAC ? '⇧' : 'Shift+', MOD = MAC ? '⌘' : 'Ctrl+', RET = MAC ? '↵' : 'Enter';
   var barHidden = false, active = null, hover = null, quiet = {}, mode = false, altDown = 0, passing = false, info = null, host, root, menu, help, toastEl, toastTimer = 0;
-  var sel = null, target = null, chip, chipEl = null, chipTimer = 0, panel, popState = null;
+  var sel = null, target = null, chip, chipEl = null, panel, popState = null, themeDlg;
 
   function store(k, v) { try { if (v === undefined) return JSON.parse(localStorage.getItem('preview-edit:' + k)); localStorage.setItem('preview-edit:' + k, JSON.stringify(v)); } catch (e) { } }
   function session(k, v) { try { if (v === undefined) return JSON.parse(sessionStorage.getItem('preview-edit:' + k)); sessionStorage.setItem('preview-edit:' + k, JSON.stringify(v)); } catch (e) { } }
@@ -21,10 +21,15 @@
   // Outlines in the first-declared cascade layer: its !important rules outrank the page's own.
   var css = document.createElement('style');
   css.textContent = '@layer preview-edit{' +
-    '[data-preview-edit-hover]{outline:1px dashed rgba(120,120,130,.9)!important;outline-offset:2px!important;cursor:text!important}' +
-    '[data-preview-edit-active]{outline:2px solid rgba(120,120,130,.95)!important;outline-offset:2px!important;cursor:text!important;-webkit-user-select:text!important;user-select:text!important;-webkit-user-modify:read-write-plaintext-only!important}' +
-    '[data-preview-edit-target]{outline:1px dashed rgba(120,120,130,.9)!important;outline-offset:2px!important}' +
-    '[data-preview-edit-selected]{outline:2px solid rgb(37,99,235)!important;outline-offset:2px!important}}';
+    'html[data-preview-editing] body *{cursor:default!important}' +
+    '[data-preview-edit-hover]{outline:1px solid rgba(37,99,235,.6)!important;outline-offset:1px!important}' +
+    '[data-preview-edit-hover][data-locked]{outline:1px dashed rgba(120,120,130,.9)!important}' +
+    '[data-preview-edit-target]{outline:2px dashed rgb(37,99,235)!important;outline-offset:1px!important}' +
+    '[data-preview-edit-selected]{outline:2px solid rgb(37,99,235)!important;outline-offset:1px!important}' +
+    '[data-preview-edit-selected][data-locked]{outline-color:rgb(120,120,130)!important}' +
+    'html[data-preview-editing] [data-preview-edit-selected=text]{cursor:text!important}' +
+    'html[data-preview-editing] [data-preview-edit-active],html[data-preview-editing] [data-preview-edit-active] *{cursor:text!important}' +
+    '[data-preview-edit-active]{outline:2px solid rgb(37,99,235)!important;outline-offset:1px!important;-webkit-user-select:text!important;user-select:text!important;-webkit-user-modify:read-write-plaintext-only!important}}';
   document.head.insertBefore(css, document.head.firstChild);
 
   // Finding editable text
@@ -76,15 +81,16 @@
     for (var j = i + dir; j >= 0 && j < all.length; j += dir) {
       var el = all[j];
       if (from.contains(el) || el.contains(from)) continue;
-      if (leafAt(el) === el && visible(el) && !bound(el) && !calculated(el)) return el;
+      if (leafAt(el) === el && visible(el) && !bound(el) && !calculated(el) && !lockedRoot(el)) return el;
     }
     return null;
   }
   function setHover(el) {
+    if (el === sel || (active && el === active.el)) el = null;
     if (hover === el) return;
     if (hover) hover.removeAttribute('data-preview-edit-hover');
     hover = el;
-    if (hover && hover !== (active && active.el)) hover.setAttribute('data-preview-edit-hover', '');
+    if (hover) hover.setAttribute('data-preview-edit-hover', '');
   }
 
 
@@ -101,12 +107,16 @@
     return NAMES[t] || t.charAt(0) + t.slice(1).toLowerCase();
   }
   function kindOf(el) { return el.tagName === 'IMG' ? 'image' : el.tagName === 'A' && el.hasAttribute('href') ? 'link' : null; }
+  // The element under the pointer; inside something locked, the outermost locked element.
   function pickAt(t) {
     if (!t || t.nodeType !== 1 || t === host) return null;
     var s = t.closest('svg'); if (s) t = s;
-    return t === document.body || t === document.documentElement ? null : t;
+    if (t === document.body || t === document.documentElement || !document.body.contains(t)) return null;
+    return lockedRoot(t) || t;
   }
-  function propAt(t) { var el = pickAt(t); return el && el.closest('img,a[href]'); }
+  function lockedRoot(el) { var r = null; for (var n = el; n && n !== document.body && n.nodeType === 1; n = n.parentElement) if (n.hasAttribute('data-locked')) r = n; return r; }
+  function isText(el) { return !!el && leafAt(el) === el && !lockedRoot(el); }
+  function firstChild(el) { for (var c = el.firstElementChild; c; c = c.nextElementSibling) if (visible(c) && !/^(SCRIPT|STYLE|TEMPLATE)$/.test(c.tagName)) return c; return null; }
   function parentOf(el) { var p = el.parentElement; return p && p !== document.body && p !== document.documentElement ? p : null; }
   // Attributes Manifest adds while the page runs; never in the source.
   var RUNTIME_ATTR = /^(contenteditable|data-component|data-processed|data-pre-rendered|data-original-placeholder|data-order)$/;
@@ -133,7 +143,7 @@
     if (sel === el) return;
     if (sel) sel.removeAttribute('data-preview-edit-selected');
     sel = el; if (panel && panelEl && panelEl !== el) closePanel();
-    if (el) { setTarget(null); el.setAttribute('data-preview-edit-selected', ''); showChip(el); }
+    if (el) { setTarget(null); setHover(null); el.setAttribute('data-preview-edit-selected', isText(el) ? 'text' : ''); showChip(el); }
     else hideChip();
   }
 
@@ -150,6 +160,7 @@
   // Editing
   function begin(el, x, y) {
     if (active) commit();
+    if (sel !== el) select(el);
     if (bound(el)) { toast('This text belongs to an editable area already.', true); return; }
     if (calculated(el)) { toast('This text is calculated by the page, not stored anywhere. Ask your AI to change how it\'s made.', true); return; }
     var before = texts(el), k = key(before), same = [];
@@ -293,6 +304,14 @@
       cloudSave(document.body, entry.cloud, back ? entry.from : entry.to).then(done, function (e) { failed((e && e.message) || 'the cloud update failed.'); });
       return;
     }
+    if (entry.kind === 'theme') {
+      setTheme(entry.name, entry.scope, back ? entry.from : entry.to).then(function (res) {
+        if (res.status !== 'written' && res.status !== 'noop') { failed(res.reason || 'not saved.'); return; }
+        if (themeDlg.open) fillTheme();
+        done();
+      }, function (e) { toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
+      return;
+    }
     if (entry.kind === 'struct') {
       post('/__edit/restore', { id: entry.id, back: back }).then(function (res) {
         if (res.status !== 'written') { failed(res.reason || 'not saved.'); return; }
@@ -347,6 +366,7 @@
     redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/>',
     up: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
     close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
     open: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'
   };
   function svg(name, size) { return '<svg viewBox="0 0 24 24" width="' + (size || 16) + '" height="' + (size || 16) + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON[name] + '</svg>'; }
@@ -359,14 +379,15 @@
     'button{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:999px;color:var(--fg);cursor:pointer}' +
     'button:hover{background:var(--hover);color:var(--strong)}button[aria-pressed=true]{background:var(--on);color:var(--strong)}button:focus-visible{outline:2px solid var(--mute);outline-offset:1px}' +
     '.sep{width:1px;height:18px;background:var(--line);margin:0 3px}' +
-    '.menu{position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);width:340px;max-height:min(70vh,560px);overflow:auto;padding:6px;border-radius:12px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);color:var(--fg)}' +
+    '.menu{position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);width:360px;max-height:min(70vh,560px);overflow:auto;padding:6px;border-radius:12px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);color:var(--fg)}' +
     '.menu[hidden]{display:none}.menu h4{all:unset;display:block;padding:8px 8px 4px;font-size:11px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--mute)}' +
     '.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 8px;border-radius:8px;color:var(--strong);min-height:32px}' +
     '.menu button.row{width:100%;height:auto}.menu a.row{all:unset;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 8px;border-radius:8px;color:var(--strong);min-height:32px;box-sizing:border-box;cursor:pointer}.menu a.row svg{color:var(--mute)}.menu a.row:hover{background:var(--hover)}.menu a.row:focus-visible{outline:2px solid var(--mute)}' +
     '.seg{display:flex;gap:2px;padding:2px;border-radius:8px;background:var(--hover)}.seg button{width:auto;height:24px;padding:0 8px;border-radius:6px;font-size:12px}' +
     '.empty{padding:6px 8px;color:var(--mute)}' +
-    '.head{display:flex;align-items:center;gap:8px;padding:6px 6px 8px 8px;margin-bottom:2px;border-bottom:1px solid var(--line)}.head strong{font-weight:600;color:var(--strong)}.head .grow{flex:1}.head button{width:26px;height:26px;border-radius:6px}.head button[disabled]{opacity:.35;cursor:default;background:none;color:var(--fg)}' +
-    '.foot{margin-top:4px;padding-top:4px;border-top:1px solid var(--line)}' +
+    '.head{display:flex;align-items:center;gap:8px;padding:6px 8px 8px 14px;margin:0 -6px 2px;border-bottom:1px solid var(--line)}.head strong{font-weight:600;color:var(--strong)}.head .grow{flex:1}.head button{width:26px;height:26px;border-radius:6px}.head button[disabled]{opacity:.35;cursor:default;background:none;color:var(--fg)}' +
+    '.foot{margin:4px -6px 0;padding:4px 6px 0;border-top:1px solid var(--line)}' +
+    '.menu kbd,.it kbd{border:0;padding:0;color:var(--mute);font:12px system-ui,-apple-system,sans-serif}' +
     '.help{padding:0;margin:auto;border:1px solid var(--line);border-radius:14px;background:var(--bg);color:var(--fg);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);width:min(540px,calc(100vw - 32px));max-height:min(85vh,760px);font:inherit;overflow:hidden}' +
     '.help[open]{display:flex;flex-direction:column}.help::backdrop{background:rgba(0,0,0,.3)}.help:focus{outline:none}' +
     '.dlg{display:flex;flex-direction:column;flex:1;min-height:0}.dlg .head{flex:none;padding:14px 16px 12px 22px;margin:0}.dlg .head strong{font-size:14px}' +
@@ -381,20 +402,23 @@
     '.toast:not(.act){padding:8px 12px;pointer-events:none}.toast button{width:auto;height:26px;padding:0 10px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px}.toast button:hover{background:var(--on)}' +
     '.toast.err{color:var(--err)}.toast[hidden]{display:none}' +
     '.chip{position:fixed;display:flex;align-items:center;gap:1px;height:28px;padding:0 2px 0 3px;border-radius:8px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);font-size:12px;white-space:nowrap}' +
-    '.chip[hidden],.panel[hidden]{display:none}.chip .lbl{padding:0 6px;font-weight:600;color:var(--strong)}' +
+    '.chip[hidden],.panel[hidden]{display:none}.chip .lbl{display:inline-flex;align-items:center;gap:4px;padding:0 6px;font-weight:600;color:var(--strong)}' +
     '.chip button{width:22px;height:22px;border-radius:5px;color:var(--fg)}' +
-    '.panel{position:fixed;display:flex;flex-direction:column;width:340px;max-height:min(72vh,540px);border-radius:12px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);color:var(--fg)}' +
+    '.panel{position:fixed;display:flex;flex-direction:column;width:360px;border-radius:12px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);color:var(--fg)}' +
     '.ptop{flex:none;display:flex;align-items:center;gap:8px;padding:6px 6px 6px 12px;border-bottom:1px solid var(--line)}.ptop .lbl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;color:var(--strong)}' +
     '.tabs{display:flex;gap:2px;padding:2px;border-radius:8px;background:var(--hover)}.tabs button{width:auto;height:24px;padding:0 9px;border-radius:6px;font-size:12px}' +
     '.tabs button[aria-selected=true]{background:var(--inv);color:var(--strong);box-shadow:0 1px 2px rgba(0,0,0,.15)}' +
-    '.pbody{flex:1;min-height:0;overflow:auto;padding:4px}.pbody hr{border:0;border-top:1px solid var(--line);margin:4px 2px}' +
+    '.pbody{flex:1;min-height:0;overflow:auto;padding:4px}.pbody>hr{border:0;border-top:1px solid var(--line);margin:4px -4px}' +
+    '.locked{display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:14px 10px;color:var(--strong)}.locked small{color:var(--mute);font-size:12px}' +
     '.it{display:flex;width:100%;height:30px;justify-content:space-between;gap:12px;padding:0 10px;border-radius:6px;color:var(--strong)}.it:focus{background:var(--hover);outline:none}' +
-    '.it[disabled]{opacity:.4;cursor:default;background:none}.it kbd{border:0;padding:0;color:var(--mute);font:12px system-ui,-apple-system,sans-serif}.it.danger{color:var(--err)}' +
-    '.sh{position:sticky;top:-4px;margin:-4px -4px 0;padding:8px 8px 4px;background:var(--bg);z-index:1}.have{display:flex;flex-wrap:wrap;gap:4px;padding:8px 0 4px}.none{padding:2px;font-size:12px;color:var(--mute)}.list .none{padding:10px}' +
-    '.tag{width:auto;height:22px;gap:4px;padding:0 5px 0 7px;border-radius:5px;background:var(--hover);color:var(--strong);font:11px ui-monospace,SFMono-Regular,Menlo,monospace}.tag svg{color:var(--mute)}' +
-    '.st{justify-content:flex-start;gap:8px}.st .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.st code{flex:0 1 auto;max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mute)}.st .ck{flex:none;width:12px;text-align:center;color:var(--strong)}' +
+    '.it[disabled]{opacity:.4;cursor:default;background:none}.it.danger{color:var(--err)}' +
+    '.sh{position:sticky;top:-4px;margin:-4px -4px 0;padding:8px;background:var(--bg);border-bottom:1px solid var(--line);z-index:1}.none{padding:2px;font-size:12px;color:var(--mute)}.list .none{padding:10px}' +
+    '.cbx{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-height:32px;padding:4px;border-radius:7px;border:1px solid var(--line);background:var(--field);cursor:text}.cbx:focus-within{outline:2px solid var(--mute);outline-offset:-1px}' +
+    '.panel .cbx input[type=search]{flex:1 1 90px;min-width:0;height:22px;padding:0 4px;border:0;background:none;outline:none}' +
+    '.tag{width:auto;max-width:100%;height:22px;gap:3px;padding:0 3px 0 7px;border-radius:5px;background:var(--on);color:var(--strong);font-size:12px}.tag span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tag.code span{font:11px ui-monospace,SFMono-Regular,Menlo,monospace}.tag svg{flex:none;color:var(--mute)}.tag:hover svg{color:var(--strong)}' +
+    '.st{justify-content:flex-start;gap:8px}.st .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.st code{flex:0 1 auto;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mute)}.st .ck{flex:none;width:12px;text-align:center;color:var(--strong)}' +
     '.st[aria-pressed=true]{background:var(--on)}' +
-    '.ic{flex:none;width:12px;height:12px;border-radius:3px;box-shadow:inset 0 0 0 1px var(--line)}.ic.dot{width:6px;height:6px;margin:0 3px;border-radius:50%;box-shadow:none;background:var(--c,var(--mute))}' +
+    '.ic{flex:none;width:12px;height:12px;border-radius:3px;box-shadow:inset 0 0 0 1px var(--line)}' +
     '.grp{padding:10px 10px 4px;font-size:11px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--mute)}.set .grp{padding:4px 0 0}' +
     '.set{display:flex;flex-direction:column;gap:12px;padding:10px}' +
     '.fld{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--mute)}.fld[hidden]{display:none}' +
@@ -410,6 +434,10 @@
     '.ghost{color:var(--strong)}.ghost:hover{background:var(--hover)}.primary{background:var(--strong);color:var(--inv)}.primary:hover{background:var(--strong);opacity:.9;color:var(--inv)}' +
     '.drop{display:flex;align-items:center;gap:12px;padding:8px;border-radius:9px;border:1px dashed var(--line)}.drop.over{border-color:var(--strong);background:var(--hover)}' +
     '.thumb{width:56px;height:56px;flex:none;object-fit:cover;border-radius:6px;background:repeating-conic-gradient(var(--hover) 0 25%,transparent 0 50%) 0 0/12px 12px}' +
+    '.trow{display:grid;grid-template-columns:22px 1fr minmax(0,190px);align-items:center;gap:10px;padding:4px 0}.trow span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--strong)}' +
+    '.sw{all:unset;box-sizing:border-box;width:22px;height:22px;border-radius:6px;box-shadow:inset 0 0 0 1px var(--line);cursor:pointer;background-clip:padding-box}.sw.flat{cursor:default}' +
+    '.help input[type=text]{box-sizing:border-box;width:100%;height:30px;margin:0;padding:0 8px;border-radius:7px;border:1px solid var(--line);background:var(--field);color:var(--strong);font:12px ui-monospace,SFMono-Regular,Menlo,monospace}.help input[type=text]:focus{outline:2px solid var(--mute);outline-offset:-1px}' +
+    '.dlg .head .seg button{width:auto}.pk{position:fixed;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none}.dlg .tnote{padding:8px 0 0}' +
     '.dz{display:flex;flex-direction:column;align-items:flex-start;gap:3px}.dz button{width:auto;height:28px;padding:0 10px;border-radius:7px;font-size:12px;background:var(--hover);color:var(--strong)}.dz small{font-size:11px;color:var(--mute)}';
 
   function build() {
@@ -421,15 +449,21 @@
       '<div class="toast" role="status" hidden></div>' +
       '<div class="menu" role="menu" hidden></div>' +
       '<dialog class="help" aria-labelledby="help-title" tabindex="-1">' + helpHtml() + '</dialog>' +
+      '<dialog class="help theme" aria-label="Theme" tabindex="-1"></dialog><input type="color" name="picker" hidden>' +
       '<div class="bar" role="toolbar" aria-label="Preview editing">' +
       '<button data-act="preview" aria-label="Preview" title="Preview">' + svg('eye') + '</button>' +
       '<button data-act="edit" aria-label="Edit" title="Edit">' + svg('pencil') + '</button>' +
       '<span class="sep"></span>' +
       '<button data-act="menu" aria-label="Options" title="Options" aria-haspopup="menu" aria-expanded="false">' + svg('dots') + '</button>' +
       '</div></div>';
-    menu = root.querySelector('.menu'); help = root.querySelector('.help'); toastEl = root.querySelector('.toast');
+    menu = root.querySelector('.menu'); help = root.querySelector('.help'); toastEl = root.querySelector('.toast'); themeDlg = root.querySelector('.theme');
     chip = root.querySelector('.chip'); panel = root.querySelector('.panel');
-    root.addEventListener('input', popInput); root.addEventListener('change', function (e) { if (e.target.name === 'file') chooseFile(e.target.files[0]); else popInput(e); });
+    root.addEventListener('input', function (e) { if (e.target.closest('.theme') || e.target.name === 'picker') themeInput(e); else popInput(e); });
+    root.addEventListener('change', function (e) { if (e.target.name === 'file') chooseFile(e.target.files[0]); else if (e.target.closest('.theme') || e.target.name === 'picker') themeChange(e); else popInput(e); });
+    // Clicking into a field selects what's in it.
+    root.addEventListener('focusin', function (e) { var t = e.target; if (t.tagName === 'INPUT' && /^(text|search)$/.test(t.type) && t.value) { t.select(); t._picked = true; } });
+    root.addEventListener('mouseup', function (e) { var t = e.target; if (t._picked) { t._picked = false; e.preventDefault(); } });
+    root.addEventListener('keydown', function (e) { e.target._picked = false; }, true);
     root.addEventListener('dragover', function (e) { var d = e.target.closest && e.target.closest('.drop'); if (d && e.dataTransfer.types.indexOf('Files') >= 0) { e.preventDefault(); d.classList.add('over'); } });
     root.addEventListener('dragleave', function (e) { var d = e.target.closest && e.target.closest('.drop'); if (d) d.classList.remove('over'); });
     root.addEventListener('drop', function (e) { var d = e.target.closest && e.target.closest('.drop'); if (d) { e.preventDefault(); d.classList.remove('over'); chooseFile(e.dataTransfer.files[0]); } });
@@ -437,6 +471,8 @@
     root.addEventListener('mousedown', function (e) { if (e.target.closest('.toast button')) e.preventDefault(); });
     root.addEventListener('click', function (e) {
       if (e.target === help) { help.close(); return; }
+      if (e.target === themeDlg) { themeDlg.close(); return; }
+      if (e.target.closest('.cbx') && !e.target.closest('[data-act]')) { var qi = panel.querySelector('[name=q]'); if (qi) qi.focus(); return; }
       if (e.target.closest('.menu a')) { openMenu(false); return; }
       if (e.target.closest('.panel') && !e.target.closest('[data-act]')) return;
       var b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
@@ -449,12 +485,16 @@
       else if (act === 'redo') step(false);
       else if (act === 'hide') { openMenu(false); setHidden(true); }
       else if (act === 'help') openHelp();
-      else if (act === 'close') help.close();
+      else if (act === 'close') { if (help.open) help.close(); if (themeDlg.open) themeDlg.close(); }
+      else if (act === 'theme') openTheme();
+      else if (act === 'tscope') { themeScope = b.getAttribute('data-v'); fillTheme(); }
+      else if (act === 'swatch') pickColor(b);
+      else if (act === 'classnames') { store('classNames', !store('classNames')); render(); if (panelEl && panelTab === 'styles') fillStyles(qValue()); }
       else if (act === 'start') { store('startInEdit', !store('startInEdit')); render(); }
       else if (act === 'source' && !e.target.closest('.panel')) { store('source', b.getAttribute('data-v')); render(); }
       else if (act === 'toast' && toastEl._action) { var fn = toastEl._action; hideToast(); fn(); }
       else if (e.target.closest('.panel')) panelAct(act, b);
-      else if (act === 'panel') { var el = chipEl || sel; if (el) { if (!panel.hidden && panelEl === el) closePanel(); else openPanel(el, null, 'element'); } }
+      else if (act === 'panel') { var el = sel; if (el) { if (!panel.hidden && panelEl === el) closePanel(); else openPanel(el, null, 'element'); } }
       else if (act === 'parent') selectParent();
     });
     document.documentElement.appendChild(host);
@@ -514,14 +554,16 @@
     if (p.live) project += link(p.live, 'Open live site');
     if (p.project || p.hosting === 'Manifest managed') project += link(DASH + (p.project ? '/project/' + encodeURIComponent(p.project) : ''), 'Dashboard');
     if (!project && info && !p.hosting) project = link(PUBLISH, 'Put this online');
+    project = '<button class="row" role="menuitem" data-act="theme"><span>Edit theme…</span></button>' + project;
+    var check = function (act, on, label) { return '<button class="row" role="menuitemcheckbox" aria-checked="' + !!on + '" data-act="' + act + '"><span>' + label + '</span><span>' + (on ? '✓' : '') + '</span></button>'; };
     menu.innerHTML =
       '<div class="head">' + LOGO + '<strong>Manifest</strong><span class="grow"></span>' +
       '<button data-act="undo" aria-label="Undo" title="Undo (' + ALT + 'Z)"' + (canUndo ? '' : ' disabled') + '>' + svg('undo', 15) + '</button>' +
       '<button data-act="redo" aria-label="Redo" title="Redo (' + ALT + SHIFT + 'Z)"' + (canRedo ? '' : ' disabled') + '>' + svg('redo', 15) + '</button></div>' +
-      (project ? '<h4>Project</h4>' + project : '') +
+      '<h4>Project</h4>' + project +
       '<h4>Options</h4>' +
       '<div class="row"><span>Show source file</span><span class="seg" role="group" aria-label="Show source file">' + seg('none', 'Never') + seg('select', 'On select') + seg('save', 'On save') + '</span></div>' +
-      '<button class="row" role="menuitemcheckbox" aria-checked="' + !!store('startInEdit') + '" data-act="start"><span>Start in edit mode</span><span>' + (store('startInEdit') ? '✓' : '') + '</span></button>' +
+      check('start', store('startInEdit'), 'Start in edit mode') + check('classnames', store('classNames'), 'Show class names in styles') +
       '<button class="row" role="menuitem" data-act="hide"><span>Hide this bar</span><kbd>' + ALT + SHIFT + 'H</kbd></button>' +
       '<div class="foot"><button class="row" role="menuitem" data-act="help"><span>Help and shortcuts</span><kbd>?</kbd></button></div>';
   }
@@ -530,10 +572,11 @@
     return '<div class="dlg"><div class="head">' + LOGO + '<strong id="help-title">Editing in the preview</strong><span class="grow"></span>' +
       '<button data-act="close" aria-label="Close" title="Close (Esc)">' + svg('close', 15) + '</button></div><div class="body">' +
       '<h4>Editing</h4><ul>' +
-      '<li>In edit mode, click any text to change it. Enter or clicking away saves it, and Esc cancels.</li>' +
-      '<li>Click anything that isn\'t text to select it. Its label has ↑ to select what contains it, and ⋯ for its menu. Right-click opens the same menu.</li>' +
-      '<li>The menu has three tabs. Element: duplicate, copy, move, delete or make a component. Styles: search the theme\'s styles by name. Settings: addresses, descriptions and other attributes.</li>' +
-      '<li>Replace an image by dropping a file on it, or from its Settings tab.</li>' +
+      '<li>In edit mode, click anything to select it. Its label has ↑ to select what contains it, and ⋯ for its menu. Right-click opens the same menu.</li>' +
+      '<li>To change words, click selected text again, or double-click it. Enter or clicking away saves, and Esc cancels.</li>' +
+      '<li>The menu has three tabs. Element: duplicate, copy, move, lock, delete or make a component. Styles: search the theme\'s styles by name. Settings: addresses, descriptions and other attributes.</li>' +
+      '<li>Locking something keeps it and everything inside it from being changed here until it\'s unlocked.</li>' +
+      '<li>Replace an image by dropping a file on it, or double-click it. Change the theme\'s colors, fonts and sizes from the bar\'s menu.</li>' +
       '<li>Each change saves where the text comes from: the page, a component, a markdown or data file, or a translation.</li>' +
       '<li>Text from a cloud record saves to the record, so it changes everywhere that record shows, published sites included.</li>' +
       '<li>Text edits change only the words. Formatting and layout stay as they are.</li>' +
@@ -544,8 +587,8 @@
       '<li>To publish, ask in chat to put it on staging or take it live.</li></ul>' +
       '<h4>Shortcuts</h4><dl class="keys">' +
       key(['Tap ' + OPT], 'Switch between preview and edit') + key([OPT + ' click'], 'Use the page while editing') +
-      key(['Right-click'], 'Menu for what\'s under the pointer') + key([SHIFT + RET], 'Select the parent') +
-      key([MOD + 'D'], 'Duplicate') + key([MOD + 'C', MOD + 'X', MOD + 'V'], 'Copy, cut, paste after') + key([MAC ? '⌫' : 'Delete'], 'Delete') + key(['Enter'], 'Save') + key(['Esc'], 'Cancel, or deselect') + key(['Tab', SHIFT + 'Tab'], 'Next or previous text') +
+      key(['Right-click'], 'Menu for what\'s under the pointer') + key([SHIFT + RET], 'Select the parent') + key([RET], 'Edit the text, or select the first thing inside') +
+      key([MOD + 'D'], 'Duplicate') + key([MOD + 'C', MOD + 'X', MOD + 'V'], 'Copy, cut, paste after') + key([MAC ? '⌫' : 'Delete'], 'Delete') + key([SHIFT + MOD + 'L'], 'Lock or unlock') + key(['Enter'], 'Save') + key(['Esc'], 'Cancel, or deselect') + key(['Tab', SHIFT + 'Tab'], 'Next or previous text') +
       key([ALT + 'Z'], 'Undo') + key([ALT + SHIFT + 'Z'], 'Redo') + key([ALT + SHIFT + 'H'], 'Hide or show the bar') + key(['?'], 'This help') + '</dl>' +
       '<div class="links"><a href="' + DOCS + '" target="_blank" rel="noopener">Preview editing docs' + svg('open', 13) + '</a>' +
       '<a href="https://manifestx.dev/docs" target="_blank" rel="noopener">Manifest docs' + svg('open', 13) + '</a></div>' +
@@ -574,19 +617,13 @@
   }
 
   // The element label and its panel (Element, Styles and Settings tabs): one template for ⋯ and right-click
-  function box(el, rect, gap, floor) {
-    var w = el.offsetWidth, h = el.offsetHeight, vw = innerWidth, vh = innerHeight - (floor || 0);
-    var top = rect.bottom + gap;
-    if (top + h > vh - 8) top = rect.top - gap - h;
-    if (top < 8) top = Math.max(8, vh - h - 8);
-    el.style.left = Math.min(Math.max(8, rect.left), vw - w - 8) + 'px'; el.style.top = top + 'px';
-  }
   function btn(act, label, title, v) { return '<button data-act="' + act + '"' + (v != null ? ' data-v="' + esc(v) + '"' : '') + (title ? ' title="' + esc(title) + '" aria-label="' + esc(title) + '"' : '') + '>' + label + '</button>'; }
+  // The selected element's label: ↑ for its parent, its name, ⋯ for its panel.
   function showChip(el) {
-    clearTimeout(chipTimer); chipEl = el;
-    var par = el === sel && parentOf(el);
+    chipEl = el;
+    var par = parentOf(el), lock = lockedRoot(el) === el;
     chip.innerHTML = (par ? btn('parent', svg('up', 14), 'Select parent: ' + labelOf(par) + ' (' + SHIFT + RET + ')') : '') +
-      '<span class="lbl">' + esc(labelOf(el)) + '</span>' + btn('panel', svg('dots', 14), 'More options');
+      '<span class="lbl">' + (lock ? svg('lock', 12) : '') + esc(labelOf(el)) + '</span>' + btn('panel', svg('dots', 14), 'More options');
     chip.hidden = false; placeChip();
   }
   function placeChip() {
@@ -596,40 +633,68 @@
     if (top < 4) top = r.top + 4 > innerHeight - h - 4 ? r.bottom + 6 : Math.max(4, r.top + 4);
     chip.style.left = Math.min(Math.max(4, r.left), innerWidth - chip.offsetWidth - 4) + 'px'; chip.style.top = top + 'px';
   }
-  function hideChip() { clearTimeout(chipTimer); chip.hidden = true; chipEl = null; }
-  function hideChipSoon() { clearTimeout(chipTimer); chipTimer = setTimeout(function () { if (chipEl !== sel) hideChip(); }, 350); }
-  function selectParent() { var p = sel && parentOf(sel); if (!p) return; var open = !panel.hidden, tab = panelTab; select(p); if (open) openPanel(p, null, tab); }
+  function hideChip() { chip.hidden = true; chipEl = null; }
+  function selectParent() { var p = sel && parentOf(sel); if (!p) return; if (active) commit(); var open = !panel.hidden, tab = panelTab; select(p); if (open) openPanel(p, null, tab); }
+  function selectChild() {
+    if (!sel) return;
+    if (lockedRoot(sel)) { toast('This is locked. Unlock it to change what\'s inside.'); return; }
+    if (isText(sel)) { closePanel(); begin(sel); return; }
+    var c = firstChild(sel); if (!c) { toast('There\'s nothing inside this to select.'); return; }
+    var open = !panel.hidden, tab = panelTab; select(c); if (open) openPanel(c, null, tab);
+  }
 
-  var panelEl = null, panelTab = 'element', panelAt = null, panelForm = null, TABS = [['element', 'Element'], ['styles', 'Styles'], ['settings', 'Settings']];
-  // Opens at a point (right-click), under the label (⋯), or where it was.
+  // The panel keeps one size for every tab (the Element tab's), and sits beside the element where it
+  // fits, so it covers it as little as possible. Scrolling keeps it on the same side.
+  var panelEl = null, panelTab = 'element', panelSide = null, panelForm = null, panelH = 0, TABS = [['element', 'Element'], ['styles', 'Styles'], ['settings', 'Settings']];
+  function floor() { return barHidden ? 0 : 60; }
   function openPanel(el, at, tab, focus) {
     if (panelEl && panelEl !== el) closePanel();
     if (sel !== el) select(el);
-    var r = el.getBoundingClientRect();
-    if (!at) { var c = chip.getBoundingClientRect(); at = chip.hidden ? { x: r.left, y: r.bottom + 4 } : { x: c.left, y: c.bottom + 4 }; }
-    panelEl = el; panelForm = null; panelAt = { dx: at.x - r.left, dy: at.y - r.top };
-    showTab(tab || panelTab, focus);
+    panelEl = el; panelForm = null;
+    if (!panelH) {
+      panel.style.height = ''; panel.hidden = false;
+      panel.innerHTML = panelTop('element') + '<div class="pbody">' + elementTab(el) + '</div>';
+      panelH = panel.offsetHeight;
+    }
+    var r = el.getBoundingClientRect(), w = 360, h = panelHeight(), vw = innerWidth, vh = innerHeight - floor(), g = 10;
+    panelSide = vw - r.right >= w + g + 8 ? 'right' : r.left >= w + g + 8 ? 'left' : vh - r.bottom >= h + g + 8 ? 'below' : r.top >= h + g + 8 ? 'above' : null;
+    if (!panelSide) { var c = chip.getBoundingClientRect(); at = at || (chip.hidden ? { x: r.left, y: r.top } : { x: c.left, y: c.bottom + 4 }); panelSide = { dx: at.x - r.left, dy: at.y - r.top }; }
+    showTab(tab || 'element', focus);
   }
+  function panelHeight() { return Math.max(160, Math.min(panelH || 420, innerHeight - floor() - 16)); }
   function placePanel() {
     if (!panelEl || panel.hidden) return;
     if (!panelEl.isConnected) { closePanel(); return; }
-    var r = panelEl.getBoundingClientRect(), x = r.left + panelAt.dx, y = r.top + panelAt.dy;
-    box(panel, { left: x, right: x, top: y, bottom: y }, 2, barHidden ? 0 : 60);
+    var r = panelEl.getBoundingClientRect(), w = 360, h = panelHeight(), vw = innerWidth, vh = innerHeight - floor(), g = 10, x, y;
+    panel.style.height = h + 'px';
+    if (panelSide === 'right' || panelSide === 'left') { x = panelSide === 'right' ? r.right + g : r.left - g - w; y = r.top; }
+    else if (panelSide === 'below' || panelSide === 'above') { x = r.left; y = panelSide === 'below' ? r.bottom + g : r.top - g - h; }
+    else { x = r.left + panelSide.dx; y = r.top + panelSide.dy; }
+    panel.style.left = Math.min(Math.max(8, x), vw - w - 8) + 'px';
+    panel.style.top = Math.min(Math.max(8, y), vh - h - 8) + 'px';
+  }
+  function panelTop(tab) {
+    var el = panelEl;
+    return '<div class="ptop"><span class="lbl">' + esc(labelOf(el)) + '</span><span class="tabs" role="tablist">' +
+      TABS.map(function (t) { return '<button role="tab" data-act="tab" data-v="' + t[0] + '" aria-selected="' + (t[0] === tab) + '">' + t[1] + '</button>'; }).join('') + '</span></div>';
   }
   function showTab(tab, focus) {
     if (tab !== 'settings' && popState) savePop();
     if (tab !== 'element') panelForm = null;
     panelTab = tab;
-    var el = panelEl, body = tab === 'element' ? elementTab(el) : tab === 'styles' ? stylesTab(el) : settingsTab(el);
-    panel.innerHTML = '<div class="ptop"><span class="lbl">' + esc(labelOf(el)) + '</span><span class="tabs" role="tablist">' +
-      TABS.map(function (t) { return '<button role="tab" data-act="tab" data-v="' + t[0] + '" aria-selected="' + (t[0] === tab) + '">' + t[1] + '</button>'; }).join('') +
-      '</span></div><div class="pbody" data-tab="' + tab + '">' + body + '</div>';
+    var el = panelEl, locked = tab !== 'element' && lockedRoot(el);
+    var body = locked ? lockedTab(tab) : tab === 'element' ? elementTab(el) : tab === 'styles' ? stylesTab(el) : settingsTab(el);
+    panel.innerHTML = panelTop(tab) + '<div class="pbody" data-tab="' + tab + '">' + body + '</div>';
     panel.hidden = false;
-    if (tab === 'styles') fillStyles('');
-    if (tab === 'settings') afterSettings();
+    if (!locked && tab === 'styles') fillStyles('');
+    if (!locked && tab === 'settings') afterSettings();
     placePanel();
-    var f = (focus && panel.querySelector(focus)) || (tab === 'styles' ? panel.querySelector('[name=q]') : tab === 'element' ? panel.querySelector('.it:not([disabled])') : panel.querySelector('[aria-selected=true]'));
+    var f = (focus && panel.querySelector(focus)) || (tab === 'styles' && !locked ? panel.querySelector('[name=q]') : tab === 'element' ? panel.querySelector('.it:not([disabled])') : panel.querySelector('[aria-selected=true]'));
     if (f) { f.focus(); if (f.select && f.type === 'text') f.select(); }
+  }
+  function lockedTab(tab) {
+    return '<div class="locked">' + svg('lock', 18) + '<span>This is locked, so its ' + (tab === 'styles' ? 'styles' : 'settings') + ' can\'t be changed here.</span>' +
+      '<button data-act="lock" class="ghost">Unlock</button></div>';
   }
   function closePanel(revert) {
     if (popState) { if (revert) closePop(true); else savePop(); }
@@ -657,21 +722,46 @@
         '<small class="hint">Saved as its own file in components/. Copies you place later all share it.</small>' +
         '<div class="acts"><span class="grow"></span><button data-act="form-cancel" class="ghost">Cancel</button><button data-act="make" class="primary">Make component</button></div></div>';
     }
-    var par = parentOf(el), inst = instanceOf(el);
+    var par = parentOf(el), inst = instanceOf(el), lock = lockedRoot(el), own = lock === el;
     return item('parent', par ? 'Select parent: ' + labelOf(par) : 'Select parent', SHIFT + RET, !par) +
+      item('child', isText(el) ? 'Edit text' : 'Select first child', RET, !!lock || (!isText(el) && !firstChild(el))) +
       item('source', inst ? 'Open component file' : 'Open source file') +
       item('chat', 'Copy for chat') + '<hr>' +
-      item('duplicate', 'Duplicate', MOD + 'D') + item('copy', 'Copy', MOD + 'C') + item('cut', 'Cut', MOD + 'X') +
-      item('paste', 'Paste after', MOD + 'V', !session('clip')) +
-      item('up', 'Move up') + item('down', 'Move down') + '<hr>' +
-      (inst ? item('detach', 'Detach this copy') : item('component', 'Make component…')) + '<hr>' +
-      item('delete', 'Delete', MAC ? '⌫' : 'Del', false, 'danger');
+      item('duplicate', 'Duplicate', MOD + 'D', !!lock) + item('copy', 'Copy', MOD + 'C') + item('cut', 'Cut', MOD + 'X', !!lock) +
+      item('paste', 'Paste after', MOD + 'V', !!lock || !session('clip')) + '<hr>' +
+      item('up', 'Move up', '', !!lock) + item('down', 'Move down', '', !!lock) + '<hr>' +
+      (inst ? item('detach', 'Detach this copy', '', !!lock) : item('component', 'Make component…', '', !!lock)) +
+      item('lock', own ? 'Unlock' : 'Lock', SHIFT + MOD + 'L', !!lock && !own) + '<hr>' +
+      item('delete', 'Delete', MAC ? '⌫' : 'Del', !!lock, 'danger');
+  }
+
+  // Lock or unlock: an attribute in the source (a component copy's own tag), shown at once.
+  function toggleLock(el) {
+    el = el || sel; if (!el) return;
+    var lock = lockedRoot(el);
+    if (lock && lock !== el) { toast('Something around this is locked. Select it to unlock.'); return; }
+    if (active) commit();
+    if (popState) closePop(true);
+    var on = !lock, inst = instanceOf(el), body = Object.assign(identity(el), { op: 'lock', locked: on });
+    if (inst) body.instance = inst;
+    post('/__edit/structure', body).then(function (res) {
+      if (res.status === 'noop') return;
+      if (res.status !== 'written') { toast(res.reason || 'Not changed.', true); return; }
+      quiet[res.file] = Date.now() + 4000;
+      var m = { tag: body.tag, match: body.match, set: { 'data-locked': on ? '' : null } };
+      if (inst) setAttrs(el, m.set); else attrApplied(res, m, null);
+      remember({ kind: 'struct', id: res.undo, label: res.file });
+      select(null); select(el);
+      if (!panel.hidden) showTab(panelTab);
+      toast((on ? 'Locked in ' : 'Unlocked in ') + res.file);
+    }, function (e) { toast(serverError(e).replace('Not saved', 'Not changed'), true); });
   }
 
   // Structural edits change the files, then the page reloads (undo history and the mode survive it).
   var DONE = { duplicate: 'Duplicated in ', delete: 'Deleted from ', cut: 'Cut from ', paste: 'Pasted in ', up: 'Moved up in ', down: 'Moved down in ', component: 'Made a component from it in ', detach: 'Detached the copy in ' };
   function structure(op, el, extra) {
     el = el || sel; if (!el) return;
+    if (lockedRoot(el) && op !== 'copy') { toast('This is locked. Unlock it to change it.'); return; }
     if (active) commit();
     if (popState) savePop();
     var inst = instanceOf(el), body = Object.assign(identity(el), { op: op }, extra || {});
@@ -689,7 +779,7 @@
   }
 
   // Styles tab: the theme's utility classes by plain name, class name trailing
-  var catalog = null, GROUPS = { layout: ['Layout', '#3b82f6'], align: ['Alignment', '#0ea5e9'], space: ['Spacing', '#10b981'], size: ['Size', '#14b8a6'], type: ['Text', '#8b5cf6'], color: ['Color', ''], border: ['Border and corners', '#f97316'], effects: ['Effects', '#ec4899'], manifest: ['Manifest', '#DFAC20'] };
+  var catalog = null, GROUPS = { layout: 'Layout', align: 'Alignment', space: 'Spacing', size: 'Size', type: 'Text', color: 'Color', border: 'Border and corners', effects: 'Effects', manifest: 'Manifest' };
   function themeVars() {
     var out = {};
     var walk = function (rules) {
@@ -743,24 +833,45 @@
     return L;
   }
   function classesOf(el) { return (el.getAttribute('class') || '').split(/\s+/).filter(function (c) { return c && !/^preview-edit/.test(c); }); }
-  function stylesTab(el) {
+  function stylesTab() {
     if (!catalog) catalog = buildCatalog();
-    return '<div class="sh"><input type="search" name="q" placeholder="Search styles, like padding or brand" spellcheck="false" autocomplete="off"><div class="have"></div></div><div class="list" role="listbox"></div>';
+    return '<div class="sh"><div class="cbx"><input type="search" name="q" placeholder="Search styles, like padding or brand" spellcheck="false" autocomplete="off"></div></div><div class="list" role="listbox"></div>';
+  }
+  var VARIANT = { sm: 'Small screens up', md: 'Medium screens up', lg: 'Large screens up', xl: 'Extra large screens up', '2xl': 'Widest screens', hover: 'On hover', focus: 'On focus', active: 'While pressed', dark: 'Dark mode', disabled: 'When disabled', first: 'First one', last: 'Last one' };
+  // A class's plain name: its catalog name, with any screen or state prefixes spelled out.
+  function nameOf(c) {
+    var parts = c.split(':'), base = parts.pop(), e = catalog && catalog.filter(function (x) { return x.c === base; })[0];
+    if (!e) return null;
+    var pre = parts.map(function (v) { return VARIANT[v] || v; });
+    return (pre.length ? pre.join(', ') + ': ' : '') + e.n;
   }
   var CLASS_OK = /^[^\s"'<>`]{1,120}$/;
+  // Whole-word matches first: "bold" ranks Bold above Semibold.
+  function rank(hits, words) {
+    var score = function (e) { var ws = (e.n + ' ' + e.c).toLowerCase().split(/[^a-z0-9]+/); return words.reduce(function (n, w) { return n + (ws.indexOf(w) >= 0 ? 2 : 0) + (e.c === w ? 3 : 0); }, 0); };
+    return hits.map(function (e, i) { return { e: e, s: score(e), i: i }; }).sort(function (a, b) { return b.s - a.s || a.i - b.i; }).map(function (x) { return x.e; });
+  }
   function fillStyles(q) {
-    var el = panelEl, list = panel.querySelector('.list'), have = panel.querySelector('.have'); if (!el || !list) return;
-    var on = classesOf(el), words = q.toLowerCase().split(/\s+/).filter(Boolean);
-    have.innerHTML = on.length ? on.map(function (c) { return '<button class="tag" data-act="cls" data-v="' + esc(c) + '" title="Remove ' + esc(c) + '">' + esc(c) + svg('close', 11) + '</button>'; }).join('') : '<span class="none">No styles yet</span>';
-    var hits = catalog.filter(function (e) { var s = (e.n + ' ' + e.c + ' ' + GROUPS[e.k][0]).toLowerCase(); return words.every(function (w) { return s.indexOf(w) >= 0; }); });
+    var el = panelEl, list = panel.querySelector('.list'), box = panel.querySelector('.cbx'), input = panel.querySelector('[name=q]'); if (!el || !list) return;
+    var on = classesOf(el), words = q.toLowerCase().split(/\s+/).filter(Boolean), codes = !!store('classNames');
+    box.querySelectorAll('.tag').forEach(function (t) { t.remove(); });
+    on.forEach(function (c) {
+      var n = nameOf(c), show = codes || !n ? c : n, t = document.createElement('button');
+      t.className = 'tag' + (show === c ? ' code' : ''); t.setAttribute('data-act', 'cls'); t.setAttribute('data-v', c);
+      t.title = (n && show !== c ? c + ' · ' : n && codes ? n + ' · ' : '') + 'Remove';
+      t.innerHTML = '<span>' + esc(show) + '</span>' + svg('close', 11);
+      box.insertBefore(t, input);
+    });
+    input.placeholder = on.length ? 'Add a style' : 'Search styles, like padding or brand';
+    var hits = catalog.filter(function (e) { var s = (e.n + ' ' + e.c + ' ' + GROUPS[e.k]).toLowerCase(); return words.every(function (w) { return s.indexOf(w) >= 0; }); });
     var row = function (e) {
-      var dot = e.sw ? '<span class="ic" style="background:' + esc(e.sw) + '"></span>' : '<span class="ic dot" style="--c:' + GROUPS[e.k][1] + '"></span>';
-      return '<button class="it st" role="option" data-act="cls" data-v="' + esc(e.c) + '" aria-pressed="' + (on.indexOf(e.c) >= 0) + '">' + dot + '<span class="nm">' + esc(e.n) + '</span><code>' + esc(e.c) + '</code><span class="ck">' + (on.indexOf(e.c) >= 0 ? '✓' : '') + '</span></button>';
+      var sw = e.sw ? '<span class="ic" style="background:' + esc(e.sw) + '"></span>' : '';
+      return '<button class="it st" role="option" data-act="cls" data-v="' + esc(e.c) + '" aria-pressed="' + (on.indexOf(e.c) >= 0) + '">' + sw + '<span class="nm">' + esc(e.n) + '</span><code>' + esc(e.c) + '</code><span class="ck">' + (on.indexOf(e.c) >= 0 ? '✓' : '') + '</span></button>';
     };
     var html = '', raw = q.trim();
-    if (raw && CLASS_OK.test(raw) && on.indexOf(raw) < 0 && !catalog.some(function (e) { return e.c === raw; })) html += '<button class="it st" data-act="cls" data-v="' + esc(raw) + '"><span class="ic dot"></span><span class="nm">Add class</span><code>' + esc(raw) + '</code><span class="ck"></span></button>';
-    if (words.length) html += hits.slice(0, 120).map(row).join('');
-    else { var last = null; hits.forEach(function (e) { if (e.k !== last) { html += '<div class="grp">' + GROUPS[e.k][0] + '</div>'; last = e.k; } html += row(e); }); }
+    if (words.length) html += rank(hits, words).slice(0, 120).map(row).join('');
+    if (raw && CLASS_OK.test(raw) && on.indexOf(raw) < 0 && !catalog.some(function (e) { return e.c === raw; })) html += '<button class="it st" data-act="cls" data-v="' + esc(raw) + '"><span class="nm">Add class</span><code>' + esc(raw) + '</code><span class="ck"></span></button>';
+    if (!words.length) { var last = null; hits.forEach(function (e) { if (e.k !== last) { html += '<div class="grp">' + GROUPS[e.k] + '</div>'; last = e.k; } html += row(e); }); }
     list.innerHTML = html || '<div class="none">No styles match. Ask in chat for anything custom.</div>';
   }
   function toggleClass(c) {
@@ -918,13 +1029,15 @@
     var v = b.getAttribute('data-v');
     if (act === 'tab') showTab(v);
     else if (act === 'parent') selectParent();
+    else if (act === 'child') selectChild();
+    else if (act === 'lock') toggleLock(el);
     else if (act === 'source') { closePanel(); openSource(el); }
     else if (act === 'chat') { closePanel(); copyForChat(el); }
     else if (act === 'component') { panelForm = 'component'; showTab('element', '[name=cname]'); }
     else if (act === 'form-cancel') { panelForm = null; showTab('element'); }
     else if (act === 'make') { var n = panel.querySelector('[name=cname]').value.trim(); structure('component', el, { name: n }); }
     else if (/^(duplicate|copy|cut|paste|up|down|detach|delete)$/.test(act)) structure(act, el);
-    else if (act === 'cls') toggleClass(v);
+    else if (act === 'cls') { var q = panel.querySelector('[name=q]'); if (!b.classList.contains('tag') && q) q.value = ''; toggleClass(v); if (q) q.focus(); }
     else if (act === 'attr-rm') { liveSet(v, null); showTab('settings'); }
     else if (act === 'attr-add') addAttr();
     else if (act === 'pop-save') { if (savePop()) closePanel(); }
@@ -933,8 +1046,87 @@
     else if (act === 'pop-test') { var h = panel.querySelector('[name=href]').value.trim(); if (h) window.open(h, '_blank', 'noopener'); }
   }
 
+  // Theme: the theme stylesheet's custom properties, light and dark, edited in place (the page restyles without a reload).
+  var themeData = null, themeScope = 'light', TGROUPS = [['Colors', /^--color-/], ['Fonts', /^--font-/], ['Sizes and spacing', /^--(spacing|radius|container|text)(-|$)/], ['Shadows', /^--shadow(-|$)/]];
+  function openTheme() {
+    openMenu(false); hideToast();
+    post('/__edit/theme', {}).then(function (r) {
+      if (r.status !== 'ok') { toast(r.reason || 'Couldn\'t read the theme.', true); return; }
+      themeData = r;
+      if (!r.vars.some(function (v) { return v.dark != null; })) themeScope = 'light';
+      fillTheme();
+      if (!themeDlg.open) { themeDlg.showModal(); themeDlg.focus(); }
+    }, function (e) { toast(serverError(e).replace('Not saved', 'Couldn\'t read the theme'), true); });
+  }
+  function preview(name, value) {
+    var v = esc(value);
+    if (/^--color-/.test(name)) return '<button class="sw" data-act="swatch" data-v="' + esc(name) + '" title="Pick a color" style="background:' + v + '"></button>';
+    if (/^--shadow/.test(name)) return '<span class="sw flat" style="background:var(--inv);box-shadow:' + v + '"></span>';
+    if (/^--radius/.test(name)) return '<span class="sw flat" style="border-radius:' + v + ';border:2px solid var(--mute);box-shadow:none"></span>';
+    if (/^--font-/.test(name)) return '<span class="sw flat" style="display:grid;place-items:center;box-shadow:none;font-family:' + v + '">Aa</span>';
+    return '<span></span>';
+  }
+  function fillTheme() {
+    var d = themeData; if (!d) return;
+    var hasDark = d.vars.some(function (v) { return v.dark != null; }), sc = themeScope, used = {};
+    var vars = d.vars.filter(function (v) { return !/^--icon-/.test(v.name) && v[sc] != null; });
+    var colors = themeVars().filter(function (v) { return /^--color-/.test(v); }).map(function (v) { return 'var(' + v + ')'; });
+    var row = function (v) {
+      used[v.name] = 1;
+      var label = nice(v.name.replace(/^--(color|font|shadow)-/, '').replace(/^--/, ''));
+      return '<div class="trow">' + preview(v.name, v[sc]) + '<span title="' + esc(v.name) + '">' + esc(label) + '</span><input type="text" name="t:' + esc(v.name) + '" value="' + esc(v[sc]) + '" spellcheck="false" autocomplete="off"' + (/^--color-/.test(v.name) ? ' list="pe-colors"' : '') + '></div>';
+    };
+    var body = TGROUPS.map(function (g) { var vs = vars.filter(function (v) { return g[1].test(v.name); }); return vs.length ? '<h4>' + g[0] + '</h4>' + vs.map(row).join('') : ''; }).join('');
+    var rest = vars.filter(function (v) { return !used[v.name]; });
+    if (rest.length) body += '<h4>Other</h4>' + rest.map(row).join('');
+    var seg = function (v, label) { return '<button data-act="tscope" data-v="' + v + '" aria-pressed="' + (sc === v) + '">' + label + '</button>'; };
+    themeDlg.innerHTML = '<div class="dlg"><div class="head">' + LOGO + '<strong>Theme</strong><span class="grow"></span>' +
+      (hasDark ? '<span class="seg" role="group" aria-label="Mode">' + seg('light', 'Light') + seg('dark', 'Dark') + '</span>' : '') +
+      '<button data-act="close" aria-label="Close" title="Close (Esc)">' + svg('close', 15) + '</button></div><div class="body">' +
+      (sc === 'dark' ? '<p class="note tnote">Only the values that change in dark mode are listed.</p>' : '') + body +
+      '<datalist id="pe-colors">' + colors.map(function (c) { return '<option value="' + esc(c) + '">'; }).join('') + '</datalist>' +
+      '<p class="note tstat">Changes save to ' + esc(d.file) + ' as you make them.</p><input type="color" name="picker" class="pk" tabindex="-1" aria-hidden="true"></div></div>';
+  }
+  function hex(c) { var m = rgba(c); return m ? '#' + [m[0], m[1], m[2]].map(function (n) { return ('0' + n.toString(16)).slice(-2); }).join('') : '#000000'; }
+  function pickColor(b) {
+    var pk = themeDlg.querySelector('[name=picker]'), r = b.getBoundingClientRect();
+    pk._for = b.getAttribute('data-v'); pk.value = hex(getComputedStyle(b).backgroundColor);
+    pk.style.left = r.left + 'px'; pk.style.top = r.bottom + 'px';
+    pk.click();
+  }
+  function themeInput(e) {
+    var t = e.target;
+    if (t.name === 'picker') { var f = themeDlg.querySelector('[name="t:' + t._for + '"]'); if (f) { f.value = t.value; swatchOf(f).style.background = t.value; } }
+  }
+  function swatchOf(f) { return f.parentNode.firstElementChild; }
+  function themeChange(e) {
+    var t = e.target;
+    if (t.name === 'picker') t = themeDlg.querySelector('[name="t:' + t._for + '"]');
+    if (t && t.name && t.name.indexOf('t:') === 0) saveTheme(t.name.slice(2), t.value.trim(), t);
+  }
+  function themeVar(name) { return themeData && themeData.vars.filter(function (v) { return v.name === name; })[0]; }
+  function setTheme(name, scope, value) {
+    return post('/__edit/theme', { op: 'set', name: name, scope: scope, value: value }).then(function (r) {
+      if (r.status === 'written' || r.status === 'noop') { var v = themeVar(name); if (v) v[scope] = value; }
+      return r;
+    });
+  }
+  function themeNote(msg, err) { var n = themeDlg.querySelector('.tstat'); if (n) { n.textContent = msg; n.style.color = err ? 'var(--err)' : ''; } }
+  function saveTheme(name, value, input) {
+    var scope = themeScope, v = themeVar(name), old = v ? v[scope] : null;
+    if (value === old) return;
+    setTheme(name, scope, value).then(function (r) {
+      if (r.status === 'written') {
+        if (r.from != null) remember({ kind: 'theme', name: name, scope: scope, from: r.from, to: value, label: r.file });
+        if (input) { var sw = swatchOf(input); if (sw.tagName !== 'SPAN' || sw.className) sw.outerHTML = preview(name, value); }
+        themeNote('Saved ' + nice(name.replace(/^--(color|font|shadow)-/, '').replace(/^--/, '')).toLowerCase() + ' to ' + r.file + '.');
+      } else if (r.status !== 'noop') { if (input) input.value = old; themeNote(r.reason || 'Not saved.', true); }
+    }, function (e) { if (input) input.value = old; themeNote(serverError(e), true); });
+  }
+
   function setMode(on) {
     mode = on;
+    if (on) document.documentElement.setAttribute('data-preview-editing', ''); else document.documentElement.removeAttribute('data-preview-editing');
     if (!on) { if (active) commit(); setHover(null); closePanel(); select(null); setTarget(null); hideChip(); }
     session('mode', on);
     render();
@@ -956,7 +1148,7 @@
   function typingIn(t) { return t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)); }
 
   document.addEventListener('keydown', function (e) {
-    if (help.open) return;
+    if (help.open || themeDlg.open) return;
     var inner = e.composedPath()[0];
     if (e.target === host && inner && /^(INPUT|SELECT|TEXTAREA)$/.test(inner.tagName)) {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (inner.name === 'q' && inner.value) { inner.value = ''; fillStyles(''); } else closePanel(true); }
@@ -968,6 +1160,7 @@
         else if (savePop()) closePanel();
       }
       else if (e.key === 'ArrowDown' && inner.name === 'q') { e.preventDefault(); panelMove(1); }
+      else if (e.key === 'Backspace' && inner.name === 'q' && !inner.value && panelEl) { var have = classesOf(panelEl); if (have.length) { e.preventDefault(); toggleClass(have[have.length - 1]); } }
       return;
     }
     if (!panel.hidden && e.target === host) {
@@ -991,7 +1184,7 @@
       return;
     }
     if (barHidden) return;
-    if (sel && mode && !typingIn(e.target) && shortcut(e)) { e.preventDefault(); e.stopPropagation(); return; }
+    if (sel && mode && !typingIn(e.target) && !(e.target === host && (e.key === 'Enter' || e.key === ' ')) && shortcut(e)) { e.preventDefault(); e.stopPropagation(); return; }
     if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === 'KeyZ' && !typingIn(e.target)) { e.preventDefault(); step(true); }
     else if (e.altKey && !e.metaKey && !e.ctrlKey && e.shiftKey && e.code === 'KeyZ' && !typingIn(e.target)) { e.preventDefault(); step(false); }
     else if (e.key === '?' && !e.altKey && !e.metaKey && !e.ctrlKey && !typingIn(e.target)) { e.preventDefault(); openHelp(); }
@@ -1002,11 +1195,14 @@
   }, true);
   // Keys for the selected element. Copy leaves selected page text to the browser.
   function shortcut(e) {
-    var mod = MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-    if (e.key === 'Enter' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) { selectParent(); return true; }
-    if ((e.key === 'Backspace' || e.key === 'Delete') && !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) { structure('delete'); return true; }
-    if (!mod || e.altKey || e.shiftKey) return false;
+    var mod = MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey, plain = !e.altKey && !e.metaKey && !e.ctrlKey, locked = !!lockedRoot(sel);
     var k = /^Key[A-Z]$/.test(e.code) ? e.code.slice(3).toLowerCase() : String(e.key || '').toLowerCase();
+    if (e.key === 'Enter' && e.shiftKey && plain) { selectParent(); return true; }
+    if (e.key === 'Enter' && !e.shiftKey && plain) { selectChild(); return true; }
+    if (mod && e.shiftKey && !e.altKey && k === 'l') { toggleLock(); return true; }
+    if (locked && (e.key === 'Backspace' || e.key === 'Delete' || (mod && /^[dxv]$/.test(k)))) { toast('This is locked. Unlock it to change it.'); return true; }
+    if ((e.key === 'Backspace' || e.key === 'Delete') && plain && !e.shiftKey) { structure('delete'); return true; }
+    if (!mod || e.altKey || e.shiftKey) return false;
     if (k === 'd') { structure('duplicate'); return true; }
     if (k === 'c') { if (String(getSelection() || '')) return false; structure('copy'); return true; }
     if (k === 'x') { structure('cut'); return true; }
@@ -1027,9 +1223,12 @@
     if (active && !active.el.contains(e.target)) commit();
     if (e.button !== 0 || !editing(e) || (active && active.el.contains(e.target))) return;
     e.preventDefault(); e.stopPropagation();
-    var el = leafAt(e.target);
-    if (el) { select(null); begin(el, e.clientX, e.clientY); }
-    else select(pickAt(e.target));
+    // A click selects; clicking the selected element again edits its text, or opens an image's settings.
+    var el = pickAt(e.target); if (!el) { select(null); return; }
+    var leaf = !lockedRoot(el) && leafAt(e.target);
+    if (leaf && (el === sel ? leaf === sel || leaf.contains(sel) : sel === leaf && sel.contains(el) && !el.closest('a'))) { begin(leaf, e.clientX, e.clientY); return; }
+    if (el === sel && e.detail > 1 && kindOf(el) === 'image' && !lockedRoot(el)) { openPanel(el, null, 'settings'); return; }
+    select(el);
   }, true);
   document.addEventListener('click', function (e) {
     if (passing || e.target === host) return;
@@ -1043,14 +1242,11 @@
       finally { passing = false; }
     }
   }, true);
+  // Hover shows only an outline; the label comes with selecting.
   document.addEventListener('mousemove', function (e) {
-    setHover(editing(e) && !active && e.target !== host ? leafAt(e.target) : null);
-    if (e.target === host) { clearTimeout(chipTimer); return; }
-    var p = editing(e) ? propAt(e.target) : null;
-    setTarget(p === sel ? null : p);
-    if (sel || !panel.hidden) return;
-    if (p) { if (p !== chipEl) showChip(p); else clearTimeout(chipTimer); } else if (chipEl) hideChipSoon();
+    setHover(editing(e) && e.target !== host && !(active && active.el.contains(e.target)) ? pickAt(e.target) : null);
   }, true);
+  document.documentElement.addEventListener('mouseleave', function () { setHover(null); });
   document.addEventListener('contextmenu', function (e) {
     if (e.target === host || !editing(e) || (active && active.el.contains(e.target))) return;
     var el = pickAt(e.target); if (!el) return;

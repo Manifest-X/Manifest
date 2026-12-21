@@ -298,7 +298,7 @@ window.ManifestComponentsProcessor = {
                     rootElement.setAttribute(attr.name, attr.value);
                 }
                 // Preserve important data attributes including data-order
-                else if (attr.name === 'data-order' || attr.name === 'x-route' || attr.name === 'data-head') {
+                else if (attr.name === 'data-order' || attr.name === 'x-route' || attr.name === 'data-head' || attr.name === 'data-locked') {
                     rootElement.setAttribute(attr.name, attr.value);
                 }
             });

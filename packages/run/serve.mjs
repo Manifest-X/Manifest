@@ -2130,6 +2130,13 @@ function structureEdit(p, manifest) {
   if (found.error) return { status: 'error', reason: found.error };
   const { file, html, n } = found.match, rel = relKey(relative(root, file));
   if (['html', 'head', 'body'].includes(n.name) || n.implied) return { status: 'error', reason: 'This element can\'t be changed here.' };
+  if (p.op === 'lock') {
+    const open = setAttr(found.match.open, 'data-locked', p.locked ? '' : null).replace(/ data-locked=""/, ' data-locked');
+    if (open === found.match.open) return { status: 'noop', file: rel };
+    const files = new Map([[file, html.slice(0, n.tagStart) + open + html.slice(n.openEnd + 1)]]), id = snapshot(files);
+    writeAll(files);
+    return { status: 'written', file: rel, component: componentName(rel, manifest), undo: id };
+  }
   if (inLoop(html, n)) return { status: 'error', reason: 'This repeats for each item in a list of data, so it can\'t be changed here. Ask your AI to change it.' };
   const at = lineOf(html, n), markup = html.slice(n.tagStart, n.closeEnd), component = componentName(rel, manifest);
   if (!p.instance && component && n.parent && n.parent.name === '#root' && ['delete', 'cut', 'duplicate', 'component', 'up', 'down'].includes(p.op)) return { status: 'error', reason: 'This is the whole component. Select its copy on the page instead.' };
@@ -2425,6 +2432,75 @@ function writeThemeVar(p) {
   else css = `:root {\n    ${decl}\n}\n${css}`;
   vwrite(file, css);
   return { region: `${p.scope ? p.scope + ':' : ''}${p.var}`, status: 'written', file: rel };
+}
+// The preview bar's theme editor: custom properties in the theme stylesheet, light (:root) and dark (.dark,
+// [data-theme=dark] or a prefers-color-scheme: dark query), read and rewritten in place.
+function themeBlocks(css) {
+  const blank = css.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' ')), blocks = [], stack = [];
+  let from = 0;
+  for (let i = 0; i < blank.length; i++) {
+    const ch = blank[i];
+    if (ch === '"' || ch === "'") { for (i++; i < blank.length && blank[i] !== ch; i++) if (blank[i] === '\\') i++; continue; }
+    if (ch === ';') from = i + 1;
+    else if (ch === '{') { stack.push({ sel: blank.slice(from, i).trim(), open: i }); from = i + 1; }
+    else if (ch === '}') {
+      const b = stack.pop(); from = i + 1;
+      if (!b || /^@/.test(b.sel)) continue;
+      const outer = stack.map(x => x.sel).join(' '), sel = b.sel.split(',').map(x => x.trim());
+      const dark = /prefers-color-scheme\s*:\s*dark/.test(outer) || sel.some(x => /^(html|:root)?(\.dark|\[data-theme=["']?dark["']?\])$/.test(x));
+      const light = !dark && sel.some(x => /^(:root|html|:host)$/.test(x));
+      if (!dark && !light) continue;
+      const decls = [], body = blank.slice(b.open + 1, i), re = /(^|[;\s])(--[\w-]+)\s*:/g;
+      let m;
+      while ((m = re.exec(body))) {
+        const vs = b.open + 1 + m.index + m[0].length;
+        let j = vs, depth = 0;
+        for (; j < i; j++) {
+          const c = blank[j];
+          if (c === '"' || c === "'") { for (j++; j < i && blank[j] !== c; j++) if (blank[j] === '\\') j++; continue; }
+          if (c === '(') depth++; else if (c === ')') depth--; else if (c === ';' && depth <= 0) break;
+        }
+        decls.push({ name: m[2], start: vs, end: j, value: css.slice(vs, j).trim() });
+        re.lastIndex = j - (b.open + 1);
+      }
+      blocks.push({ scope: dark ? 'dark' : 'light', open: b.open, close: i, decls });
+    }
+  }
+  return blocks;
+}
+function themeFileOf() {
+  const rel = defaultThemeFile(), file = safeResolve('/' + rel);
+  if (!file || !isFile(file)) return { error: 'This project has no theme stylesheet of its own (manifest.theme.css linked from index.html), so the theme can\'t be edited here.' };
+  return { rel, file };
+}
+function themeList() {
+  const t = themeFileOf(); if (t.error) return { status: 'error', reason: t.error };
+  const vars = new Map();
+  for (const b of themeBlocks(readFileSync(t.file, 'utf8'))) for (const d of b.decls) {
+    const v = vars.get(d.name) || { name: d.name };
+    if (v[b.scope] == null) v[b.scope] = d.value;
+    vars.set(d.name, v);
+  }
+  return { status: 'ok', file: t.rel, vars: [...vars.values()] };
+}
+function themeSet(p) {
+  if (!p || !/^--[\w-]+$/.test(p.name || '') || (p.scope !== 'light' && p.scope !== 'dark')) return { status: 'error', reason: 'malformed edit' };
+  const t = themeFileOf(); if (t.error) return { status: 'error', reason: t.error };
+  const refused = writeRefusal(t.file, 'css'); if (refused) return { status: 'error', reason: refused };
+  const why = themeValueRefusal(p.value); if (why) return { status: 'error', reason: `That value can't be used (${why}).` };
+  const css = readFileSync(t.file, 'utf8'), value = String(p.value).trim(), blocks = themeBlocks(css).filter(b => b.scope === p.scope);
+  let out = null, from = null;
+  for (const b of blocks) { const d = b.decls.find(x => x.name === p.name); if (d) { from = d.value; out = css.slice(0, d.start) + ' ' + value + css.slice(d.end); break; } }
+  if (out == null) {
+    const b = blocks[0];
+    if (!b) return { status: 'error', reason: p.scope === 'dark' ? 'The theme has no dark mode block to add this to.' : 'The theme has no :root block to add this to.' };
+    let at = b.close; while (at > b.open + 1 && /\s/.test(css[at - 1])) at--;
+    const sep = css[at - 1] === ';' || css[at - 1] === '{' ? '' : ';';
+    out = css.slice(0, at) + sep + '\n    ' + p.name + ': ' + value + ';' + css.slice(at);
+  }
+  if (from === value) return { status: 'noop', file: t.rel };
+  commitFiles(new Map([[t.file, out]]));
+  return { status: 'written', file: t.rel, from };
 }
 const modParamIn = (openTag, attr) => { const v = attrOf(openTag, attr); const mm = v && v.match(/\$modify\(['"]([\w-]+)['"]\)/); return mm ? mm[1] : null; };
 // A value placed inside a single-quoted JS string in an Alpine expression.
@@ -2851,7 +2927,7 @@ const server = createServer((req, res) => {
     return;
   }
 
-  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/restore') {
+  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/restore' || urlPath === '/__edit/theme') {
     if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
@@ -2873,6 +2949,7 @@ const server = createServer((req, res) => {
         else if (urlPath === '/__edit/element') out = locateElement(body, manifest);
         else if (urlPath === '/__edit/structure') out = structureEdit(body, manifest);
         else if (urlPath === '/__edit/restore') out = restoreSnap(body);
+        else if (urlPath === '/__edit/theme') out = body && body.op === 'set' ? themeSet(body) : themeList();
         else out = writeTextEdit(body, manifest);
       } catch (e) { out = { status: 'error', reason: String(e && e.message || e) }; }
       if (out.status === 'written') console.log(`[mnfst-run] edit saved to ${out.file}`);
