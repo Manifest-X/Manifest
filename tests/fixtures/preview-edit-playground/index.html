@@ -32,6 +32,13 @@
     </div>
   </section>
 
+  <!-- Images and links -->
+  <section class="col gap-3">
+    <small class="text-content-subtle">Source: index.html (click an image or link to select it, or right-click it)</small>
+    <img src="/assets/images/hero.svg" alt="A blue banner" class="rounded">
+    <p><a href="/about">About us</a> · <a href="https://manifestx.dev/docs" target="_blank">Manifest docs</a></p>
+  </section>
+
   <!-- Component -->
   <section class="col gap-3">
     <small class="text-content-subtle">Source: components/feature-card.html (used twice, so both change)</small>
@@ -49,10 +56,10 @@
 
   <!-- JSON -->
   <section class="col gap-3">
-    <small class="text-content-subtle">Source: data/team.json</small>
+    <small class="text-content-subtle">Source: data/team.json (photos too)</small>
     <ul>
       <template x-for="person in $x.team" :key="person.id">
-        <li><b x-text="person.name"></b> — <span x-text="person.role"></span></li>
+        <li class="row gap-3 items-center"><img :src="person.photo" :alt="person.name" width="48" height="48" class="rounded"><span><b x-text="person.name"></b> — <span x-text="person.role"></span></span></li>
       </template>
     </ul>
   </section>

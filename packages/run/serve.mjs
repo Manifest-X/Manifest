@@ -1923,6 +1923,170 @@ function locateText(p, manifest) {
   if (!out.length) return { status: 'error', reason: `This text appears ${dup.length} times (${whereList(dup)}), so it can't be told apart. Ask your AI to change it.` };
   return { status: 'ok', files: out, line };
 }
+// Preview edits to attributes. The page sends the element's tag, its attributes and text as
+// shown, and which of the identical elements it is; the source element whose written
+// attributes all agree is found in the page or a component file.
+const DIRECTIVE = (a) => a.startsWith(':') || a.startsWith('@') || a.startsWith('x-') || a.startsWith('v-');
+const boundAttr = (open, name) => hasAttrNamed(open, (a) => a === ':' + name || a === 'x-bind:' + name);
+function malformedAttr(p, needSet) {
+  if (!p || typeof p.page !== 'string' || typeof p.tag !== 'string' || !/^[a-z][a-z0-9-]*$/.test(p.tag)) return 'malformed edit';
+  if (!p.match || typeof p.match !== 'object' || Object.keys(p.match).length > 200 || !Object.values(p.match).every(v => typeof v === 'string')) return 'malformed edit';
+  if (p.before != null && !Array.isArray(p.before)) return 'malformed edit';
+  if (needSet) {
+    if (!p.set || typeof p.set !== 'object' || !Object.keys(p.set).length) return 'malformed edit';
+    for (const [n, v] of Object.entries(p.set)) {
+      if (v != null && typeof v !== 'string') return 'malformed edit';
+      const why = attrRefusal(n, v, p.tag);
+      if (why) return `The ${n} attribute can't be set here (${why}).`;
+    }
+  }
+  return null;
+}
+function attrsAgree(open, match, loose) {
+  const t = scanTag(open); if (!t) return false;
+  for (const a of t.attrs) {
+    const v = a.value == null ? '' : decodeEntities(a.value, true), shown = match[a.lower];
+    // Directives stay on the rendered element, so they must be there too (x-cloak is removed).
+    if (DIRECTIVE(a.lower)) { if (a.lower !== 'x-cloak' && shown !== v) return false; continue; }
+    if (a.lower === 'class') {
+      if (loose) continue;
+      const have = new Set(String(shown || '').split(/\s+/));
+      if (!v.split(/\s+/).filter(Boolean).every(c => have.has(c))) return false;
+    } else if (shown !== v) return false;
+  }
+  return true;
+}
+function findElement(p, manifest) {
+  const pass = (loose) => {
+    const out = [];
+    for (const file of textEditFiles(p.page, manifest)) {
+      const html = readFileSync(file, 'utf8');
+      for (const n of allElements(parseHTML(html))) {
+        if (n.implied || n.name !== p.tag || isPluginNode(html, n)) continue;
+        const open = openOf(html, n);
+        if (attrsAgree(open, p.match, loose)) out.push({ file, html, n, open });
+      }
+    }
+    return out;
+  };
+  let found = pass(false);
+  if (!found.length) found = pass(true);
+  // Prefer the elements that write the most of what's shown (others agree only by having less).
+  const score = (m) => scanTag(m.open).attrs.filter(a => !DIRECTIVE(a.lower) && a.lower in p.match).length;
+  const best = Math.max(...found.map(score));
+  found = found.filter(m => score(m) === best);
+  if (found.length > 1 && Array.isArray(p.before) && strs(p.before)) {
+    const want = runKey(p.before);
+    const same = found.filter(m => runKey(textRuns(m.html, m.n).map(r => decodeEntities(m.html.slice(r.start, r.end).replace(/\r\n?/g, '\n')))) === want);
+    if (same.length) found = same;
+  }
+  if (!found.length) return null;
+  if (found.length === 1) return { match: found[0] };
+  if (found.every(m => m.file === found[0].file) && found.length === p.count && Number.isInteger(p.nth) && found[p.nth]) return { match: found[p.nth] };
+  return { error: `This element appears ${found.length} times in the source, so it can't be told apart. Ask your AI to make this change.` };
+}
+// Forms an attribute value takes in a file, for values filled in from markdown or data.
+function valueForms(ext, oldV, newV) {
+  const unsafe = (re) => re.test(newV) && !re.test(oldV);
+  if (ext === '.md') return unsafe(/[\n\[\]()<>]/) ? [] : [{ re: new RegExp(escapeReg(oldV), 'g'), to: newV }];
+  if (ext === '.html') return [{ re: new RegExp(escapeReg(escAttr(oldV)), 'g'), to: escAttr(newV) }];
+  return textForms(ext, oldV, newV);
+}
+function writeAttrSearch(p, manifest) {
+  const files = textSearchFiles(manifest), edits = new Map();
+  let first = null;
+  for (const [name, v] of Object.entries(p.set)) {
+    const oldV = p.match[name];
+    if (oldV === v) continue;
+    if (v == null || oldV == null || oldV.trim().length < 3) return { status: 'error', reason: 'This element isn\'t written in the page\'s files, so it can\'t be changed here. Ask your AI to change it.' };
+    const hits = [];
+    for (const file of files) {
+      const text = edits.get(file) ?? readFileSync(file, 'utf8');
+      for (const f of valueForms(extname(file).toLowerCase(), oldV, v)) for (const m of text.matchAll(f.re)) hits.push({ file, text, index: m.index, len: m[0].length, to: f.to });
+    }
+    if (!hits.length) return { status: 'error', reason: 'This value wasn\'t found in the project\'s files, or the new value can\'t be written there. Ask your AI to change it.' };
+    if (hits.length > 1) return { status: 'error', reason: `This value appears ${hits.length} times (${whereList(hits)}), so it can't be told apart. Ask your AI to change it.` };
+    const h = hits[0];
+    if (!first) first = h;
+    edits.set(h.file, h.text.slice(0, h.index) + h.to + h.text.slice(h.index + h.len));
+  }
+  if (!edits.size) return { status: 'noop' };
+  commitFiles(edits);
+  const rel = relKey(relative(root, first.file));
+  return { status: 'written', file: rel, files: [...edits.keys()].map(f => relKey(relative(root, f))), line: lineAt(first.text, first.index), component: componentName(rel, manifest) };
+}
+function writeAttrEdit(p, manifest) {
+  const bad = malformedAttr(p, true); if (bad) return { status: 'error', reason: bad };
+  const found = findElement(p, manifest);
+  if (!found) return writeAttrSearch(p, manifest);
+  if (found.error) return { status: 'error', reason: found.error };
+  const m = found.match;
+  if (Object.keys(p.set).some(n => boundAttr(m.open, n))) return writeAttrSearch(p, manifest);
+  const open = Object.entries(p.set).reduce((o, [n, v]) => setAttr(o, n, v), m.open);
+  const rel = relKey(relative(root, m.file));
+  if (open === m.open) return { status: 'noop', file: rel };
+  const out = m.html.slice(0, m.n.tagStart) + open + m.html.slice(m.n.openEnd + 1);
+  commitFiles(new Map([[m.file, out]]));
+  return { status: 'written', file: rel, line: lineAt(m.html, m.n.tagStart), component: componentName(rel, manifest) };
+}
+// Where an element is written, for opening its file or describing it in chat.
+function locateElement(p, manifest) {
+  const bad = malformedAttr(p, false); if (bad) return { status: 'error', reason: bad };
+  const found = findElement(p, manifest);
+  if (!found) return { status: 'error', reason: 'This element isn\'t written in the page\'s files; it comes from data or a script.' };
+  if (found.error) return { status: 'error', reason: found.error };
+  const rel = relKey(relative(root, found.match.file));
+  return { status: 'ok', file: rel, line: lineAt(found.match.html, found.match.n.tagStart), component: componentName(rel, manifest) };
+}
+// Images the bar uploads: a project folder (made if new) that isn't hidden, node_modules or render output.
+const UPLOAD_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.svg', '.ico']);
+const folderRefusal = (folder) => typeof folder !== 'string' || folder.length > 200 || !folder.split('/').every(s => /^[\w][\w .-]*$/.test(s) && !/[. ]$/.test(s) && s.toLowerCase() !== 'node_modules');
+function saveUpload(name, folder, data, manifest) {
+  const ext = extname(String(name || '')).toLowerCase();
+  if (!UPLOAD_EXT.has(ext)) return { status: 'error', reason: 'Only images can be added here (PNG, JPEG, GIF, WebP, AVIF, SVG or ICO).' };
+  folder = String(folder || '').replace(/^\/+|\/+$/g, '');
+  if (folderRefusal(folder)) return { status: 'error', reason: 'That folder name can\'t be used.' };
+  const dir = join(root, folder);
+  if (inRenderOutput(dir, manifest)) return { status: 'error', reason: 'That folder is generated by the render, so files there would be lost.' };
+  mkdirSync(dir, { recursive: true });
+  const rdir = relative(realRoot(), realpathSync.native(dir));
+  if (outside(rdir) || hiddenSegment(rdir)) return { status: 'error', reason: 'That folder resolves outside the project.' };
+  const base = basename(String(name), extname(String(name))).toLowerCase().normalize('NFKD').replace(/[^\w.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 80) || 'image';
+  let file, i = 1;
+  for (;;) {
+    file = join(dir, base + (i > 1 ? '-' + i : '') + ext);
+    if (!existsSync(file)) break;
+    if (readFileSync(file).equals(data)) break;
+    i++;
+  }
+  const rel = relKey(relative(root, file));
+  if (!existsSync(file)) {
+    quietPaths.set(rel, Date.now() + 3000);
+    const tmp = file + `.mnfst-edit-${process.pid}-${Date.now()}.tmp`;
+    writeFileSync(tmp, data); renameSync(tmp, file);
+    console.log(`[mnfst-run] image added at ${rel}`);
+  }
+  return { status: 'ok', path: rel };
+}
+// Folders that hold images, most first, for choosing where an upload goes.
+function imageFolders(manifest) {
+  const out = [];
+  let seen = 0;
+  const walk = (dir, depth) => {
+    if (depth > 5 || ++seen > 2000) return;
+    let entries; try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    let images = 0;
+    for (const e of entries) {
+      if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+      if (e.isDirectory()) { const d = join(dir, e.name); if (!inRenderOutput(d, manifest)) walk(d, depth + 1); }
+      else if (UPLOAD_EXT.has(extname(e.name).toLowerCase())) images++;
+    }
+    const rel = relKey(relative(root, dir));
+    if (images && rel) out.push({ path: rel, images });
+  };
+  walk(root, 0);
+  return out.sort((a, b) => b.images - a.images || a.path.localeCompare(b.path)).slice(0, 30);
+}
 // Opens a project file in the developer's editor: MNFST_EDITOR, else the first of these on PATH, else the OS default app.
 // Editors by command on PATH, then (macOS) by the launcher inside an installed app.
 const EDITORS = [['code', 'goto', 'VS Code'], ['cursor', 'goto', 'Cursor'], ['windsurf', 'goto', 'Windsurf'], ['zed', 'colon', 'Zed'], ['subl', 'colon', 'Sublime Text']];
@@ -2537,7 +2701,27 @@ const server = createServer((req, res) => {
     return;
   }
 
-  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project') {
+  if (urlPath === '/__edit/upload' || urlPath === '/__edit/folders') {
+    if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
+    if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
+    if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
+    const chunks = []; let size = 0, over = false;
+    req.on('data', c => { size += c.length; if (size > 25e6) { over = true; req.destroy(); } else chunks.push(c); });
+    req.on('end', () => {
+      let out;
+      try {
+        let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch { }
+        if (urlPath === '/__edit/folders') out = { status: 'ok', folders: imageFolders(manifest) };
+        else if (over) out = { status: 'error', reason: 'That file is over 25 MB.' };
+        else out = saveUpload(decodeURIComponent(req.headers['x-file-name'] || ''), decodeURIComponent(req.headers['x-folder'] || ''), Buffer.concat(chunks), manifest);
+      } catch (e) { out = { status: 'error', reason: String(e && e.message || e) }; }
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(out));
+    });
+    return;
+  }
+
+  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element') {
     if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
@@ -2555,6 +2739,8 @@ const server = createServer((req, res) => {
           return Promise.resolve(openInEditor(body.file, body.line)).then(reply, (e) => reply({ status: 'error', reason: String(e && e.message || e) }));
         }
         else if (urlPath === '/__edit/locate') out = locateText(body, manifest);
+        else if (urlPath === '/__edit/attr') out = writeAttrEdit(body, manifest);
+        else if (urlPath === '/__edit/element') out = locateElement(body, manifest);
         else out = writeTextEdit(body, manifest);
       } catch (e) { out = { status: 'error', reason: String(e && e.message || e) }; }
       if (out.status === 'written') console.log(`[mnfst-run] edit saved to ${out.file}`);

@@ -1,4 +1,4 @@
 [
-  { "id": 1, "name": "Ada Lovelace", "role": "Analyst" },
-  { "id": 2, "name": "Grace Hopper", "role": "Compiler engineer" }
+  {"id": 1, "name": "Ada Lovelace", "role": "Analyst", "photo": "/assets/images/ada.svg"},
+  {"id": 2, "name": "Grace Hopper", "role": "Compiler engineer", "photo": "/assets/images/grace.svg"}
 ]
