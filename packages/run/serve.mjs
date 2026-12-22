@@ -381,6 +381,8 @@ function projectInfo(manifest = {}) {
   for (const r of [...(manifest.preloadedComponents || []), ...(manifest.components || [])]) { const n = basename(String(r), '.html'); if (NEW_COMPONENT.test(n)) names.add(n); }
   try { for (const f of readdirSync(join(root, 'components'))) if (f.endsWith('.html') && NEW_COMPONENT.test(basename(f, '.html'))) names.add(basename(f, '.html')); } catch { }
   if (names.size) out.components = [...names].sort();
+  const el = elementCatalog();
+  out.elements = { groups: el.groups, items: el.items.map(m => ({ key: m.key, name: m.name, group: m.group, icon: m.icon, holds: m.holds })) };
   const field = (text, name) => { const m = text.match(new RegExp('^\\s*[-*]\\s*\\*\\*' + name + ':\\*\\*\\s*(.+?)\\s*$', 'mi')); return m ? m[1].replace(/^[`<]+|[`>]+$/g, '') : ''; };
   const url = (v) => { try { const u = new URL(v); return /^https?:$/.test(u.protocol) ? u.href : ''; } catch { return ''; } };
   for (const f of ['CLAUDE.md', 'AGENTS.md']) {
@@ -2146,11 +2148,43 @@ function moveText(html, r, ins) {
   if (ins.end <= r[0]) return html.slice(0, ins.start) + ins.text + html.slice(ins.end, r[0]) + html.slice(r[1]);
   return null;
 }
-// Elements the bar can add, written the plain way.
-const NEW_ELEMENTS = {
-  heading: '<h2>Heading</h2>', text: '<p>Text</p>', link: '<a href="/">Link</a>', button: '<button>Button</button>',
-  list: '<ul>\n  <li>List item</li>\n</ul>', box: '<div class="col gap-4">\n  <p>Text</p>\n</div>', divider: '<hr>'
-};
+// Elements the bar can add or swap to: Manifest's (as its docs write them) and every HTML element.
+let ELEMENT_CATALOG = null;
+const elementCatalog = () => ELEMENT_CATALOG || (ELEMENT_CATALOG = JSON.parse(readFileSync(new URL('./preview-edit-elements.json', import.meta.url), 'utf8')));
+function freshId(html, base) { for (;;) { const id = base + '-' + randomBytes(2).toString('hex'); if (!html.includes(id)) return id; } }
+// The markup for a catalog element; inner (an element's own content, when replacing it) fills its text.
+function catalogMarkup(p, html, inner) {
+  const m = typeof p.element === 'string' && elementCatalog().items.find(x => x.key === p.element); if (!m) return null;
+  const id = m.markup.includes('{{id}}') ? freshId(html, m.key.replace(/s$/, '')) : '';
+  return { markup: m.markup.replaceAll('{{id}}', id).replace('{{text}}', () => inner != null && inner.trim() ? inner : (m.fill || '')), holds: m.holds, linked: !!id, nested: !!m.nested };
+}
+// Where the browser would move or drop an element: parents that take only certain children, and SVG or MathML.
+const ONLY_CHILDREN = { ul: /^li$/, ol: /^li$/, menu: /^li$/, dl: /^(dt|dd|div)$/, table: /^(caption|colgroup|thead|tbody|tfoot|tr)$/, thead: /^tr$/, tbody: /^tr$/, tfoot: /^tr$/, tr: /^(td|th)$/, colgroup: /^col$/, select: /^(option|optgroup|hr)$/, optgroup: /^option$/, datalist: /^option$/ };
+const PHRASING = new Set([...INLINE_FORMAT_LIST(), 'img', 'svg', 'input', 'select', 'textarea', 'button', 'label', 'picture', 'audio', 'video', 'iframe', 'canvas', 'meter', 'progress', 'output', 'template', 'slot']);
+function INLINE_FORMAT_LIST() { return ['a', 'abbr', 'b', 'bdi', 'bdo', 'br', 'cite', 'code', 'data', 'del', 'dfn', 'em', 'i', 'ins', 'kbd', 'mark', 'q', 's', 'samp', 'small', 'span', 'strong', 'sub', 'sup', 'time', 'u', 'var', 'wbr']; }
+function inForeign(n) { for (let a = n; a && a.name !== '#root'; a = a.parent) if (a.name === 'svg' || a.name === 'math') return true; return false; }
+// Parts that belong only inside one kind of parent.
+const ONLY_PARENT = { li: /^(ul|ol|menu)$/, dt: /^(dl|div)$/, dd: /^(dl|div)$/, tr: /^(table|thead|tbody|tfoot)$/, td: /^tr$/, th: /^tr$/, thead: /^table$/, tbody: /^table$/, tfoot: /^table$/, caption: /^table$/, colgroup: /^table$/, col: /^colgroup$/, option: /^(select|datalist|optgroup)$/, optgroup: /^select$/, legend: /^fieldset$/, summary: /^details$/, figcaption: /^figure$/ };
+// Parents that hold only text and inline elements.
+const TEXT_ONLY = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'summary', 'legend', 'caption', 'dt', 'figcaption', ...INLINE_FORMAT_LIST(), 'button', 'label']);
+function placeRefusal(parent, rootTag) {
+  const no = { error: 'It can\'t go there.' }, only = parent && ONLY_CHILDREN[parent.name];
+  if (only && !only.test(rootTag)) return no.error;
+  if (ONLY_PARENT[rootTag] && !(parent && ONLY_PARENT[rootTag].test(parent.name))) return no.error;
+  if (parent && TEXT_ONLY.has(parent.name) && !PHRASING.has(rootTag) && !/^x-/.test(rootTag)) return 'That holds only text, so it can\'t go there.';
+  if (/^(a|button)$/.test(rootTag)) for (let a = parent; a && a.name !== '#root'; a = a.parent) if (a.name === 'a' || a.name === 'button') return 'Links and buttons can\'t go inside each other.';
+  if (parent && inForeign(parent)) return 'It can\'t go inside a drawing.';
+  return null;
+}
+// Ids a copy brings along are made new, with whatever in the copy points at them.
+function freshIds(markup, html) {
+  const ids = [...markup.matchAll(/\sid="([^"<>]+)"/g)].map(m => m[1]);
+  for (const id of new Set(ids)) {
+    const next = freshId(html + markup, id.replace(/-[0-9a-f]{4}$/, ''));
+    markup = markup.replace(/(\s[\w:@.-]+=")([^"]*)"/g, (all, pre, val) => pre + val.split(/(\s+)/).map(t => t === id ? next : t === '#' + id ? '#' + next : t).join('') + '"');
+  }
+  return markup;
+}
 const INLINE_FORMAT = new Set(['a', 'abbr', 'b', 'bdi', 'bdo', 'br', 'cite', 'code', 'data', 'del', 'dfn', 'em', 'i', 'ins', 'kbd', 'mark', 'q', 's', 'samp', 'small', 'span', 'strong', 'sub', 'sup', 'time', 'u', 'var', 'wbr']);
 const INLINE_ATTRS = new Set(['href', 'target', 'rel', 'title', 'class', 'lang', 'dir', 'datetime', 'cite', 'id']);
 // A link or citation that stays a link: relative, web, mail or phone.
@@ -2218,7 +2252,7 @@ function structureEdit(p, manifest) {
   }
   if (inLoop(html, n)) return { status: 'error', reason: 'This repeats for each item in a list of data, so it can\'t be changed here. Ask your AI to change it.' };
   const at = lineOf(html, n), markup = html.slice(n.tagStart, n.closeEnd), component = componentName(rel, manifest);
-  const write = (files, extra) => { const id = snapshot(files); writeAll(files); return { status: 'written', file: rel, component, undo: id, ...extra }; };
+  const write = (files, extra) => { const id = snapshot(files); writeAll(files); return { status: 'written', file: rel, component, undo: id, ...(inTemplate(n) ? { templated: true } : {}), ...extra }; };
   if (p.op === 'inner') {
     if (NOT_COPY.test(n.name)) return { status: 'error', reason: 'This can\'t be changed here. Ask your AI to change it.' };
     const clean = cleanInner(p.inner); if (clean.why) return { status: 'error', reason: clean.why };
@@ -2247,6 +2281,7 @@ function structureEdit(p, manifest) {
     if (where === 'inside' && (t.void || /^(p|h[1-6]|a|button|span|label|img|svg|strong|em|b|i|small|code|input|select|textarea)$/.test(t.name) || /^x-/.test(t.name))) return { status: 'error', reason: 'That can\'t hold other elements.' };
     if (p.op === 'move') {
       if (t.tagStart >= n.tagStart && t.closeEnd <= n.closeEnd) return { status: 'error', reason: 'It can\'t go inside itself.' };
+      const why = placeRefusal(where === 'inside' ? t : t.parent, n.name); if (why) return { status: 'error', reason: why };
       const ins = placement(html, t, where, markup, at.indent), out = ins && moveText(html, removal(html, n), ins);
       if (out == null) return { status: 'error', reason: 'It can\'t go there.' };
       if (out === html) return { status: 'noop', file: rel };
@@ -2255,14 +2290,18 @@ function structureEdit(p, manifest) {
     let add = null;
     if (typeof p.component === 'string') { if (!NEW_COMPONENT.test(p.component) || !componentFile(p.component, manifest)) return { status: 'error', reason: 'That component wasn\'t found.' }; add = `<x-${p.component}></x-${p.component}>`; }
     else if (p.kind === 'image') { const src = String(p.src || ''); if (!/^\/?[\w%][\w%./ -]*$/.test(src) || /\.\./.test(src)) return { status: 'error', reason: 'malformed edit' }; add = `<img src="${escAttr(src)}" alt="">`; }
-    else add = NEW_ELEMENTS[p.kind];
+    else {
+      const c = catalogMarkup(p, html, null); add = c && c.markup;
+      if (c && c.linked && component) return { status: 'error', reason: 'This has parts that open each other, and every copy of a component would share them. Add it on the page, or ask your AI to add it here.' };
+    }
     if (!add) return { status: 'error', reason: 'malformed edit' };
+    const why = placeRefusal(where === 'inside' ? t : t.parent, add.match(/^<([a-z][a-z0-9-]*)/)[1]); if (why) return { status: 'error', reason: why };
     const ins = placement(html, t, where, add, '');
     if (!ins) return { status: 'error', reason: 'It can\'t go inside there.' };
     return write(new Map([[file, html.slice(0, ins.start) + ins.text + html.slice(ins.end)]]), { markup: add, created: null });
   }
-  if (!p.instance && component && n.parent && n.parent.name === '#root' && ['delete', 'cut', 'duplicate', 'component', 'up', 'down', 'move'].includes(p.op)) return { status: 'error', reason: 'This is the whole component. Select its copy on the page instead.' };
-  const done = (files, extra) => { const id = snapshot(files); writeAll(files); return { status: 'written', file: rel, component, undo: id, ...extra }; };
+  if (!p.instance && component && n.parent && n.parent.name === '#root' && ['delete', 'cut', 'duplicate', 'component', 'up', 'down', 'move', 'retag'].includes(p.op)) return { status: 'error', reason: 'This is the whole component. Select its copy on the page instead.' };
+  const done = (files, extra) => { const id = snapshot(files); writeAll(files); return { status: 'written', file: rel, component, undo: id, ...(inTemplate(n) ? { templated: true } : {}), ...extra }; };
   if (p.op === 'copy' || p.op === 'cut') {
     const clip = 'c' + randomBytes(6).toString('hex');
     clips.set(clip, { markup, indent: at.indent }); if (clips.size > 50) clips.delete(clips.keys().next().value);
@@ -2270,8 +2309,38 @@ function structureEdit(p, manifest) {
     return done(new Map([[file, removeNode(html, n)]]), { clip, markup });
   }
   if (p.op === 'delete') return done(new Map([[file, removeNode(html, n)]]));
-  if (p.op === 'duplicate') return done(new Map([[file, insertAfter(html, n, markup, at.indent)]]));
-  if (p.op === 'paste') { const c = clips.get(p.clip); return done(new Map([[file, insertAfter(html, n, c.markup, c.indent)]])); }
+  if ((p.op === 'duplicate' || p.op === 'paste') && n.parent && n.parent.name === 'template') return { status: 'error', reason: 'That shows only when something on the page is true, so a second one wouldn\'t show. Ask your AI to add it.' };
+  if (p.op === 'paste') { const why = placeRefusal(n.parent, (clips.get(p.clip).markup.match(/^<([a-zA-Z][\w-]*)/) || [, ''])[1].toLowerCase()); if (why) return { status: 'error', reason: why }; }
+  if (p.op === 'duplicate') { const m = freshIds(markup, html); return done(new Map([[file, insertAfter(html, n, m, at.indent)]]), { markup: m }); }
+  if (p.op === 'paste') { const c = clips.get(p.clip), m = freshIds(c.markup, html); return done(new Map([[file, insertAfter(html, n, m, c.indent)]]), { markup: m }); }
+  if (p.op === 'retag') {
+    const no = { status: 'error', reason: 'This can\'t be replaced here. Ask your AI to change it.' };
+    if (p.instance || /^x-/.test(n.name) || NOT_COPY.test(n.name) || inTemplate(n) || n.name === 'svg' || n.name === 'math' || inForeign(n)) return no;
+    const open = html.slice(n.tagStart, n.openEnd + 1), close = n.void ? '' : html.slice(n.innerEnd, n.closeEnd);
+    if (!n.void && !new RegExp('^</' + escapeReg(n.name) + '\\s*>$', 'i').test(close)) return no;
+    const inner = n.void ? '' : html.slice(n.innerStart, n.innerEnd), made = catalogMarkup(p, html, inner);
+    if (!made) return { status: 'error', reason: 'malformed edit' };
+    if (made.linked && component) return { status: 'error', reason: 'This has parts that open each other, and every copy of a component would share them. Ask your AI to make the change.' };
+    const kids = n.void ? [] : allElements(parseHTML(html, n.innerStart, n.innerEnd)).filter(k => !k.implied);
+    if (inner.trim() && made.holds === 'none') return { status: 'error', reason: 'That can\'t hold what\'s inside this, so it would be lost. Ask your AI to make the change.' };
+    if (made.holds === 'text' && kids.some(k => !PHRASING.has(k.name) && !/^x-/.test(k.name))) return { status: 'error', reason: 'That holds only text, and this has more inside it. Ask your AI to make the change.' };
+    const m = made.markup.match(/^<([a-z][a-z0-9-]*)([^>]*)>/);
+    const why = placeRefusal(n.parent, m[1]); if (why) return { status: 'error', reason: why };
+    if (ONLY_CHILDREN[n.name] && m[1] !== n.name && kids.length) return { status: 'error', reason: 'What\'s inside this belongs only in a ' + n.name + ', so it would break. Ask your AI to make the change.' };
+    const own = scanTag(open).attrs;
+    if (own.some(a => /^(x-text|x-html|x-markdown|x-icon|x-svg|x-code|x-chart|x-for|x-if)(\.|$)/.test(a.lower)) && (made.holds === 'none' || made.nested)) return { status: 'error', reason: 'What\'s inside this is filled in by the page, so it can\'t be replaced with that. Ask your AI to make the change.' };
+    if (made.nested && own.some(a => DIRECTIVE(a.lower))) return { status: 'error', reason: 'This has its own behavior, which would land on the wrong part. Ask your AI to make the change.' };
+    if (/^(a|button)$/.test(m[1]) && kids.some(k => /^(a|button|input|select|textarea)$/.test(k.name))) return { status: 'error', reason: 'Links and buttons can\'t go inside each other.' };
+    let root = m[0];
+    for (const a of own) {
+      if (a.lower === 'class') { const have = (attrOf(root, 'class') || '').split(/\s+/).filter(Boolean); for (const c of decodeEntities(a.value || '', true).split(/\s+/)) if (c && !have.includes(c)) have.push(c); root = setAttr(root, 'class', have.join(' ')); }
+      else if (attrOf(root, a.lower) == null) root = root.slice(0, -1) + open.slice(a.start, a.end) + '>';
+      else if (a.lower !== 'type' && a.lower !== 'role') root = removeAttr(root, a.lower).slice(0, -1) + open.slice(a.start, a.end) + '>';
+    }
+    const out = root + made.markup.slice(m[0].length);
+    if (out === markup) return { status: 'noop', file: rel };
+    return done(new Map([[file, html.slice(0, n.tagStart) + out + html.slice(n.closeEnd)]]), { markup: out });
+  }
   if (p.op === 'up' || p.op === 'down') {
     const sibs = n.parent.children.filter(k => !k.implied), i = sibs.indexOf(n), o = sibs[p.op === 'up' ? i - 1 : i + 1];
     if (!o) return { status: 'error', reason: p.op === 'up' ? 'It\'s already first.' : 'It\'s already last.' };
@@ -2285,7 +2354,7 @@ function structureEdit(p, manifest) {
     const target = join(root, 'components', name + '.html');
     if (existsSync(target) || componentFile(name, manifest)) return { status: 'error', reason: `There's already a component called ${name}.` };
     const tag = `<x-${name}></x-${name}>`;
-    return done(new Map([[file, html.slice(0, n.tagStart) + tag + html.slice(n.closeEnd)], [target, reindent(markup, at.indent, '') + '\n']]), { created: relKey(relative(root, target)) });
+    return done(new Map([[file, html.slice(0, n.tagStart) + tag + html.slice(n.closeEnd)], [target, reindent(markup, at.indent, '') + '\n']]), { created: relKey(relative(root, target)), markup: tag });
   }
   if (p.op === 'detach') {
     if (!p.instance) return { status: 'error', reason: 'This isn\'t a component copy.' };

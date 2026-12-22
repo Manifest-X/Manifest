@@ -184,7 +184,11 @@ it('reports where the project is hosted, from the project record or .mcp.json, a
             const token = tag.match(/data-token="(\w+)"/)[1]
             const origin = `http://localhost:${s.port}`
             expect((await fetch(`${origin}/__edit/project`, { method: 'POST', headers: { Origin: origin }, body: '{}' })).status).toBe(403)
-            return await fetch(`${origin}/__edit/project`, { method: 'POST', headers: { Origin: origin, 'X-Manifest-Edit': token }, body: '{}' }).then(r => r.json())
+            const r = await fetch(`${origin}/__edit/project`, { method: 'POST', headers: { Origin: origin, 'X-Manifest-Edit': token }, body: '{}' }).then(r => r.json())
+            expect(r.elements.groups).toEqual(['Containers', 'Text', 'Media', 'Forms', 'Menus', 'Feedback'])
+            expect(r.elements.items.some(m => m.key === 'accordions' && m.group === 'Menus')).toBe(true)
+            delete r.elements
+            return r
         }
         finally { s.proc.kill(); rmSync(at, { recursive: true, force: true }) }
     }
