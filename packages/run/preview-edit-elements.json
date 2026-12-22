@@ -508,24 +508,6 @@
 "holds": "text"
 },
 {
-"key": "toasts",
-"name": "Toasts",
-"group": "Feedback",
-"icon": "<path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M14 16a1 1 0 0 0 1-1v-2a1 1 0 0 1 1-1h3.293a.707.707 0 0 0 .5-1.207l-6.939-6.939a1.207 1.207 0 0 0-1.708 0l-6.94 6.94a.707.707 0 0 0 .5 1.206H8a1 1 0 0 1 1 1v2a1 1 0 0 0 1 1zm-5 4h6\"/>",
-"markup": "<button x-toast=\"Toast message\">{{text}}</button>",
-"fill": "Show Toast",
-"holds": "text"
-},
-{
-"key": "tooltips",
-"name": "Tooltips",
-"group": "Feedback",
-"icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5m0 4h.01\"/></g>",
-"markup": "<button x-tooltip=\"Tooltip text\">{{text}}</button>",
-"fill": "Hover me",
-"holds": "text"
-},
-{
 "key": "chats",
 "name": "Chats",
 "group": "Feedback",

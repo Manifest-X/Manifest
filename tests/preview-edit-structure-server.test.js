@@ -373,3 +373,16 @@ it('keeps table parts in tables, blocks out of text, and page-filled content whe
     expect(id).not.toBe('m-1a2b')
     expect(r.markup).toContain(`popovertarget="${id}"`)
 })
+
+it('sets, changes and removes a tooltip as one quoted string, never code', async () => {
+    const h1 = { tag: 'h1', match: {}, before: ['Title'] }
+    expect((await attr({ ...h1, set: { 'x-tooltip': "'The page title (it\\'s $5; [new])'" } })).status).toBe('written')
+    expect(src('index.html')).toContain(`<h1 x-tooltip="'The page title (it\\'s $5; [new])'">Title</h1>`)
+    const tipped = { tag: 'h1', match: { 'x-tooltip': "'The page title (it\\'s $5; [new])'" }, before: ['Title'] }
+    const bad = ['alert(1)', '(alert)(1)', 'alert?.(1)', 'alert/**/(1)', '\\u0024x.secret', 'document.cookie', 'count++', 'new Worker', "'a'+alert(1)+'b'", "'a'+'b'", "'a\\'", "'a'\n'b'", 'Plain text', "&#39;a&#39;+alert(1)+&#39;&#39;", "'x&#92;'+alert(1)//'", "'&#92;'+(globalThis.hit=1)//'"]
+    for (const v of bad) expect((await attr({ ...tipped, set: { 'x-tooltip': v } })).reason, v).toMatch(/plain text/)
+    expect((await attr({ ...tipped, set: { 'x-tooltip.html': "'<b>x</b>'" } })).reason).toMatch(/refused/)
+    expect((await attr({ ...tipped, set: { 'x-tooltip': null } })).status).toBe('written')
+    expect(src('index.html')).toContain('<h1>Title</h1>')
+    expect((await attr({ ...h1, set: { 'x-text': 'msg' } })).reason).toMatch(/refused/)
+})

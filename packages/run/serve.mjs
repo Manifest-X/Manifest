@@ -1158,9 +1158,13 @@ const escapeText = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
 const SVG_ANIM = new Set(['set', 'animate', 'animatetransform', 'animatemotion']);
 const DATA_IMAGE = /^data:image\/(png|jpeg|gif|webp|avif)[;,]/;
 const LOADS = { script: ['src', 'type'], iframe: ['src', 'srcdoc'], embed: ['src', 'srcdoc'], object: ['src', 'srcdoc', 'data'], frame: ['src', 'srcdoc'], link: ['href', 'rel'], base: ['href', 'rel'], meta: ['http-equiv', 'content'] };
+// Tooltip text is written as one quoted string, which the page shows and never runs.
+const TIP_NAME = /^x-tooltip(\.(top|bottom|start|end|center|corner))*$/;
+function plainTip(v) { v = String(v); return v.length < 1000 && /^'(?:[^'\\\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029])*'$/.test(v); }
 function attrRefusal(name, value, tag) {
   const n = String(name || '').trim().toLowerCase(), t = String(tag || '').toLowerCase();
   if (!n || !/^[a-z_][\w:.-]*$/i.test(n)) return 'invalid name';
+  if (TIP_NAME.test(n)) return value != null && !plainTip(value) ? 'tooltips hold plain text here' : null;
   if (n === 'text' || n === 'srcdoc' || n === 'action' || n === 'formaction' || n.startsWith('on') || n.startsWith('x-') || n.startsWith('data-edit-')) return 'refused name';
   if (LOADS[t] && LOADS[t].includes(n)) return 'loads or runs content';
   if (SVG_ANIM.has(t) && ['attributename', 'to', 'values', 'from', 'by'].includes(n)) return 'SVG animation target';
@@ -2791,7 +2795,7 @@ function writeComponentInstance(file, key, tag, overrides, removals) {
   const cm = all[0];
   const instStart = cm.tagStart, instEnd = cm.openEnd;
   let openTag = html.slice(instStart, instEnd + 1);
-  for (const [k, v] of Object.entries(overrides || {})) { if (attrRefusal(k, null, 'x')) continue; openTag = setAttr(openTag, k, v == null ? null : String(v)); }
+  for (const [k, v] of Object.entries(overrides || {})) { if (attrRefusal(k, v, 'x')) continue; openTag = setAttr(openTag, k, v == null ? null : String(v)); }
   for (const name of (removals || [])) openTag = removeAttr(openTag, name);
   html = html.slice(0, instStart) + openTag + html.slice(instEnd + 1);
   vwrite(file, html);
