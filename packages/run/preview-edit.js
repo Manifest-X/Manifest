@@ -397,14 +397,15 @@
     if (stepping) return;
     var from = session(back ? 'history' : 'redo') || [], entry = from[from.length - 1], verb = back ? 'undo' : 'redo';
     if (!entry) { toast('Nothing to ' + verb + '.'); return; }
-    stepping = true; setTimeout(function () { stepping = false; }, 4000);
+    var guard = setTimeout(function () { stepping = false; }, 4000), release = function () { clearTimeout(guard); stepping = false; };
+    stepping = true;
     var done = function () {
-      stepping = false;
+      release();
       from.pop(); session(back ? 'history' : 'redo', from);
       var to = session(back ? 'redo' : 'history') || []; to.push(entry); session(back ? 'redo' : 'history', to.slice(-20));
       if (menu.hidden) toast((back ? 'Undid' : 'Redid') + ' the change to ' + entry.label); else render();
     };
-    var failed = function (why) { stepping = false; toast('Couldn\'t ' + verb + ': ' + why, true); };
+    var failed = function (why) { release(); toast('Couldn\'t ' + verb + ': ' + why, true); };
     if (entry.cloud) {
       cloudSave(document.body, entry.cloud, back ? entry.from : entry.to).then(done, function (e) { failed((e && e.message) || 'the cloud update failed.'); });
       return;
@@ -414,18 +415,18 @@
         if (res.status !== 'written' && res.status !== 'noop') { failed(res.reason || 'not saved.'); return; }
         if (themeDlg.open) fillTheme();
         done();
-      }, function (e) { toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
+      }, function (e) { release(); toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
       return;
     }
     if (entry.kind === 'struct') {
       var du = domUndo[entry.id];
-      if (du) busyUntil = Date.now() + 5000;
+      if (du) { busyUntil = Date.now() + 5000; if (active) commit(); }
       post('/__edit/restore', { id: entry.id, back: back }).then(function (res) {
         busyUntil = 0;
         if (res.status !== 'written') { failed(res.reason || 'not saved.'); return; }
-        if (du) { hush(res.files); if (active) commit(); select(null); (back ? du.back : du.fwd)(); done(); return; }
+        if (du) { hush(res.files); select(null); (back ? du.back : du.fwd)(); done(); return; }
         done(); session('notice', (back ? 'Undid' : 'Redid') + ' the change to ' + entry.label); location.reload();
-      }, function (e) { busyUntil = 0; toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
+      }, function (e) { busyUntil = 0; release(); toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
       return;
     }
     if (entry.kind === 'attr') {
@@ -443,7 +444,7 @@
         if (sel) showChip(sel);
         if (panelEl && panelTab === 'styles') fillStyles(qValue());
         done();
-      }, function (e) { toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
+      }, function (e) { release(); toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
       return;
     }
     var b = entry.body, req = back ? { page: b.page, tag: b.tag, before: b.after, after: b.before, nth: b.nth, count: b.count } : b;
@@ -453,7 +454,7 @@
       document.querySelectorAll(req.tag).forEach(function (n) { if (key(texts(n)) === k) setTexts(n, req.after); });
       if (res.status === 'written') applied(res, req);
       done();
-    }, function (e) { toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
+    }, function (e) { release(); toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
   }
 
   var busyUntil = 0, domUndo = {};
@@ -900,13 +901,18 @@
 
   // Changes the page can show without reloading, when the element's file isn't a component its copies share.
   function sameTag(n, tag) { return !!n && !!tag && (n.tagName.toLowerCase() === tag || (/^x-/.test(tag) && compName(n) === tag.slice(2))); }
+  // A copy of a component with several top-level elements: they move together, so the page reloads.
+  function multiRoot(n) {
+    var id = n && n.getAttribute && n.getAttribute('data-component');
+    return !!id && compName(n) && document.querySelectorAll('[data-component="' + CSS.escape(id) + '"]').length > 1;
+  }
   function inPlace(op, el, res, extra) {
-    if (res.component) return false;
+    if (res.component || multiRoot(el) || op === 'move' && extra.where !== 'inside' && multiRoot(extra.el)) return false;
     var p0 = el.parentNode, n0 = el.nextSibling, gone = function () { if (sel && (sel === el || el.contains(sel))) select(null); closePanel(); el.remove(); };
     if (op === 'delete' || op === 'cut') { gone(); domUndo[res.undo] = { back: function () { p0.insertBefore(el, n0); select(el); }, fwd: gone }; return true; }
     if (op === 'up' || op === 'down') {
       var o = op === 'up' ? el.previousElementSibling : el.nextElementSibling;
-      if (!sameTag(o, res.sib)) return false;
+      if (!sameTag(o, res.sib) || multiRoot(o)) return false;
       var swap = function (up) { if (up) o.parentNode.insertBefore(el, o); else o.parentNode.insertBefore(o, el); };
       swap(op === 'up'); placeChip(); placePanel();
       domUndo[res.undo] = { back: function () { swap(op !== 'up'); select(el); }, fwd: function () { swap(op === 'up'); select(el); } };

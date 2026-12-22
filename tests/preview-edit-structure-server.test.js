@@ -201,7 +201,7 @@ it('saves text formatting as the element\'s inner markup, and refuses anything b
     expect((await structure({ op: 'inner', ...first, inner: '<div>One</div>' })).reason).toMatch(/formatting/)
     expect((await structure({ op: 'inner', ...first, inner: '<a href="javascript:alert(1)">One</a>' })).reason).toMatch(/can't be used/)
     expect((await structure({ op: 'inner', ...first, inner: '<b onclick="x()">One</b>' })).reason).toMatch(/onclick/)
-    expect((await structure({ op: 'inner', ...first, inner: 'One<script>x()</script>' })).reason).toBe('malformed edit')
+    expect((await structure({ op: 'inner', ...first, inner: 'One<script>x()</script>' })).reason).toMatch(/formatting/)
     expect(src('index.html')).toBe(PAGE)
 })
 
@@ -256,4 +256,39 @@ it('moves up and down, reporting the sibling it passed, and gives the source cod
     expect((await call('element')({ tag: 'article', match: { class: 'card' }, instance: { name: 'card', nth: 0, count: 2 } })).markup).toBe('<x-card></x-card>')
     const info = await call('project')({})
     expect(info.components).toEqual(['badge', 'card'])
+})
+
+it('writes only markup it rebuilt itself, so tricks the browser reads differently are refused', async () => {
+    const first = { tag: 'p', match: { class: 'lead' }, before: ['One'], nth: 0, count: 2 }
+    for (const inner of [
+        '<b>One</b><img src=x onerror=alert(1)//', '<b \' onclick=alert(1)>One</b>', '<b =x onclick=alert(1)>One</b>', '<b " onmouseover=alert(1)>One</b>',
+        '<a href="java&#9;script:alert(1)">One</a>', '<a href="&#1;javascript:alert(1)">One</a>', '<a href="java\nscript:alert(1)">One</a>',
+        '<a href="JaVaScRiPt:alert(1)">One</a>', '<q cite="javascript:x">One</q>', '<b>One', 'One</b>', '<b>One</i>', '<b class="a" class="b">One</b>',
+        '<b>One</b ><x-card></x-card>', 'One & two <', '<B>One</B>'
+    ]) {
+        expect((await structure({ op: 'inner', ...first, inner })).status, inner).toBe('error')
+    }
+    expect(src('index.html')).toBe(PAGE)
+    const r = await structure({ op: 'inner', ...first, inner: 'One &amp; <a href="mailto:a@b.c">two</a> > <a href="#x">three</a><br>' })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<p class="lead">One &amp; <a href="mailto:a@b.c">two</a> &gt; <a href="#x">three</a><br></p>')
+})
+
+it('refuses formatting text whose source has notes, and placing anything in a template, the head or around the html element', async () => {
+    const page = PAGE.replace('<p class="lead">Two</p>', '<p class="lead">Two <!-- note --></p>\n    <template x-if="open"><p class="cond">Shown</p></template>')
+    writeFileSync(path.join(dir, 'index.html'), page)
+    expect((await structure({ op: 'inner', ...second, before: ['Two '], inner: '<b>Two</b>' })).reason).toMatch(/notes/)
+    const h1 = { tag: 'h1', match: {}, before: ['Title'] }, cond = { page: '/', tag: 'p', match: { class: 'cond' }, before: ['Shown'] }
+    expect((await structure({ op: 'move', ...h1, where: 'after', target: cond })).status).toBe('error')
+    expect((await structure({ op: 'insert', ...h1, where: 'after', target: cond, kind: 'text' })).status).toBe('error')
+    expect((await structure({ op: 'move', ...cond, where: 'before', target: { page: '/', ...h1 } })).status).toBe('error')
+    expect((await structure({ op: 'move', ...h1, where: 'inside', target: { page: '/', tag: 'html', match: {}, before: [] } })).status).toBe('error')
+    expect((await structure({ op: 'move', ...h1, where: 'inside', target: { page: '/', tag: 'head', match: {}, before: [] } })).status).toBe('error')
+    expect(src('index.html')).toBe(page)
+})
+
+it('refuses moving a component file\'s own top-level element', async () => {
+    writeFileSync(path.join(dir, 'components/card.html'), '<article class="card">\n  <h2>Card</h2>\n</article>\n<aside class="note">\n  <p>Aside</p>\n</aside>\n')
+    const r = await structure({ op: 'move', tag: 'aside', match: { class: 'note' }, before: ['Aside'], where: 'inside', target: { page: '/', tag: 'article', match: { class: 'card' }, before: ['Card'] } })
+    expect(r.reason).toMatch(/whole component/)
 })

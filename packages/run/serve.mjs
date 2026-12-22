@@ -2150,20 +2150,48 @@ const NEW_ELEMENTS = {
 };
 const INLINE_FORMAT = new Set(['a', 'abbr', 'b', 'bdi', 'bdo', 'br', 'cite', 'code', 'data', 'del', 'dfn', 'em', 'i', 'ins', 'kbd', 'mark', 'q', 's', 'samp', 'small', 'span', 'strong', 'sub', 'sup', 'time', 'u', 'var', 'wbr']);
 const INLINE_ATTRS = new Set(['href', 'target', 'rel', 'title', 'class', 'lang', 'dir', 'datetime', 'cite', 'id']);
-// New inner markup for text: inline formatting only, no scripts or directives.
-function innerRefusal(markup) {
-  if (typeof markup !== 'string' || markup.length > 20000 || /<!--|<\/?(script|style|template|iframe|object)\b/i.test(markup)) return 'malformed edit';
-  for (const k of allElements(parseHTML(markup))) {
-    if (k.implied && k.name !== 'br') continue;
-    if (!INLINE_FORMAT.has(k.name)) return 'Only bold, italic, links and other text formatting can be saved here.';
-    const t = scanTag(openOf(markup, k)); if (!t) return 'malformed edit';
-    for (const a of t.attrs) {
-      if (!INLINE_ATTRS.has(a.lower)) return `The ${a.lower} attribute can't be saved in text formatting here.`;
-      if (a.lower === 'href' && /^\s*(javascript|data|vbscript):/i.test(decodeEntities(a.value || '', true))) return 'That link can\'t be used.';
-    }
-  }
-  return null;
+// A link or citation that stays a link: relative, web, mail or phone.
+function safeUrl(v) {
+  const u = decodeEntities(v, true).replace(/[\u0000- \u007f-\u009f]/g, '');
+  const m = u.match(/^([a-z][a-z0-9+.-]*):/i);
+  return !m || /^(https?|mailto|tel)$/i.test(m[1]);
 }
+// New inner markup for text, rebuilt from a strict reading: inline formatting only, no scripts or directives.
+function cleanInner(markup) {
+  if (typeof markup !== 'string' || markup.length > 20000) return { why: 'malformed edit' };
+  const TAG = /<(\/?)([a-z][a-z0-9]*)((?:\s+[a-z][a-z-]*(?:="[^"<>]*")?)*)\s*>/y, ATTR = /\s+([a-z][a-z-]*)(?:="([^"<>]*)")?/g;
+  let out = '', i = 0; const open = [];
+  while (i < markup.length) {
+    const lt = markup.indexOf('<', i);
+    const text = markup.slice(i, lt < 0 ? markup.length : lt);
+    if (/&(?![a-z][a-z0-9]*;|#\d+;|#x[0-9a-f]+;)/i.test(text)) return { why: 'malformed edit' };
+    out += text.replace(/>/g, '&gt;');
+    if (lt < 0) break;
+    TAG.lastIndex = lt; const m = TAG.exec(markup);
+    if (!m) return { why: 'malformed edit' };
+    const name = m[2];
+    if (!INLINE_FORMAT.has(name)) return { why: 'Only bold, italic, links and other text formatting can be saved here.' };
+    if (m[1]) {
+      if (m[3] || open.pop() !== name) return { why: 'malformed edit' };
+      out += '</' + name + '>';
+    } else {
+      let tag = '<' + name; const seen = new Set();
+      for (const a of m[3].matchAll(ATTR)) {
+        const k = a[1], v = a[2];
+        if (!INLINE_ATTRS.has(k) || seen.has(k)) return { why: `The ${k} attribute can't be saved in text formatting here.` };
+        seen.add(k);
+        if ((k === 'href' || k === 'cite') && !safeUrl(v || '')) return { why: 'That link can\'t be used.' };
+        tag += v == null ? ' ' + k : ' ' + k + '="' + v + '"';
+      }
+      out += tag + '>';
+      if (name !== 'br' && name !== 'wbr') open.push(name);
+    }
+    i = TAG.lastIndex;
+  }
+  return open.length ? { why: 'malformed edit' } : { markup: out };
+}
+// Inside a <template>: x-for repeats it, x-if shows only its first element.
+function inTemplate(n) { for (let a = n.parent; a && a.name !== '#root'; a = a.parent) if (a.name === 'template') return true; return false; }
 function componentFile(name, manifest) {
   for (const r of [...(manifest.preloadedComponents || []), ...(manifest.components || [])]) if (basename(String(r), '.html') === name) { const f = resolveRel(String(r).replace(/^\/+/, '')); if (f && isFile(f)) return f; }
   const f = join(root, 'components', name + '.html');
@@ -2189,12 +2217,13 @@ function structureEdit(p, manifest) {
   const at = lineOf(html, n), markup = html.slice(n.tagStart, n.closeEnd), component = componentName(rel, manifest);
   const write = (files, extra) => { const id = snapshot(files); writeAll(files); return { status: 'written', file: rel, component, undo: id, ...extra }; };
   if (p.op === 'inner') {
-    const why = innerRefusal(p.inner); if (why) return { status: 'error', reason: why };
+    const clean = cleanInner(p.inner); if (clean.why) return { status: 'error', reason: clean.why };
     if (n.void || hasAttrNamed(found.match.open, (a) => BOUND_TEXT.test(a))) return { status: 'error', reason: 'This text is filled in by the page, so its formatting can\'t be changed here. Ask your AI to change it.' };
     const kids = allElements(parseHTML(html, n.innerStart, n.innerEnd));
     if (kids.some(k => !k.implied && (!INLINE_FORMAT.has(k.name) || hasAttrNamed(openOf(html, k), DIRECTIVE)))) return { status: 'error', reason: 'This text has parts the page fills in, so its formatting can\'t be changed here. Ask your AI to change it.' };
+    if (html.slice(n.innerStart, n.innerEnd).includes('<!--')) return { status: 'error', reason: 'This text has notes in its source, so its formatting can\'t be changed here. Ask your AI to change it.' };
     const src = html.slice(n.innerStart, n.innerEnd), lead = src.match(/^\s*/)[0], trail = src.slice(lead.length).match(/\s*$/)[0];
-    const next = lead + p.inner.trim() + trail;
+    const next = lead + clean.markup.trim() + trail;
     if (next === src) return { status: 'noop', file: rel };
     return write(new Map([[file, html.slice(0, n.innerStart) + next + html.slice(n.innerEnd)]]), { line: lineAt(html, n.tagStart) });
   }
@@ -2207,8 +2236,9 @@ function structureEdit(p, manifest) {
     if (tf.error) return { status: 'error', reason: tf.error };
     if (tf.match.file !== file) return { status: 'error', reason: 'Moving between a component and the page isn\'t possible here. Ask your AI to move it.' };
     const t = allElements(parseHTML(html)).find(k => k.tagStart === tf.match.n.tagStart && k.name === tf.match.n.name);
-    if (!t || ['html', 'head', 'body'].includes(t.name) && where !== 'inside') return { status: 'error', reason: 'It can\'t go there.' };
-    if (inLoop(html, t)) return { status: 'error', reason: 'That repeats for each item in a list of data, so nothing can go there. Ask your AI to change it.' };
+    if (!t || t.implied || t.name === 'html' || t.name === 'head' || inTemplate(t) || t.name === 'body' && where !== 'inside') return { status: 'error', reason: 'It can\'t go there.' };
+    if (where === 'inside' && t.name === 'template' || p.op === 'move' && inTemplate(n)) return { status: 'error', reason: 'That shows only when something on the page is true, so it can\'t be moved here. Ask your AI to move it.' };
+    if (p.op === 'move' && !p.instance && component && n.parent && n.parent.name === '#root') return { status: 'error', reason: 'This is the whole component. Select its copy on the page instead.' };
     if (component && !(p.target ? p.target.instance : p.instance) && t.parent && t.parent.name === '#root' && where !== 'inside') return { status: 'error', reason: 'That\'s the whole component. Select its copy on the page instead.' };
     if (where === 'inside' && (t.void || /^(p|h[1-6]|a|button|span|label|img|svg|strong|em|b|i|small|code|input|select|textarea)$/.test(t.name) || /^x-/.test(t.name))) return { status: 'error', reason: 'That can\'t hold other elements.' };
     if (p.op === 'move') {
