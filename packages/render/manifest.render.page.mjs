@@ -1126,6 +1126,18 @@ function stripLazyIconSvgs(html) {
   );
 }
 
+// Render-only view-transition opt-outs: the marked <style> and, unless the source <html> carried it, the
+// data-no-view-transitions attribute (also set by the router under WebDriver).
+function stripRenderViewTransitionOverrides(html, { keepNoViewTransitions = false } = {}) {
+  let out = html.replace(/<style\b[^>]*\sdata-render-vt(?=[\s=>/])[^>]*>[^<]*<\/style>/gi, '');
+  if (!keepNoViewTransitions) {
+    out = out.replace(/<html\b((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?)*)(\s*\/?>)/i, (tag, attrs, end) =>
+      '<html' + attrs.replace(/(\s+)([^\s"'>/=]+)((?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?)/g,
+        (attr, ws, name) => (name.toLowerCase() === 'data-no-view-transitions' ? '' : attr)) + end);
+  }
+  return out;
+}
+
 function stripResolvedXIconDirectives(html) {
   return html.replace(/<i\b([^>]*)>([\s\S]*?)<\/i>/gi, (full, attrs, inner) => {
     if (isHydrateMarkedAttrs(attrs)) return full;
@@ -2165,6 +2177,17 @@ async function renderRouteDom(page, ctx) {
     // Render pass: the defer plugin keeps closed containers eager so the
     // snapshot carries their markup (hydration stashes it again).
     window.__manifestRender = true;
+    // Source <html> opt-out, read as the parser creates it (before any script can set it)
+    const noteVtAuthored = () => {
+      const h = document.documentElement;
+      if (!h) return false;
+      window.__manifestRenderVtAuthored = h.hasAttribute('data-no-view-transitions');
+      return true;
+    };
+    if (!noteVtAuthored()) {
+      const mo = new MutationObserver(() => { if (noteVtAuthored()) mo.disconnect(); });
+      mo.observe(document, { childList: true });
+    }
     // routing-ready can fire before goto() resolves: latch it for the wait below.
     window.addEventListener('manifest:routing-ready', () => { window.__manifestRenderRoutingReady = true; }, { once: true });
     document.addEventListener('alpine:initialized', () => { window.__manifestRenderAlpineReady = true; }, { once: true });
@@ -2175,14 +2198,15 @@ async function renderRouteDom(page, ctx) {
         // headless — OG screenshots then capture stale pre-route pixels.
         // Router opt-out for SPA swaps, plus a late <style> so the reset's
         // cross-document @view-transition{navigation:auto} is overridden
-        // (appended after stylesheets; last descriptor wins).
+        // (appended after stylesheets; last descriptor wins). Both are render-only:
+        // stripRenderViewTransitionOverrides removes them from the output.
         document.documentElement.setAttribute('data-no-view-transitions', '');
         const killCrossDocVT = () => {
           try {
             const s = document.createElement('style');
+            s.setAttribute('data-render-vt', '');
             s.textContent = '@view-transition { navigation: none }';
             (document.head || document.documentElement).appendChild(s);
-            window.__mnfstVtKillStyle = s;
           } catch { /* no-op */ }
         };
         if (document.readyState === 'loading') {
@@ -3338,11 +3362,6 @@ async function renderRouteDom(page, ctx) {
   // render a phantom diff. Renumber them sequentially in DOM order so identical
   // content serializes identically; one map keeps id/aria-controls pairs linked.
   await page.evaluate(() => {
-    // The view-transition override lands at DOMContentLoaded, before or after
-    // late head styles (#manifest-tailwind-variants): pin it last in <head>.
-    const vt = window.__mnfstVtKillStyle;
-    if (vt && vt.isConnected && document.head && vt.parentNode === document.head) document.head.appendChild(vt);
-
     // Anchor names are values (never `--name:` declarations or `var(--name)` reads).
     const ANCHOR_RE = /(?<!var\(\s*)--(dropdown|popover|anchor|combobox|tooltip)-[a-z0-9]+(?![\w-]|\s*:)/g;
     const ID_RE = /(?<![\w-])(combobox-menu|combobox-editor|mnfst-dropdown|mnfst-tooltip)-[a-z0-9]+(?!\w)/g; // keeps -opt-N suffixes
@@ -3396,7 +3415,11 @@ async function renderRouteDom(page, ctx) {
     renderedPaths: ctx.renderedPaths,
   });
 
-  let html = await page.evaluate(() => document.documentElement.outerHTML);
+  const snapshot = await page.evaluate(() => ({
+    html: document.documentElement.outerHTML,
+    vtAuthored: window.__manifestRenderVtAuthored === true,
+  }));
+  let html = stripRenderViewTransitionOverrides(snapshot.html, { keepNoViewTransitions: snapshot.vtAuthored });
   // Inject the hydration contract blob into the raw HTML *before* caching
   // it for locale variant generation, so every locale variant inherits the
   // same contract (locale substitution only mutates visible text, not the
@@ -4197,6 +4220,7 @@ export {
   stripRedundantImgSrcBindings,
   stripLazyIconSvgs,
   stripResolvedXIconDirectives,
+  stripRenderViewTransitionOverrides,
   markPrerenderedManifestComponents,
   stripEmptyInlineMaskStyles,
   isPrerenderBundleAssetPath,
