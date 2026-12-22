@@ -2141,9 +2141,23 @@ function wiredProps(html) {
   return out;
 }
 // Every copy's tag of a component across the project's files.
+function projectHtmlFiles(manifest) {
+  const out = [], walk = (dir, depth) => {
+    if (depth > 8 || out.length > 2000) return;
+    let names = []; try { names = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const d of names) {
+      if (d.name.startsWith('.') || d.name === 'node_modules') continue;
+      const f = join(dir, d.name);
+      if (d.isDirectory()) { if (!inRenderOutput(f, manifest)) walk(f, depth + 1); }
+      else if (d.isFile() && /\.html?$/i.test(d.name) && !inRenderOutput(f, manifest)) out.push(f);
+    }
+  };
+  walk(root, 0);
+  return out;
+}
 function instanceTags(name, page, manifest) {
-  const out = [];
-  for (const file of textEditFiles(page, manifest)) {
+  const out = [], files = new Set([...textEditFiles(page, manifest), ...projectHtmlFiles(manifest).map(canonical)]);
+  for (const file of files) {
     const html = readFileSync(file, 'utf8');
     for (const n of allElements(parseHTML(html))) if (!n.implied && n.name === 'x-' + name) out.push({ file, open: openOf(html, n), at: n.tagStart });
   }
@@ -2203,8 +2217,7 @@ function copyEdit(p, manifest) {
     const v = sinkValue(w.sink, p.value, false); if (v.why) return { status: 'error', reason: v.why };
     return writeInst(propAttr(inst.open, p.prop, v.value));
   }
-  const mine = [...wired.keys()].filter(k => propOf(inst.open, k) != null);
-  if (mine.some(k => propOf(inst.open, k) === undefined)) return { status: 'error', reason: DATA_PROP };
+  const mine = [...wired.keys()].filter(k => typeof propOf(inst.open, k) === 'string');
   const props = Object.fromEntries(mine.map(k => [k, propOf(inst.open, k)]));
   if (p.op === 'reset' || p.op === 'apply') {
     if (!mine.length) return { status: 'noop', file: irel, reason: 'This copy has no content of its own.' };

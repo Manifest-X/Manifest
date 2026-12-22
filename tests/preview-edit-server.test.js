@@ -309,6 +309,11 @@ it('keeps per-copy edits safe: apply, undo values, shared sinks and names', asyn
         await post({ ...first, op: 'set', kind: 'text', tag: 'h3', tnth: 0, tcount: 1, value: 'a &lt;b&gt; c' })
         expect((await post({ ...second, op: 'set', kind: 'text', tag: 'h3', tnth: 0, tcount: 1, value: '<b>Rich</b>' })).status).toBe('error')
         expect(card()).toContain(`x-text="$modify('heading')"`)
+        // Copies on other pages count too
+        writeFileSync(path.join(at, 'about.html'), '<html><body><x-card heading="a &lt;b&gt; c"></x-card></body></html>')
+        await post({ ...first, op: 'prop', prop: 'heading', value: null })
+        expect((await post({ ...first, op: 'set', kind: 'text', tag: 'h3', tnth: 0, tcount: 1, value: '<b>Rich</b>' })).status).toBe('error')
+        rmSync(path.join(at, 'about.html'))
         // New names avoid attributes on any copy's tag
         expect((await post({ ...first, op: 'set', kind: 'text', tag: 'p', tnth: 0, tcount: 1, value: 'Plain' })).prop).toBe('text')
         reset()
