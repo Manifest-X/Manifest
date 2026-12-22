@@ -102,7 +102,7 @@
 "key": "aside",
 "name": "Aside",
 "group": "Containers",
-"icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M15 3v18\"/></g>",
+"icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><path d=\"M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z\"/></g>",
 "markup": "<aside>{{text}}</aside>",
 "fill": "<p>Text</p>",
 "holds": "any"
@@ -177,6 +177,24 @@
 "icon": "<path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"m15 16l2.536-7.328a1.02 1.02 1 0 1 1.928 0L22 16m-6.303-2h5.606M2 16l4.039-9.69a.5.5 0 0 1 .923 0L11 16m-7.696-3h6.392\"/>",
 "markup": "<small>{{text}}</small>",
 "fill": "Small text",
+"holds": "text"
+},
+{
+"key": "caption",
+"name": "Caption",
+"group": "Text",
+"icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><rect width=\"18\" height=\"14\" x=\"3\" y=\"5\" rx=\"2\" ry=\"2\"/><path d=\"M7 15h4m4 0h2M7 11h2m4 0h4\"/></g>",
+"markup": "<figcaption>{{text}}</figcaption>",
+"fill": "Caption",
+"holds": "text"
+},
+{
+"key": "badges",
+"name": "Badges",
+"group": "Text",
+"icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M11.051 7.616a1 1 0 0 1 1.909.024l.737 1.452a1 1 0 0 0 .737.535l1.634.256a1 1 0 0 1 .588 1.806l-1.172 1.168a1 1 0 0 0-.282.866l.259 1.613a1 1 0 0 1-1.541 1.134l-1.465-.75a1 1 0 0 0-.912 0l-1.465.75a1 1 0 0 1-1.539-1.133l.258-1.613a1 1 0 0 0-.282-.867l-1.156-1.152a1 1 0 0 1 .572-1.822l1.633-.256a1 1 0 0 0 .737-.535z\"/></g>",
+"markup": "<span class=\"badge\">{{text}}</span>",
+"fill": "Badge",
 "holds": "text"
 },
 {
@@ -497,15 +515,6 @@
 "markup": "<div><button x-tab=\"{{id}}-first\">First</button><button x-tab=\"{{id}}-second\">Second</button><div id=\"{{id}}-first\" x-tabpanel>First content</div><div id=\"{{id}}-second\" x-tabpanel>Second content</div></div>",
 "fill": null,
 "holds": "none"
-},
-{
-"key": "badges",
-"name": "Badges",
-"group": "Feedback",
-"icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M11.051 7.616a1 1 0 0 1 1.909.024l.737 1.452a1 1 0 0 0 .737.535l1.634.256a1 1 0 0 1 .588 1.806l-1.172 1.168a1 1 0 0 0-.282.866l.259 1.613a1 1 0 0 1-1.541 1.134l-1.465-.75a1 1 0 0 0-.912 0l-1.465.75a1 1 0 0 1-1.539-1.133l.258-1.613a1 1 0 0 0-.282-.867l-1.156-1.152a1 1 0 0 1 .572-1.822l1.633-.256a1 1 0 0 0 .737-.535z\"/></g>",
-"markup": "<span class=\"badge\">{{text}}</span>",
-"fill": "Badge",
-"holds": "text"
 },
 {
 "key": "chats",
