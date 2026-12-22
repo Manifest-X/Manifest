@@ -1,0 +1,4 @@
+[
+  { "name": "Example Site", "url": "https://www.example.com/", "stagingUrl": "https://example-site-staging.manifestx.ai/" },
+  { "name": "Example App", "url": "https://app.example.com/" }
+]
