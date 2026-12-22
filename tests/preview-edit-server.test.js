@@ -266,3 +266,58 @@ it('saves a component copy\'s words, links and styles on that copy, with apply a
     }
     finally { s.proc.kill(); rmSync(at, { recursive: true, force: true }) }
 }, 30000)
+
+it('keeps per-copy edits safe: apply, undo values, shared sinks and names', async () => {
+    const at = mkdtempSync(path.join(tmpdir(), 'mnfst-preview-edit-copy2-'))
+    mkdirSync(path.join(at, 'components'))
+    writeFileSync(path.join(at, 'manifest.json'), '{"components":["components/card.html"]}')
+    const PAGE = '<html><body><x-card></x-card><x-card label="x"></x-card></body></html>'
+    const CARD = '<article><img src="/a.png" alt="A"><p>Hi <a href="/a">more</a> now</p><h3>T</h3></article>'
+    writeFileSync(path.join(at, 'index.html'), PAGE); writeFileSync(path.join(at, 'components/card.html'), CARD)
+    const s = await start(['--edit'], at)
+    try {
+        const origin = `http://localhost:${s.port}`
+        const token = (await fetch(`${origin}/`).then(r => r.text())).match(/data-token="(\w+)"/)[1]
+        const post = (b) => fetch(`${origin}/__edit/copy`, { method: 'POST', headers: { Origin: origin, 'X-Manifest-Edit': token, 'Content-Type': 'application/json' }, body: JSON.stringify({ page: '/', ...b }) }).then(r => r.json())
+        const reset = () => { writeFileSync(path.join(at, 'index.html'), PAGE); writeFileSync(path.join(at, 'components/card.html'), CARD) }
+        const card = () => readFileSync(path.join(at, 'components/card.html'), 'utf8'), page = () => readFileSync(path.join(at, 'index.html'), 'utf8')
+        const first = { instance: { name: 'card', nth: 0, count: 2 } }, second = { instance: { name: 'card', nth: 1, count: 2 } }
+        reset()
+        // Apply: two attributes on one element, and an element inside rich text
+        await post({ ...first, op: 'set', kind: 'src', tag: 'img', tnth: 0, tcount: 1, value: '/a-very-long-name.png' })
+        await post({ ...first, op: 'set', kind: 'alt', tag: 'img', tnth: 0, tcount: 1, value: 'Desc' })
+        await post({ ...first, op: 'set', kind: 'href', tag: 'a', tnth: 0, tcount: 1, value: '/b' })
+        await post({ ...first, op: 'set', kind: 'text', tag: 'p', tnth: 0, tcount: 1, value: 'Bye <em>there</em> now' })
+        expect((await post({ ...first, op: 'apply' })).status).toBe('written')
+        expect(card()).toMatch(/^<article><img src="\/a-very-long-name\.png" alt="Desc" :src="\$modify\('image'\)" :alt="\$modify\('image-description'\)"><p x-html="\$modify\('text'\)">Bye <em>there<\/em> now<\/p><h3>T<\/h3><\/article>$/)
+        // Undo/redo values are checked like edits
+        reset()
+        await post({ ...first, op: 'set', kind: 'href', tag: 'a', tnth: 0, tcount: 1, value: '/b' })
+        expect((await post({ ...first, op: 'prop', prop: 'link', value: 'javascript:alert(1)' })).status).toBe('error')
+        await post({ ...first, op: 'set', kind: 'text', tag: 'h3', tnth: 0, tcount: 1, value: '<b>B</b>' })
+        expect((await post({ ...first, op: 'prop', prop: 'heading', value: '<img src=x onerror=alert(1)>' })).status).toBe('error')
+        expect((await post({ ...first, op: 'prop', prop: 'heading', value: '<i onclick="x()">I</i>' })).status).toBe('error')
+        expect(await post({ ...first, op: 'prop', prop: 'heading', value: '<i>I</i>' })).toMatchObject({ status: 'written' })
+        expect(page()).not.toContain('onerror')
+        // Entities: stored decoded, returned for redo
+        expect((await post({ ...second, op: 'set', kind: 'text', tag: 'h3', tnth: 0, tcount: 1, value: 'Tom &amp; Jerry' })).value).toBe('Tom &amp; Jerry')
+        // Elements inside replaced content can't be targeted
+        await post({ ...first, op: 'set', kind: 'text', tag: 'p', tnth: 0, tcount: 1, value: '<em>New</em>' })
+        expect((await post({ ...second, op: 'set', kind: 'href', tag: 'a', tnth: 0, tcount: 1, value: '/c' })).status).toBe('error')
+        // Plain text in another copy blocks turning a text sink into rich text; a rich sink is never turned back
+        reset()
+        await post({ ...first, op: 'set', kind: 'text', tag: 'h3', tnth: 0, tcount: 1, value: 'a &lt;b&gt; c' })
+        expect((await post({ ...second, op: 'set', kind: 'text', tag: 'h3', tnth: 0, tcount: 1, value: '<b>Rich</b>' })).status).toBe('error')
+        expect(card()).toContain(`x-text="$modify('heading')"`)
+        // New names avoid attributes on any copy's tag
+        expect((await post({ ...first, op: 'set', kind: 'text', tag: 'p', tnth: 0, tcount: 1, value: 'Plain' })).prop).toBe('text')
+        reset()
+        writeFileSync(path.join(at, 'components/card.html'), '<article><button>Go</button></article>')
+        expect((await post({ ...first, op: 'set', kind: 'text', tag: 'button', tnth: 0, tcount: 1, value: 'Stop' })).prop).toBe('label-2')
+        // Data-bound props aren't overwritten
+        writeFileSync(path.join(at, 'index.html'), `<html><body><x-card :label-2="item.name"></x-card><x-card label="x"></x-card></body></html>`)
+        expect((await post({ ...first, op: 'set', kind: 'text', tag: 'button', tnth: 0, tcount: 1, value: 'Stop' })).status).toBe('error')
+        expect((await post({ ...first, op: 'set', kind: 'text', tag: 'button', tnth: 0, tcount: 1, value: '  ' })).status).toBe('error')
+    }
+    finally { s.proc.kill(); rmSync(at, { recursive: true, force: true }) }
+}, 30000)

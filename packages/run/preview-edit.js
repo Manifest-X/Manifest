@@ -147,14 +147,15 @@
   }
   function copySet(el, c, kind, value, back) {
     var body = Object.assign({ op: 'set', kind: kind, value: value }, c);
-    return post('/__edit/copy', body).then(function (res) {
+    return copyPending = post('/__edit/copy', body).then(function (res) {
       if (res.status === 'noop') return true;
       if (res.status !== 'written') { if (back) back(); toast(res.reason || 'Not saved.', true); return false; }
       hush(res.files); dropComponentCache(res.component);
-      remember({ kind: 'copy', instance: c.instance, page: c.page, prop: res.prop, from: res.from, to: value, label: res.file });
+      remember({ kind: 'copy', instance: c.instance, page: c.page, prop: res.prop, from: res.from, to: res.value, label: res.file });
       return true;
     }, function (e) { if (back) back(); toast(serverError(e), true); return false; });
   }
+  var copyPending = null;
   function dropComponentCache(name) { var L = window.ManifestComponentsLoader; if (name && L) { if (L.cache) delete L.cache[name]; if (L._raw) delete L._raw[name]; } }
   function withScope(o, el, same) {
     var r = ownerRoot(el), mine = same.filter(function (n) { return ownerRoot(n) === r; });
@@ -282,7 +283,7 @@
       return;
     }
     var cc = copyFor(a.el);
-    if (cc) { var mk = innerMarkup(a.el); if (mk != null) { copySet(a.el, cc, 'text', mk.trim(), function () { a.el.innerHTML = a.html; }); return; } }
+    if (cc) { var mk = innerMarkup(a.el); if (mk == null) { fail('This copy\'s text couldn\'t be read, so it wasn\'t saved.'); return; } copySet(a.el, cc, 'text', mk.trim(), function () { a.el.innerHTML = a.html; }); return; }
     var body = { page: location.pathname, tag: a.el.tagName.toLowerCase(), before: a.before, after: after, nth: a.nth, count: a.count, scope: a.scope, snth: a.snth, scount: a.scount };
     post('/__edit/text', body).then(function (res) {
       if (res.status === 'written') {
@@ -1041,7 +1042,7 @@
     var r = copyRoot(panelEl || sel); if (!r) return;
     if (active) commit();
     var body = { op: op, instance: instanceOf(r), page: location.pathname };
-    post('/__edit/copy', body).then(function (res) {
+    Promise.resolve(copyPending).catch(function () { }).then(function () { return post('/__edit/copy', body); }).then(function (res) {
       if (res.status === 'noop') { toast(res.reason || 'Nothing to change.'); return; }
       if (res.status !== 'written') { toast(res.reason || 'Not changed.', true); return; }
       hush(res.files); dropComponentCache(res.component);

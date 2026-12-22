@@ -2130,13 +2130,22 @@ function modifyNames(comp) {
   for (const m of comp.html.matchAll(/\$modify\(\s*['"]([\w-]+)['"]/g)) out.add(m[1].toLowerCase());
   return out;
 }
-// Props wired to content: prop name → { n (element), sink }.
-function wiredProps(comp) {
+// Props wired to content: prop name → { i (index among the file's elements), n, sink }.
+function wiredProps(html) {
   const out = new Map();
-  for (const n of allElements(parseHTML(comp.html))) {
-    if (n.implied) continue;
-    const open = openOf(comp.html, n);
-    for (const sink of ALL_SINKS) { const v = attrOf(open, sink), m = v && v.match(MODIFY_REF); if (m) out.set(m[1].toLowerCase(), { n, sink }); }
+  allElements(parseHTML(html)).forEach((n, i) => {
+    if (n.implied) return;
+    const open = openOf(html, n);
+    for (const sink of ALL_SINKS) { const v = attrOf(open, sink), m = v && v.match(MODIFY_REF); if (m) out.set(m[1].toLowerCase(), { i, n, sink }); }
+  });
+  return out;
+}
+// Every copy's tag of a component across the project's files.
+function instanceTags(name, page, manifest) {
+  const out = [];
+  for (const file of textEditFiles(page, manifest)) {
+    const html = readFileSync(file, 'utf8');
+    for (const n of allElements(parseHTML(html))) if (!n.implied && n.name === 'x-' + name) out.push({ file, open: openOf(html, n), at: n.tagStart });
   }
   return out;
 }
@@ -2147,18 +2156,28 @@ function propBase(tag, kind) {
   if (/^h[1-6]$/.test(tag)) return 'heading';
   return { a: 'link-text', button: 'label', li: 'item', label: 'label', figcaption: 'caption', blockquote: 'quote', summary: 'summary' }[tag] || 'text';
 }
+// A value as its sink stores it. fromMarkup: the bar's text arrives as markup (entities), stored text is plain.
+function sinkValue(sink, value, fromMarkup) {
+  if (typeof value !== 'string' || value.length > 20000) return { why: 'malformed edit' };
+  if (sink === 'x-html') { const c = cleanInner(value); return c.why ? c : { value: c.markup }; }
+  if (sink === 'x-text') return { value: fromMarkup ? decodeEntities(value).replace(/ /g, ' ') : value };
+  if ((sink === ':href' || sink === ':src') && !safeUrl(value)) return { why: sink === ':href' ? 'That link can\'t be used.' : 'That image address can\'t be used.' };
+  return { value };
+}
 // A prop as written on the copy's tag: static text, or a JS string where static text would read as an expression.
 function propAttr(open, prop, value) {
   open = setAttr(setAttr(open, prop, null), ':' + prop, null);
   if (value == null) return open;
   const v = String(value);
-  return v.trimStart().startsWith('$') ? setAttr(open, ':' + prop, "'" + v.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, '\\n') + "'") : setAttr(open, prop, v);
+  return v.trimStart().startsWith('$') ? setAttr(open, ':' + prop, "'" + v.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029') + "'") : setAttr(open, prop, v);
 }
+// The copy's own value for a prop: a string, null when it has none, undefined when it's an expression (data).
 function propOf(open, prop) {
   const bound = attrOf(open, ':' + prop);
-  if (bound != null) { const m = bound.match(/^'((?:[^'\\]|\\.)*)'$/); return m ? m[1].replace(/\\(.)/g, (x, c) => c === 'n' ? '\n' : c) : undefined; }
+  if (bound != null) { const m = bound.match(/^'((?:[^'\\]|\\.)*)'$/); return m ? m[1].replace(/\\(u2028|u2029|.)/g, (x, c) => ({ n: '\n', r: '\r', u2028: '\u2028', u2029: '\u2029' })[c] || c) : undefined; }
   return attrOf(open, prop);
 }
+const DATA_PROP = 'This copy\'s content comes from data, so change it there, or ask your AI.';
 function copyEdit(p, manifest) {
   if (!p || !p.instance || !['set', 'apply', 'reset', 'prop'].includes(p.op)) return { status: 'error', reason: 'malformed edit' };
   const found = findInstanceTag(p, manifest);
@@ -2166,76 +2185,94 @@ function copyEdit(p, manifest) {
   if (found.error) return { status: 'error', reason: found.error };
   const comp = readComponent(p.instance.name, manifest); if (!comp) return { status: 'error', reason: 'The component file wasn\'t found.' };
   for (const f of [found.match.file, comp.file]) { const why = writeRefusal(f, 'html'); if (why) return { status: 'error', reason: why }; }
-  const inst = found.match, wired = wiredProps(comp), irel = relKey(relative(root, inst.file));
-  const writeInst = (open, compHtml) => {
+  const inst = found.match, wired = wiredProps(comp.html), irel = relKey(relative(root, inst.file));
+  const writeInst = (open, compHtml, extra) => {
     const files = new Map();
     if (open !== inst.open) files.set(inst.file, inst.html.slice(0, inst.n.tagStart) + open + inst.html.slice(inst.n.openEnd + 1));
     if (compHtml != null && compHtml !== comp.html) files.set(comp.file, compHtml);
     if (!files.size) return { status: 'noop', file: irel };
     commitFiles(files);
-    return { status: 'written', file: irel, files: [...files.keys()].map(f => relKey(relative(root, f))), component: p.instance.name, line: lineAt(inst.html, inst.n.tagStart) };
+    return Object.assign({ status: 'written', file: irel, files: [...files.keys()].map(f => relKey(relative(root, f))), component: p.instance.name, line: lineAt(inst.html, inst.n.tagStart) }, extra);
   };
-  // Undo: one prop back to an earlier value (null removes it).
+  // Undo and redo: one prop back to a stored value (null removes it), checked like any other.
   if (p.op === 'prop') {
-    if (typeof p.prop !== 'string' || !wired.has(p.prop.toLowerCase()) || (p.value != null && typeof p.value !== 'string')) return { status: 'error', reason: 'malformed edit' };
-    return writeInst(propAttr(inst.open, p.prop, p.value));
+    const w = typeof p.prop === 'string' && wired.get(p.prop.toLowerCase());
+    if (!w) return { status: 'error', reason: 'malformed edit' };
+    if (propOf(inst.open, p.prop) === undefined) return { status: 'error', reason: DATA_PROP };
+    if (p.value == null) return writeInst(propAttr(inst.open, p.prop, null));
+    const v = sinkValue(w.sink, p.value, false); if (v.why) return { status: 'error', reason: v.why };
+    return writeInst(propAttr(inst.open, p.prop, v.value));
   }
   const mine = [...wired.keys()].filter(k => propOf(inst.open, k) != null);
+  if (mine.some(k => propOf(inst.open, k) === undefined)) return { status: 'error', reason: DATA_PROP };
   const props = Object.fromEntries(mine.map(k => [k, propOf(inst.open, k)]));
   if (p.op === 'reset' || p.op === 'apply') {
     if (!mine.length) return { status: 'noop', file: irel, reason: 'This copy has no content of its own.' };
     let html = null;
     if (p.op === 'apply') {
+      // One replacement per element, later elements first; elements inside replaced content are skipped.
+      const per = new Map();
+      for (const k of mine) {
+        const w = wired.get(k), v = sinkValue(w.sink, props[k], false);
+        if (v.why) return { status: 'error', reason: v.why };
+        const e = per.get(w.n) || { n: w.n, attrs: {}, inner: null };
+        if (w.sink === 'x-text') e.inner = escText(v.value); else if (w.sink === 'x-html') e.inner = v.value; else e.attrs[w.sink.slice(1)] = v.value;
+        per.set(w.n, e);
+      }
+      const inside = (n, a) => { for (let x = n.parent; x; x = x.parent) if (x === a) return true; return false; };
+      const list = [...per.values()].filter(e => ![...per.values()].some(o => o !== e && o.inner != null && inside(e.n, o.n))).sort((a, b) => b.n.tagStart - a.n.tagStart);
       html = comp.html;
-      const edits = mine.map(k => ({ w: wired.get(k), v: props[k] })).sort((a, b) => b.w.n.tagStart - a.w.n.tagStart);
-      for (const { w, v } of edits) {
-        if (w.sink === 'x-text' || w.sink === 'x-html') {
-          if (w.n.void) continue;
-          const inner = w.sink === 'x-html' ? cleanInner(v) : { markup: escText(v) };
-          if (inner.why) return { status: 'error', reason: inner.why };
-          html = html.slice(0, w.n.innerStart) + inner.markup + html.slice(w.n.innerEnd);
-        } else {
-          const attr = w.sink.slice(1);
-          if (attr === 'href' && !safeUrl(v)) return { status: 'error', reason: 'That link can\'t be used.' };
-          html = html.slice(0, w.n.tagStart) + setAttr(openOf(html, w.n), attr, v) + html.slice(w.n.openEnd + 1);
-        }
+      for (const e of list) {
+        const open = Object.entries(e.attrs).reduce((o, [a, v]) => setAttr(o, a, v), openOf(comp.html, e.n));
+        const keepInner = e.inner == null || e.n.void;
+        const end = keepInner ? e.n.openEnd + 1 : e.n.innerEnd;
+        html = html.slice(0, e.n.tagStart) + open + (keepInner ? '' : e.inner) + html.slice(end);
       }
     }
-    return Object.assign(writeInst(mine.reduce((o, k) => propAttr(o, k, null), inst.open), html), { props });
+    return writeInst(mine.reduce((o, k) => propAttr(o, k, null), inst.open), html, { props });
   }
   // set: one element's words, link or image on this copy.
   const kind = p.kind, sinks = SINKS[kind];
   if (!sinks || typeof p.tag !== 'string' || !/^[a-z][a-z0-9-]*$/.test(p.tag) || typeof p.value !== 'string' || p.value.length > 20000) return { status: 'error', reason: 'malformed edit' };
   if (!Number.isInteger(p.tnth) || !Number.isInteger(p.tcount)) return { status: 'error', reason: 'malformed edit' };
   const els = allElements(parseHTML(comp.html)).filter(n => !n.implied && n.name === p.tag && !inTemplate(n));
-  if (els.length !== p.tcount || !els[p.tnth]) return { status: 'error', reason: 'This part of the component is repeated or shown by its logic, so this copy\'s version can\'t be saved. Open the component file, or ask your AI.' };
+  const REPEATED = 'This part of the component is repeated or filled in by its logic, so this copy\'s version can\'t be saved. Open the component file, or ask your AI.';
+  if (els.length !== p.tcount || !els[p.tnth]) return { status: 'error', reason: REPEATED };
   const n = els[p.tnth], open = openOf(comp.html, n);
-  let value = p.value, sink = sinks[0];
-  if (kind === 'text') {
-    if (NOT_COPY.test(n.name) || n.void) return { status: 'error', reason: 'This can\'t be changed here.' };
-    if (/</.test(value)) { const c = cleanInner(value); if (c.why) return { status: 'error', reason: c.why }; value = c.markup; sink = 'x-html'; }
-    else value = decodeEntities(value).replace(/ /g, ' ');
-  }
-  if (kind === 'href' && !safeUrl(value)) return { status: 'error', reason: 'That link can\'t be used.' };
-  // The element's existing $modify prop, else a new one named for what it holds.
-  let prop = null, compOpen = open;
+  for (let a = n.parent; a && a.name !== '#root'; a = a.parent) if (hasAttrNamed(openOf(comp.html, a), (x) => x === 'x-text' || x === 'x-html' || x === ':innerhtml' || x === ':textcontent')) return { status: 'error', reason: REPEATED };
+  if (kind === 'text' && (NOT_COPY.test(n.name) || n.void)) return { status: 'error', reason: 'This can\'t be changed here.' };
+  if (kind === 'text' && !p.value.replace(/&nbsp;|\s/g, '')) return { status: 'error', reason: 'A copy\'s text can\'t be empty. Delete the element, or edit the component.' };
+  // The element's existing prop and sink, else a new prop named for what it holds.
+  let prop = null, have = null;
   for (const s of sinks) {
     const v = attrOf(open, s); if (v == null) continue;
     const m = v.match(MODIFY_REF);
     if (!m) return { status: 'error', reason: 'This is filled in by the page\'s logic, so it can\'t be changed here.' };
-    prop = m[1];
-    if (s !== sink) compOpen = setAttr(setAttr(compOpen, s, null), sink, `$modify('${prop}')`);
+    prop = m[1]; have = s;
   }
+  const others = instanceTags(p.instance.name, p.page, manifest).filter(t => !(t.file === inst.file && t.at === inst.n.tagStart));
+  let sink = sinks[0];
+  if (kind === 'text') {
+    const rich = /</.test(p.value);
+    sink = have === 'x-html' || rich ? 'x-html' : 'x-text';
+    // Other copies' values were written for plain text; reading them as markup would change them.
+    if (have === 'x-text' && sink === 'x-html' && others.some(t => propOf(t.open, prop) != null)) return { status: 'error', reason: 'Other copies have their own text here, so formatting can\'t be added in this copy. Apply or reset theirs first.' };
+  }
+  if (prop && propOf(inst.open, prop) === undefined) return { status: 'error', reason: DATA_PROP };
+  const v = sinkValue(sink, p.value, true); if (v.why) return { status: 'error', reason: v.why };
+  let compOpen = open;
   if (!prop) {
-    const taken = new Set([...modifyNames(comp), ...scanTag(inst.open).attrs.map(a => a.lower.replace(/^:/, ''))]);
+    const taken = new Set([...modifyNames(comp)]);
+    for (const t of [{ open: inst.open }, ...others]) for (const a of scanTag(t.open).attrs) taken.add(a.lower.replace(/^:/, ''));
     const base = propBase(n.name, kind); let i = 1;
     do { prop = base + (i > 1 ? '-' + i : ''); i++; } while (taken.has(prop) || RESERVED_PROP.test(prop));
-    compOpen = setAttr(compOpen, sink, `$modify('${prop}')`);
   }
+  if (have !== sink) compOpen = setAttr(have ? setAttr(compOpen, have, null) : compOpen, sink, `$modify('${prop}')`);
   const compHtml = comp.html.slice(0, n.tagStart) + compOpen + comp.html.slice(n.openEnd + 1);
   const from = propOf(inst.open, prop);
-  return Object.assign(writeInst(propAttr(inst.open, prop, value), compHtml), { prop, from: from == null ? null : from });
+  return writeInst(propAttr(inst.open, prop, v.value), compHtml, { prop, from: from == null ? null : from, value: v.value });
 }
+
 // Where an element is written, for opening its file or describing it in chat.
 function locateElement(p, manifest) {
   const bad = malformedAttr(p, false); if (bad) return { status: 'error', reason: bad };
