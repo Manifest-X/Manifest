@@ -11,7 +11,8 @@
  * sweep loads each floating page in Chromium with every floating mnfst@<tag>/lib/* request
  * served from the base or candidate build, animations/transitions/scroll timelines frozen,
  * and compares computed styles (elements, ::before/::after, and every class set seen on the
- * page rendered off-screen). Base loads twice; anything that differs between the two is noise.
+ * page rendered off-screen). Base loads twice and diffs are confirmed by a second candidate load;
+ * anything that does not repeat is counted as noise.
  * --control injects a known change into the candidate, so each site must report diffs.
  * --no-static blocks prebuilt utility sheets so the runtime compiler does the work.
  * Results stream to <out>/<site>.ndjson, one line per page and viewport.
@@ -40,46 +41,55 @@ export const refsOf = html => [...html.matchAll(REF)].map(m => ({ host: m[1], ve
 
 const shortHost = h => (h === 'cdn.jsdelivr.net' ? 'jsdelivr' : h === 'unpkg.com' ? 'unpkg' : h === 'cdn.manifestx.dev' ? 'manifestx' : h);
 
-export function classifyHtml(html) {
-  const tags = [...html.matchAll(/<script\b[^>]*>/gi)].map(m => attrsOf(m[0].slice(7, -1)));
-  const loaderTag = tags.find(a => /(^|\/)manifest(\.min)?\.js(\?|$)/.test(a.src || ''));
-  const refs = refsOf(html);
+function classifyLoader(tag) {
+  const src = tag.src.startsWith('//') ? 'https:' + tag.src : tag.src;
+  const [ref] = refsOf(`"${src}"`);
+  const loader = ref ? { host: ref.host, version: ref.version, dist: ref.path.startsWith('dist/') }
+    : /^https?:/i.test(src) ? { ext: src, version: 'unversioned' } : { self: src };
+  const base = tag['data-module-base'] ?? tag['data-plugin-base'];
+  const di = 'data-integrity' in tag ? tag['data-integrity'].trim().toLowerCase() : null;
+  const integrityOn = di != null ? !/^(off|false)$/.test(di) : !!tag.integrity;
+  let modules;
+  if (base) modules = { self: base };
+  else if (tag['data-version']) modules = { version: tag['data-version'] };
+  else if (integrityOn) modules = { version: loader.self ? 'loader' : loader.version };
+  else modules = { version: 'latest', implicit: true };
   const notes = [];
-  let loader = null, modules = null;
+  if (loader.ext) notes.push(`external unversioned loader ${loader.ext}`);
+  if (loader.self && modules.version && isFloating(modules.version) && modules.version !== 'loader') notes.push('self-hosted loader, modules from CDN');
+  if (modules.implicit && loader.version && !isFloating(loader.version)) notes.push('pinned loader without data-version: modules float');
+  if ('data-cdn' in tag) notes.push(`custom data-cdn ${tag['data-cdn']}`);
+  const floats = [loader.version, modules.version].filter(v => v && v !== 'loader' && isFloating(v));
+  return { loader, modules, notes, floats: loader.dist ? [] : floats };
+}
 
-  if (loaderTag) {
-    const [ref] = refsOf(`"${loaderTag.src.startsWith('//') ? 'https:' + loaderTag.src : loaderTag.src}"`);
-    loader = ref ? { host: ref.host, version: ref.version, dist: ref.path.startsWith('dist/') } : { self: loaderTag.src };
-    const base = loaderTag['data-module-base'] ?? loaderTag['data-plugin-base'];
-    const integ = 'integrity' in loaderTag ? (loaderTag['data-integrity'] || 'on') : loaderTag['data-integrity'];
-    const integrityOn = integ != null && !/^(off|false)$/i.test(integ);
-    if (base) modules = { self: base };
-    else if (loaderTag['data-version']) modules = { version: loaderTag['data-version'] };
-    else if (integrityOn) modules = { version: loader.version || 'loader' };
-    else modules = { version: 'latest', implicit: true };
-    if (!ref && modules.version && isFloating(modules.version) && !base) notes.push('self-hosted loader, modules from CDN');
-  }
+export function classifyHtml(html) {
+  html = html.replace(/<!--[\s\S]*?-->/g, '');
+  const tags = [...html.matchAll(/<script\b[^>]*>/gi)].map(m => attrsOf(m[0].slice(7, -1)));
+  const loaders = tags.filter(a => /(^|\/)manifest(\.min)?\.js(\?|$)/.test(a.src || '')).map(classifyLoader);
+  const refs = refsOf(html);
+  const notes = loaders.flatMap(l => l.notes);
+  if (loaders.length > 1) notes.push(`${loaders.length} loader tags`);
 
   const libRefs = refs.filter(r => r.path.startsWith('lib/'));
   const distRefs = refs.filter(r => r.path.startsWith('dist/'));
-  const floating = [...new Set(libRefs.filter(r => isFloating(r.version)).map(r => r.version))];
+  const floating = [...new Set([...libRefs.filter(r => isFloating(r.version)).map(r => r.version), ...loaders.flatMap(l => l.floats)])];
   const pins = [...new Set(refs.filter(r => !isFloating(r.version)).map(r => r.version))];
 
   let status;
-  if (!loaderTag && !refs.length) status = 'none';
-  else if (loader?.dist) status = 'frozen';
-  else if (floating.length || (modules?.version && isFloating(modules.version))) status = 'latest';
-  else if (loader?.self && !refs.length) status = 'self-hosted';
+  if (!loaders.length && !refs.length) status = 'none';
+  else if (floating.length) status = 'latest';
+  else if (loaders.some(l => l.loader.dist)) status = 'frozen';
+  else if (loaders.length && loaders.every(l => l.loader.self) && !refs.length) status = 'self-hosted';
   else status = 'pinned';
 
   if (distRefs.length) notes.push(`removed path ${[...new Set(distRefs.map(r => `mnfst@${r.version}/dist/`))].join(', ')}`);
-  if (modules?.implicit && loader?.version && !isFloating(loader.version)) notes.push(`pinned loader without data-version: modules float`);
   if (pins.length > 1) notes.push(`mixed pins ${pins.join(', ')}`);
 
-  const loaderStr = !loader ? '-' : loader.self ? loader.self : `${shortHost(loader.host)}@${loader.version}${loader.dist ? '/dist' : ''}`;
-  const modulesStr = !modules ? '-' : modules.self ? `base ${modules.self}` : `@${modules.version}${modules.implicit ? ' (default)' : ''}`;
+  const ls = ({ loader: l }) => l.self || l.ext || `${shortHost(l.host)}@${l.version}${l.dist ? '/dist' : ''}`;
+  const ms = ({ modules: m }) => m.self ? `base ${m.self}` : `@${m.version}${m.implicit ? ' (default)' : ''}`;
   const css = [...new Set(refs.filter(r => /\.css$/.test(r.path)).map(r => `@${r.version}`))].join(',') || '-';
-  return { status, loader: loaderStr, modules: modulesStr, css, floating: [...new Set([...floating, ...(modules?.version && isFloating(modules.version) ? [modules.version] : [])])], notes };
+  return { status, loader: loaders.map(ls).join(', ') || '-', modules: loaders.map(ms).join(', ') || '-', css, floating, notes };
 }
 
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36 mnfst-flip-sweep';
@@ -118,15 +128,18 @@ export function table(rows) {
 // Sweep
 
 const TYPES = { '.js': 'application/javascript', '.mjs': 'application/javascript', '.css': 'text/css', '.json': 'application/json', '.map': 'application/json' };
+// Control markers: CSS injection sets body outline-offset, loader JS injection sets body scroll-margin-top
 const CONTROL_CSS = '\nbody{outline-offset:1.25px!important}\n';
-const CONTROL_JS = `\n;(()=>{const s=document.createElement('style');s.textContent=${JSON.stringify(CONTROL_CSS)};(document.head||document.documentElement).append(s)})();\n`;
+const CONTROL_JS = `\n;(()=>{const s=document.createElement('style');s.textContent='body{scroll-margin-top:1.25px!important}';(document.head||document.documentElement).append(s)})();\n`;
+const LOADER_FILE = /(^|\/)manifest(\.min)?\.js$/;
 
 export function routeMatch(url) {
   let u;
   try { u = new URL(url); } catch { return null; }
   if (!CDN_HOSTS.includes(u.hostname)) return null;
   const m = u.pathname.match(/^\/(?:npm\/)?mnfst@([^/]+)\/lib\/(.+)$/);
-  return m && isFloating(decodeURIComponent(m[1])) ? m[2] : null;
+  if (!m) return null;
+  try { return isFloating(decodeURIComponent(m[1])) ? decodeURIComponent(m[2]) : null; } catch { return null; }
 }
 
 function resolveBuild(spec) {
@@ -263,8 +276,9 @@ async function sweep(argv) {
   const browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox'] });
   const variants = [...opt.widths.map(w => [w, 'light']), ...(opt.dark ? [[opt.widths[0], 'dark']] : [])];
   const summary = [];
+  let loaderRouted = new Set();
 
-  async function open(url, width, scheme, which, served) {
+  async function open(url, width, scheme, which, served, unrouted) {
     const ctx = await browser.createBrowserContext();
     const page = await ctx.newPage();
     await page.setBypassServiceWorker(true);
@@ -276,10 +290,14 @@ async function sweep(argv) {
       if (/\/__mnfst\/beacon|cloudflareinsights\.com/.test(u)) return req.abort();
       if (opt.noStatic && /\/(manifest|prerender)\.utilities\.css(\?|$)/.test(u)) return req.respond({ status: 200, contentType: 'text/css', body: '' });
       const file = routeMatch(u);
-      if (!file) return req.continue();
+      if (!file) {
+        if (/mnfst@|\/mnfst\//.test(u) || LOADER_FILE.test(u.split(/[?#]/)[0])) unrouted.add(u.split('?')[0]);
+        return req.continue();
+      }
       const f = join(builds[which], file);
       if (!existsSync(f)) { served.add('MISSING ' + file); return req.respond({ status: 404, headers: { 'Access-Control-Allow-Origin': '*' }, body: '' }); }
       served.add(file);
+      if (LOADER_FILE.test(file)) loaderRouted.add(which);
       let body = readFileSync(f);
       if (opt.control && which === 'cand') {
         if (file.endsWith('.css')) body = Buffer.concat([body, Buffer.from(CONTROL_CSS)]);
@@ -293,6 +311,7 @@ async function sweep(argv) {
     }, !!opt.noStatic);
     try { await page.goto(url, { waitUntil: 'networkidle2', timeout: 45000 }); } catch {}
     await new Promise(r => setTimeout(r, 2000));
+    await page.evaluate(() => Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 10000))])).catch(() => {});
     const sets = await page.evaluate(MOUNT_SETS).catch(() => 0);
     const data = await page.evaluate(COLLECT, null);
     return { ctx, page, sets, ...data };
@@ -304,6 +323,9 @@ async function sweep(argv) {
     const origin = new URL(site.url).origin;
     const queue = [site.url], seen = new Set();
     const served = { base: new Set(), cand: new Set() };
+    const unrouted = new Set();
+    loaderRouted = new Set();
+    const ctl = { css: 0, js: 0, views: 0 };
     const tot = { pages: 0, compared: 0, diffs: 0, noisy: 0, domOnly: 0, errors: 0 };
     while (queue.length && tot.pages < opt.pages) {
       const url = queue.shift();
@@ -315,15 +337,22 @@ async function sweep(argv) {
         let loads = [];
         try {
           loads = await Promise.all([
-            open(url, w, scheme, 'base', served.base),
-            open(url, w, scheme, 'cand', served.cand),
-            ...(opt.noise ? [open(url, w, scheme, 'base', served.base)] : []),
+            open(url, w, scheme, 'base', served.base, unrouted),
+            open(url, w, scheme, 'cand', served.cand, unrouted),
+            ...(opt.noise ? [open(url, w, scheme, 'base', served.base, unrouted)] : []),
           ]);
           const [a, b, a2] = loads;
           if (v === `${variants[0][0]}-light`) for (const l of a.links) if (!seen.has(l) && l.startsWith(origin + '/')) queue.push(l);
           const noisy = new Set(a2 ? Object.keys(a.map).filter(k => a.map[k] !== a2.map[k]) : []);
           const keys = Object.keys(a.map).filter(k => k in b.map && !noisy.has(k));
-          const diffKeys = keys.filter(k => a.map[k] !== b.map[k]);
+          let diffKeys = keys.filter(k => a.map[k] !== b.map[k]);
+          if (diffKeys.length && opt.noise) {
+            // Confirm: a diff counts only if a second candidate load reproduces it
+            const b2 = await open(url, w, scheme, 'cand', served.cand, unrouted);
+            loads.push(b2);
+            for (const k of diffKeys) if (b2.map[k] !== b.map[k]) noisy.add(k);
+            diffKeys = diffKeys.filter(k => !noisy.has(k));
+          }
           const domOnly = Object.keys(a.map).filter(k => !(k in b.map)).length + Object.keys(b.map).filter(k => !(k in a.map)).length;
           let detail = [];
           if (diffKeys.length) {
@@ -334,6 +363,13 @@ async function sweep(argv) {
               const props = Object.keys({ ...pa, ...pb }).filter(p => pa[p] !== pb[p]);
               return { key: k, cls: a.cls[k.replace(/::(before|after)$/, '')] || '', props: Object.fromEntries(props.slice(0, 8).map(p => [p, [pa[p] ?? null, pb[p] ?? null]])) };
             });
+          }
+          if (opt.control) {
+            const probe = () => { const cs = getComputedStyle(document.body); return [cs.outlineOffset, cs.scrollMarginTop]; };
+            const [[ca, ja], [cb, jb]] = await Promise.all([a.page.evaluate(probe), b.page.evaluate(probe)]);
+            ctl.views++;
+            if (ca !== cb) ctl.css++;
+            if (ja !== jb) ctl.js++;
           }
           tot.compared += keys.length; tot.diffs += diffKeys.length; tot.noisy += noisy.size; tot.domOnly += domOnly;
           stream.write(JSON.stringify({ url, variant: v, compared: keys.length, sets: a.sets, noisy: noisy.size, domOnly, diffs: diffKeys.length, detail }) + '\n');
@@ -348,11 +384,13 @@ async function sweep(argv) {
         }
       }
     }
-    stream.write(JSON.stringify({ summary: true, site: site.name, ...tot, served: { base: [...served.base].sort(), cand: [...served.cand].sort() } }) + '\n');
+    stream.write(JSON.stringify({ summary: true, site: site.name, ...tot, ...(opt.control ? { control: ctl } : {}), unrouted: [...unrouted].sort(), served: { base: [...served.base].sort(), cand: [...served.cand].sort() } }) + '\n');
     await new Promise(r => stream.end(r));
     const routed = served.cand.size;
-    summary.push({ site: site.name, ...tot, routed });
+    summary.push({ site: site.name, ...tot, routed, ctl });
     if (!routed) console.log(`WARN ${site.name}: no framework file was routed, so this sweep compared nothing real`);
+    if (!loaderRouted.has('cand')) console.log(`WARN ${site.name}: the loader itself was not routed`);
+    if (unrouted.size) console.log(`WARN ${site.name}: framework requests not routed (still on the live network):\n  ${[...unrouted].sort().join('\n  ')}`);
     const missing = [...served.cand].filter(f => f.startsWith('MISSING'));
     if (missing.length) console.log(`WARN ${site.name}: ${missing.join(', ')}`);
     console.log('');
@@ -362,8 +400,11 @@ async function sweep(argv) {
   console.log('site'.padEnd(28) + 'pages  compared  diffs  noisy  dom-only  routed  errors');
   for (const s of summary) console.log(`${s.site.padEnd(28)}${String(s.pages).padEnd(7)}${String(s.compared).padEnd(10)}${String(s.diffs).padEnd(7)}${String(s.noisy).padEnd(7)}${String(s.domOnly).padEnd(10)}${String(s.routed).padEnd(8)}${s.errors}`);
   if (opt.control) {
-    const missed = summary.filter(s => !s.diffs).map(s => s.site);
-    console.log(missed.length ? `CONTROL NOT DETECTED: ${missed.join(', ')}` : 'control detected on every site');
+    for (const s of summary) {
+      const { css, js, views } = s.ctl;
+      const ok = n => (views && n === views ? 'detected' : `NOT DETECTED (${n}/${views} views)`);
+      console.log(`control ${s.site}: CSS ${ok(css)}, loader JS ${ok(js)}`);
+    }
   }
 }
 

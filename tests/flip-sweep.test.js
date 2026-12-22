@@ -85,3 +85,45 @@ describe('flip-sweep routing and roster', () => {
         expect(out).toMatch(/A\s+prod\s+latest/)
     })
 })
+
+describe('flip-sweep review fixes', () => {
+    it('unversioned CDN loader floats', () => {
+        const r = classifyHtml(page(`<script src="https://cdn.jsdelivr.net/npm/mnfst/lib/manifest.min.js" data-version="0.5.300"></script>`))
+        expect(r.status).toBe('latest')
+        expect(r.floating).toContain('unversioned')
+        expect(r.notes.join()).toMatch(/external unversioned loader/)
+    })
+
+    it('GitHub-hosted loader on a branch floats', () => {
+        const r = classifyHtml(page(`<script src="//cdn.jsdelivr.net/gh/someone/manifest@main/lib/manifest.min.js" data-version="0.5.300"></script>`))
+        expect(r.status).toBe('latest')
+    })
+
+    it('commented-out tags are ignored', () => {
+        const r = classifyHtml(page(`<!-- <script src="https://cdn.jsdelivr.net/npm/mnfst@latest/lib/manifest.min.js"></script> -->
+<script src="https://cdn.manifestx.dev/npm/mnfst@0.5.354/lib/manifest.min.js" data-version="0.5.354"></script>`))
+        expect(r).toMatchObject({ status: 'pinned', loader: 'manifestx@0.5.354' })
+    })
+
+    it('every loader tag counts, not just the first', () => {
+        const r = classifyHtml(page(`<script src="https://cdn.manifestx.dev/npm/mnfst@0.5.354/lib/manifest.min.js" data-version="0.5.354"></script>
+<script src="https://cdn.jsdelivr.net/npm/mnfst@0.5.354/lib/manifest.min.js"></script>`))
+        expect(r.status).toBe('latest')
+        expect(r.notes.join()).toMatch(/2 loader tags/)
+    })
+
+    it('empty integrity attribute is off', () => {
+        const r = classifyHtml(page(`<script src="https://cdn.manifestx.dev/npm/mnfst@0.5.359/lib/manifest.min.js" integrity=""></script>`))
+        expect(r).toMatchObject({ status: 'latest', modules: '@latest (default)' })
+        const on = classifyHtml(page(`<script src="https://cdn.manifestx.dev/npm/mnfst@0.5.359/lib/manifest.min.js" data-integrity></script>`))
+        expect(on).toMatchObject({ status: 'pinned', modules: '@0.5.359' })
+        const off = classifyHtml(page(`<script src="https://cdn.manifestx.dev/npm/mnfst@0.5.359/lib/manifest.min.js" integrity="sha384-x" data-integrity="off"></script>`))
+        expect(off.status).toBe('latest')
+    })
+
+    it('malformed percent-encoding does not throw', () => {
+        expect(() => routeMatch('https://cdn.jsdelivr.net/npm/mnfst@%E0%A4%A/lib/manifest.min.js')).not.toThrow()
+        expect(routeMatch('https://cdn.jsdelivr.net/npm/mnfst@%E0%A4%A/lib/manifest.min.js')).toBe(null)
+        expect(routeMatch('https://cdn.jsdelivr.net/npm/mnfst@latest/lib/%E0%A4%A.js')).toBe(null)
+    })
+})
