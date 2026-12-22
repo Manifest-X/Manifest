@@ -375,8 +375,12 @@ const PREVIEW_EDIT_ENABLED = EDIT_ENABLED;
 const PREVIEW_EDIT_TOKEN = randomBytes(16).toString('hex');
 // Where the project is hosted, read fresh: the Manifest block in CLAUDE.md/AGENTS.md, else .mcp.json for the id.
 const HOSTINGS = ['Manifest managed', 'Own host via GitHub', 'External (self-managed)'];
-function projectInfo() {
-  const out = {};
+function projectInfo(manifest = {}) {
+  const out = {}, names = new Set();
+  // Components the bar can add: registered ones, and the components folder's.
+  for (const r of [...(manifest.preloadedComponents || []), ...(manifest.components || [])]) { const n = basename(String(r), '.html'); if (NEW_COMPONENT.test(n)) names.add(n); }
+  try { for (const f of readdirSync(join(root, 'components'))) if (f.endsWith('.html') && NEW_COMPONENT.test(basename(f, '.html'))) names.add(basename(f, '.html')); } catch { }
+  if (names.size) out.components = [...names].sort();
   const field = (text, name) => { const m = text.match(new RegExp('^\\s*[-*]\\s*\\*\\*' + name + ':\\*\\*\\s*(.+?)\\s*$', 'mi')); return m ? m[1].replace(/^[`<]+|[`>]+$/g, '') : ''; };
   const url = (v) => { try { const u = new URL(v); return /^https?:$/.test(u.protocol) ? u.href : ''; } catch { return ''; } };
   for (const f of ['CLAUDE.md', 'AGENTS.md']) {
@@ -2048,11 +2052,11 @@ function writeAttrEdit(p, manifest) {
 // Where an element is written, for opening its file or describing it in chat.
 function locateElement(p, manifest) {
   const bad = malformedAttr(p, false); if (bad) return { status: 'error', reason: bad };
-  const found = findElement(p, manifest);
+  const found = (p.instance && findInstanceTag(p, manifest)) || findElement(p, manifest);
   if (!found) return { status: 'error', reason: 'This element isn\'t written in the page\'s files; it comes from data or a script.' };
   if (found.error) return { status: 'error', reason: found.error };
-  const rel = relKey(relative(root, found.match.file));
-  return { status: 'ok', file: rel, line: lineAt(found.match.html, found.match.n.tagStart), component: componentName(rel, manifest) };
+  const { file, html, n } = found.match, rel = relKey(relative(root, file)), at = lineOf(html, n);
+  return { status: 'ok', file: rel, line: lineAt(html, n.tagStart), component: componentName(rel, manifest), markup: reindent(html.slice(n.tagStart, n.closeEnd), at.indent, '') };
 }
 // Structural edits: duplicate, delete, copy, cut, paste, make or detach a component. Each is
 // snapshotted so it can be undone while the files are as it left them.
@@ -2116,6 +2120,50 @@ function findInstanceTag(p, manifest) {
   return found.length ? { error: `This component appears ${found.length} times in the source, so this copy can't be told apart. Ask your AI to make this change.` } : null;
 }
 const NEW_COMPONENT = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+// The file's indentation step, for markup placed inside an element.
+const indentUnit = (html) => [...html.matchAll(/\n([ \t]+)\S/g)].map(m => m[1]).sort((a, b) => a.length - b.length)[0] || '  ';
+// Where and how markup goes before, after or inside (at the end of) an element.
+function placement(html, t, where, markup, fromIndent) {
+  const tl = lineOf(html, t);
+  if (where === 'after') return { start: t.closeEnd, end: t.closeEnd, text: tl.alone ? '\n' + tl.indent + reindent(markup, fromIndent, tl.indent) : ' ' + markup };
+  if (where === 'before') return tl.alone ? { start: tl.start, end: tl.start, text: tl.indent + reindent(markup, fromIndent, tl.indent) + '\n' } : { start: t.tagStart, end: t.tagStart, text: markup + ' ' };
+  if (where !== 'inside' || t.void) return null;
+  const inner = html.slice(t.innerStart, t.innerEnd), base = tl.alone ? tl.indent : '', step = indentUnit(html);
+  if (!inner.trim()) return { start: t.innerStart, end: t.innerEnd, text: tl.alone ? '\n' + base + step + reindent(markup, fromIndent, base + step) + '\n' + base : markup };
+  const last = t.children.filter(k => !k.implied).pop(), ll = last && lineOf(html, last);
+  let at = t.innerEnd; while (at > t.innerStart && /\s/.test(html[at - 1])) at--;
+  if (!/\n/.test(inner)) return { start: at, end: at, text: ' ' + markup };
+  const ind = ll && ll.alone ? ll.indent : base + step;
+  return { start: at, end: at, text: '\n' + ind + reindent(markup, fromIndent, ind) };
+}
+const removal = (html, n) => { const at = lineOf(html, n); return at.alone ? [at.start, Math.min(at.end + 1, html.length)] : [n.tagStart, n.closeEnd]; };
+// One edit that removes [r0, r1) and writes ins elsewhere in the same text.
+function moveText(html, r, ins) {
+  if (ins.start >= r[1]) return html.slice(0, r[0]) + html.slice(r[1], ins.start) + ins.text + html.slice(ins.end);
+  if (ins.end <= r[0]) return html.slice(0, ins.start) + ins.text + html.slice(ins.end, r[0]) + html.slice(r[1]);
+  return null;
+}
+// Elements the bar can add, written the plain way.
+const NEW_ELEMENTS = {
+  heading: '<h2>Heading</h2>', text: '<p>Text</p>', link: '<a href="/">Link</a>', button: '<button>Button</button>',
+  list: '<ul>\n  <li>List item</li>\n</ul>', box: '<div class="col gap-4">\n  <p>Text</p>\n</div>', divider: '<hr>'
+};
+const INLINE_FORMAT = new Set(['a', 'abbr', 'b', 'bdi', 'bdo', 'br', 'cite', 'code', 'data', 'del', 'dfn', 'em', 'i', 'ins', 'kbd', 'mark', 'q', 's', 'samp', 'small', 'span', 'strong', 'sub', 'sup', 'time', 'u', 'var', 'wbr']);
+const INLINE_ATTRS = new Set(['href', 'target', 'rel', 'title', 'class', 'lang', 'dir', 'datetime', 'cite', 'id']);
+// New inner markup for text: inline formatting only, no scripts or directives.
+function innerRefusal(markup) {
+  if (typeof markup !== 'string' || markup.length > 20000 || /<!--|<\/?(script|style|template|iframe|object)\b/i.test(markup)) return 'malformed edit';
+  for (const k of allElements(parseHTML(markup))) {
+    if (k.implied && k.name !== 'br') continue;
+    if (!INLINE_FORMAT.has(k.name)) return 'Only bold, italic, links and other text formatting can be saved here.';
+    const t = scanTag(openOf(markup, k)); if (!t) return 'malformed edit';
+    for (const a of t.attrs) {
+      if (!INLINE_ATTRS.has(a.lower)) return `The ${a.lower} attribute can't be saved in text formatting here.`;
+      if (a.lower === 'href' && /^\s*(javascript|data|vbscript):/i.test(decodeEntities(a.value || '', true))) return 'That link can\'t be used.';
+    }
+  }
+  return null;
+}
 function componentFile(name, manifest) {
   for (const r of [...(manifest.preloadedComponents || []), ...(manifest.components || [])]) if (basename(String(r), '.html') === name) { const f = resolveRel(String(r).replace(/^\/+/, '')); if (f && isFile(f)) return f; }
   const f = join(root, 'components', name + '.html');
@@ -2139,7 +2187,47 @@ function structureEdit(p, manifest) {
   }
   if (inLoop(html, n)) return { status: 'error', reason: 'This repeats for each item in a list of data, so it can\'t be changed here. Ask your AI to change it.' };
   const at = lineOf(html, n), markup = html.slice(n.tagStart, n.closeEnd), component = componentName(rel, manifest);
-  if (!p.instance && component && n.parent && n.parent.name === '#root' && ['delete', 'cut', 'duplicate', 'component', 'up', 'down'].includes(p.op)) return { status: 'error', reason: 'This is the whole component. Select its copy on the page instead.' };
+  const write = (files, extra) => { const id = snapshot(files); writeAll(files); return { status: 'written', file: rel, component, undo: id, ...extra }; };
+  if (p.op === 'inner') {
+    const why = innerRefusal(p.inner); if (why) return { status: 'error', reason: why };
+    if (n.void || hasAttrNamed(found.match.open, (a) => BOUND_TEXT.test(a))) return { status: 'error', reason: 'This text is filled in by the page, so its formatting can\'t be changed here. Ask your AI to change it.' };
+    const kids = allElements(parseHTML(html, n.innerStart, n.innerEnd));
+    if (kids.some(k => !k.implied && (!INLINE_FORMAT.has(k.name) || hasAttrNamed(openOf(html, k), DIRECTIVE)))) return { status: 'error', reason: 'This text has parts the page fills in, so its formatting can\'t be changed here. Ask your AI to change it.' };
+    const src = html.slice(n.innerStart, n.innerEnd), lead = src.match(/^\s*/)[0], trail = src.slice(lead.length).match(/\s*$/)[0];
+    const next = lead + p.inner.trim() + trail;
+    if (next === src) return { status: 'noop', file: rel };
+    return write(new Map([[file, html.slice(0, n.innerStart) + next + html.slice(n.innerEnd)]]), { line: lineAt(html, n.tagStart) });
+  }
+  if (p.op === 'move' || p.op === 'insert') {
+    const where = p.where;
+    if (!['before', 'after', 'inside'].includes(where) || (p.op === 'move' || p.target != null) && (!p.target || typeof p.target !== 'object')) return { status: 'error', reason: 'malformed edit' };
+    const tbad = p.target && malformedAttr(p.target, false); if (tbad) return { status: 'error', reason: tbad };
+    const tf = !p.target ? found : p.target.instance ? findInstanceTag(p.target, manifest) : findElement(p.target, manifest);
+    if (!tf) return { status: 'error', reason: 'Where it would go isn\'t written in the page\'s files, so it can\'t go there. Ask your AI to place it.' };
+    if (tf.error) return { status: 'error', reason: tf.error };
+    if (tf.match.file !== file) return { status: 'error', reason: 'Moving between a component and the page isn\'t possible here. Ask your AI to move it.' };
+    const t = allElements(parseHTML(html)).find(k => k.tagStart === tf.match.n.tagStart && k.name === tf.match.n.name);
+    if (!t || ['html', 'head', 'body'].includes(t.name) && where !== 'inside') return { status: 'error', reason: 'It can\'t go there.' };
+    if (inLoop(html, t)) return { status: 'error', reason: 'That repeats for each item in a list of data, so nothing can go there. Ask your AI to change it.' };
+    if (component && !(p.target ? p.target.instance : p.instance) && t.parent && t.parent.name === '#root' && where !== 'inside') return { status: 'error', reason: 'That\'s the whole component. Select its copy on the page instead.' };
+    if (where === 'inside' && (t.void || /^(p|h[1-6]|a|button|span|label|img|svg|strong|em|b|i|small|code|input|select|textarea)$/.test(t.name) || /^x-/.test(t.name))) return { status: 'error', reason: 'That can\'t hold other elements.' };
+    if (p.op === 'move') {
+      if (t.tagStart >= n.tagStart && t.closeEnd <= n.closeEnd) return { status: 'error', reason: 'It can\'t go inside itself.' };
+      const ins = placement(html, t, where, markup, at.indent), out = ins && moveText(html, removal(html, n), ins);
+      if (out == null) return { status: 'error', reason: 'It can\'t go there.' };
+      if (out === html) return { status: 'noop', file: rel };
+      return write(new Map([[file, out]]));
+    }
+    let add = null;
+    if (typeof p.component === 'string') { if (!NEW_COMPONENT.test(p.component) || !componentFile(p.component, manifest)) return { status: 'error', reason: 'That component wasn\'t found.' }; add = `<x-${p.component}></x-${p.component}>`; }
+    else if (p.kind === 'image') { const src = String(p.src || ''); if (!/^\/?[\w%][\w%./ -]*$/.test(src) || /\.\./.test(src)) return { status: 'error', reason: 'malformed edit' }; add = `<img src="${escAttr(src)}" alt="">`; }
+    else add = NEW_ELEMENTS[p.kind];
+    if (!add) return { status: 'error', reason: 'malformed edit' };
+    const ins = placement(html, t, where, add, '');
+    if (!ins) return { status: 'error', reason: 'It can\'t go inside there.' };
+    return write(new Map([[file, html.slice(0, ins.start) + ins.text + html.slice(ins.end)]]), { markup: add, created: null });
+  }
+  if (!p.instance && component && n.parent && n.parent.name === '#root' && ['delete', 'cut', 'duplicate', 'component', 'up', 'down', 'move'].includes(p.op)) return { status: 'error', reason: 'This is the whole component. Select its copy on the page instead.' };
   const done = (files, extra) => { const id = snapshot(files); writeAll(files); return { status: 'written', file: rel, component, undo: id, ...extra }; };
   if (p.op === 'copy' || p.op === 'cut') {
     const clip = 'c' + randomBytes(6).toString('hex');
@@ -2154,7 +2242,7 @@ function structureEdit(p, manifest) {
     const sibs = n.parent.children.filter(k => !k.implied), i = sibs.indexOf(n), o = sibs[p.op === 'up' ? i - 1 : i + 1];
     if (!o) return { status: 'error', reason: p.op === 'up' ? 'It\'s already first.' : 'It\'s already last.' };
     const [a, b] = p.op === 'up' ? [o, n] : [n, o];
-    return done(new Map([[file, html.slice(0, a.tagStart) + html.slice(b.tagStart, b.closeEnd) + html.slice(a.closeEnd, b.tagStart) + html.slice(a.tagStart, a.closeEnd) + html.slice(b.closeEnd)]]));
+    return done(new Map([[file, html.slice(0, a.tagStart) + html.slice(b.tagStart, b.closeEnd) + html.slice(a.closeEnd, b.tagStart) + html.slice(a.tagStart, a.closeEnd) + html.slice(b.closeEnd)]]), { sib: o.name });
   }
   if (p.op === 'component') {
     const name = String(p.name || '').trim().toLowerCase();
@@ -2937,7 +3025,7 @@ const server = createServer((req, res) => {
       let out;
       try {
         let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch { }
-        if (urlPath === '/__edit/project') { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(projectInfo())); return; }
+        if (urlPath === '/__edit/project') { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(projectInfo(manifest))); return; }
         const body = JSON.parse(raw);
         if (urlPath === '/__edit/open') {
           const reply = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };

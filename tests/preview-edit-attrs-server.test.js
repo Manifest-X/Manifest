@@ -103,7 +103,7 @@ it('refuses script attributes and URLs', async () => {
 })
 
 it('locates an element for opening its file', async () => {
-    expect(await element({ tag: 'img', match: { src: '/assets/images/hero.png', alt: 'A hero' } })).toEqual({ status: 'ok', file: 'index.html', line: 5, component: null })
+    expect(await element({ tag: 'img', match: { src: '/assets/images/hero.png', alt: 'A hero' } })).toEqual({ status: 'ok', file: 'index.html', line: 5, component: null, markup: '<img src="/assets/images/hero.png" alt="A hero">' })
     expect((await element({ tag: 'img', match: { src: '/nowhere.png' } })).status).toBe('error')
 })
 
