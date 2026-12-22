@@ -9,7 +9,7 @@
  * attribute promotion entirely.
  */
 import { readFileSync } from 'fs'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import path from 'path'
 import { fileURLToPath } from 'url'
 
@@ -29,6 +29,14 @@ beforeEach(() => {
     document.body.innerHTML = ''
     globalThis.marked = markedStub
     window.ManifestCode = { observeAll: vi.fn() }
+    // Present $x magic: initAlpine inits on nextTick instead of retrying on 50ms
+    // timers that would outlive the file and fire after teardown.
+    window._$xProxyFactory = () => {}
+})
+
+afterEach(() => {
+    delete window._$xProxyFactory
+    delete window.Alpine
 })
 
 describe('x-markdown notifies the code plugin after injecting content', () => {
