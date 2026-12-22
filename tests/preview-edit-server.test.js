@@ -44,6 +44,7 @@ const start = (args, at = dir) => new Promise((resolve, reject) => {
 let server
 beforeAll(async () => {
     process.env.MNFST_EDITOR = 'true'
+    process.env.MNFST_PLAN_CHECK = '0'
     dir = mkdtempSync(path.join(tmpdir(), 'mnfst-preview-edit-'))
     writeFileSync(path.join(dir, 'manifest.json'), '{"name":"p"}')
     for (const [f, t] of Object.entries(FILES)) { mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); writeFileSync(path.join(dir, f), t) }
@@ -188,11 +189,15 @@ it('reports where the project is hosted, from the project record or .mcp.json, a
             expect(r.elements.groups).toEqual(['Containers', 'Text', 'Media', 'Forms', 'Menus', 'Feedback'])
             expect(r.elements.items.some(m => m.key === 'accordions' && m.group === 'Menus')).toBe(true)
             delete r.elements
+            expect(typeof r.name).toBe('string')
+            if (r.name === path.basename(at)) delete r.name
             return r
         }
         finally { s.proc.kill(); rmSync(at, { recursive: true, force: true }) }
     }
     const mcp = (id) => JSON.stringify({ mcpServers: { manifest: { type: 'http', url: 'https://mcp.manifestx.dev/mcp', headers: { 'X-Manifest-Project': id } } } })
+    expect(await info({ 'CLAUDE.md': '<!-- manifest:project -->\n- **Name:** Kiln and Tide\n<!-- /manifest:project -->\n' })).toEqual({ name: 'Kiln and Tide' })
+    expect(await info({ 'manifest.json': '{"name":"From manifest"}' })).toEqual({ name: 'From manifest' })
     expect(await info({ 'CLAUDE.md': '# Notes\n\n<!-- manifest:project -->\n## Manifest project\n\n- **Hosting:** Manifest managed\n- **Project id:** proj_abc-1\n- **Staging URL:** https://abc-staging.manifestx.ai\n- **Production URL:** <https://abc.example.com>\n<!-- /manifest:project -->\n' }))
         .toEqual({ hosting: 'Manifest managed', project: 'proj_abc-1', staging: 'https://abc-staging.manifestx.ai/', live: 'https://abc.example.com/' })
     expect(await info({ 'AGENTS.md': '# Project\n\n- **Hosting:** Own host via GitHub\n- **Staging URL:** javascript:alert(1)\n', '.mcp.json': mcp('proj_x') }))
@@ -200,3 +205,24 @@ it('reports where the project is hosted, from the project record or .mcp.json, a
     expect(await info({ '.mcp.json': mcp('"><script>alert(1)</script>') })).toEqual({})
     expect(await info({})).toEqual({})
 }, 60000)
+
+it('saves text that also appears in another file to the file the element came from', async () => {
+    const at = mkdtempSync(path.join(tmpdir(), 'mnfst-preview-edit-scope-'))
+    mkdirSync(path.join(at, 'components'))
+    writeFileSync(path.join(at, 'manifest.json'), '{"components":["components/card.html"]}')
+    writeFileSync(path.join(at, 'index.html'), '<html><body><h3>Same</h3><x-card></x-card><x-card></x-card></body></html>')
+    writeFileSync(path.join(at, 'components/card.html'), '<article><h3>Same</h3></article>')
+    const s = await start(['--edit'], at)
+    try {
+        const origin = `http://localhost:${s.port}`
+        const token = (await fetch(`${origin}/`).then(r => r.text())).match(/data-token="(\w+)"/)[1]
+        const send = (b) => fetch(`${origin}/__edit/text`, { method: 'POST', headers: { Origin: origin, 'X-Manifest-Edit': token, 'Content-Type': 'application/json' }, body: JSON.stringify({ page: '/', tag: 'h3', before: ['Same'], ...b }) }).then(r => r.json())
+        expect((await send({ after: ['X'], nth: 1, count: 3 })).status).toBe('error')
+        expect(await send({ after: ['Card'], nth: 1, count: 3, scope: 'card', snth: 0, scount: 1 })).toMatchObject({ status: 'written', file: 'components/card.html' })
+        expect(readFileSync(path.join(at, 'components/card.html'), 'utf8')).toBe('<article><h3>Card</h3></article>')
+        expect(await send({ after: ['Page'], nth: 0, count: 1, scope: '', snth: 0, scount: 1 })).toMatchObject({ status: 'written', file: 'index.html' })
+        expect(readFileSync(path.join(at, 'index.html'), 'utf8')).toContain('<h3>Page</h3><x-card>')
+        expect((await send({ before: ['Page'], after: ['Y'], nth: 0, count: 1, scope: 'card', snth: 0, scount: 2 })).status).toBe('written')
+    }
+    finally { s.proc.kill(); rmSync(at, { recursive: true, force: true }) }
+}, 30000)

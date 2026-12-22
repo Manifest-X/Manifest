@@ -10,7 +10,7 @@
   var BOUND = /^(x-edit|x-text-edit)(\.|$)/;
   var SIMPLE_EXPR = /^\s*\$?[\w$]+(\??\.[\w$]+|\[\d+\])*\s*$/;
   var MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-  var OPT = MAC ? '⌥' : 'Alt', ALT = MAC ? '⌥' : 'Alt+', SHIFT = MAC ? '⇧' : 'Shift+', MOD = MAC ? '⌘' : 'Ctrl+', RET = MAC ? '↵' : 'Enter', HIDE_KEY = ALT + 'H';
+  var OPT = MAC ? '⌥' : 'Alt', ALT = MAC ? '⌥' : 'Alt+', SHIFT = MAC ? '⇧' : 'Shift+', MOD = MAC ? '⌘' : 'Ctrl+', RET = MAC ? '↵' : 'Enter', HIDE_KEY = ALT + 'H', THEME_KEY = ALT + 'T';
   var barHidden = false, active = null, hover = null, quiet = {}, mode = false, altDown = 0, passing = false, info = null, host, root, menu, help, toastEl, toastTimer = 0;
   var sel = null, target = null, chip, chipEl = null, fmenu, panel, popState = null, themeDlg;
 
@@ -133,7 +133,14 @@
   function identity(el) {
     var s = sig(el), same = [];
     document.querySelectorAll(el.tagName).forEach(function (n) { if (sig(n) === s) same.push(n); });
-    return { page: location.pathname, tag: el.tagName.toLowerCase(), match: attrsOf(el), before: texts(el), nth: same.indexOf(el), count: same.length };
+    return withScope({ page: location.pathname, tag: el.tagName.toLowerCase(), match: attrsOf(el), before: texts(el), nth: same.indexOf(el), count: same.length }, el, same);
+  }
+  // Which file the element is written in (its component, or the page), and its place among look-alikes there.
+  function ownerRoot(n) { for (var p = n; p && p !== document.body; p = p.parentElement) if (p._manifestComponent) return p; return null; }
+  function withScope(o, el, same) {
+    var r = ownerRoot(el), mine = same.filter(function (n) { return ownerRoot(n) === r; });
+    o.scope = r ? compName(r) : ''; o.snth = mine.indexOf(el); o.scount = mine.length;
+    return o;
   }
   function setAttrs(el, set) { for (var n in set) { if (set[n] == null) el.removeAttribute(n); else el.setAttribute(n, set[n]); } }
   function setTarget(el) {
@@ -168,7 +175,7 @@
     if (calculated(el)) { toast('This text is calculated by the page, not stored anywhere. Ask your AI to change how it\'s made.', true); return; }
     var before = texts(el), k = key(before), same = [];
     document.querySelectorAll(el.tagName).forEach(function (n) { if (key(texts(n)) === k) same.push(n); });
-    var a = active = { el: el, html: el.innerHTML, before: before, nth: same.indexOf(el), count: same.length, ident: identity(el), shape: shape(el) };
+    var a = active = withScope({ el: el, html: el.innerHTML, before: before, nth: same.indexOf(el), count: same.length, ident: identity(el), shape: shape(el) }, el, same);
     setHover(null);
     el.setAttribute('contenteditable', 'true');
     el.setAttribute('data-preview-edit-active', '');
@@ -183,7 +190,7 @@
     if (x == null) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     if (cloudTarget(el)) return;
     // Where it saves, or why it can't, before anything is typed.
-    post('/__edit/locate', { page: location.pathname, tag: el.tagName.toLowerCase(), before: before, nth: a.nth, count: a.count, run: runOf(el, r.startContainer) }).then(function (res) {
+    post('/__edit/locate', { page: location.pathname, tag: el.tagName.toLowerCase(), before: before, nth: a.nth, count: a.count, scope: a.scope, snth: a.snth, scount: a.scount, run: runOf(el, r.startContainer) }).then(function (res) {
       if (active !== a) return;
       if (res.status === 'error') {
         if (texts(el).join('') === before.join('')) { cancel(); toast(res.reason, true); }
@@ -255,7 +262,7 @@
       }, function (e) { fail('Not saved: ' + ((e && e.message) || 'the cloud update failed') + '.'); });
       return;
     }
-    var body = { page: location.pathname, tag: a.el.tagName.toLowerCase(), before: a.before, after: after, nth: a.nth, count: a.count };
+    var body = { page: location.pathname, tag: a.el.tagName.toLowerCase(), before: a.before, after: after, nth: a.nth, count: a.count, scope: a.scope, snth: a.snth, scount: a.scount };
     post('/__edit/text', body).then(function (res) {
       if (res.status === 'written') {
         applied(res, body);
@@ -421,8 +428,9 @@
   function linkForm() {
     var r = fmtRange(); if (!r) return;
     var w = wrapperOf(r.commonAncestorContainer, FMT.a, active.el);
-    linking = { range: r.cloneRange(), a: w, el: active.el };
+    linking = { range: r.cloneRange(), a: w, el: active.el, blank: !!w && w.getAttribute('target') === '_blank', touched: !!w };
     chip.innerHTML = '<input type="text" name="linkurl" placeholder="Paste or type a link" spellcheck="false" autocomplete="off" value="' + esc(w ? w.getAttribute('href') || '' : '') + '">' +
+      '<button data-act="link-blank" title="Open in a new tab" aria-label="Open in a new tab" aria-pressed="' + linking.blank + '">' + svg('open', 14) + '</button>' +
       btn('link-ok', svg('check', 14), 'Apply (' + RET + ')') + (w ? btn('link-rm', svg('unlink', 14), 'Remove link') : '');
     placeChip();
     var i = chip.querySelector('input'); i.focus(); i.select();
@@ -436,10 +444,20 @@
     if (!active || active.el !== L.el) { showChip(sel); return; }
     active.el.focus({ preventScroll: true });
     var s = getSelection(); s.removeAllRanges(); s.addRange(L.range);
-    if (L.a) { if (on && url) L.a.setAttribute('href', url); else if (!on) { var f = L.a.firstChild, l = L.a.lastChild; unwrap(L.a); if (f) selectNodes(f, l); } }
-    else if (on && url) wrap(L.range, 'a', /^https?:\/\//i.test(url) && url.indexOf(location.origin) !== 0 ? { href: url, target: '_blank', rel: 'noopener' } : { href: url });
+    if (L.a) {
+      if (on && url) {
+        var rel = (L.a.getAttribute('rel') || '').split(/\s+/).filter(Boolean);
+        L.a.setAttribute('href', url);
+        if (L.blank) { L.a.setAttribute('target', '_blank'); if (rel.indexOf('noopener') < 0) L.a.setAttribute('rel', rel.concat('noopener').join(' ')); }
+        else if (L.a.getAttribute('target') === '_blank') { L.a.removeAttribute('target'); rel = rel.filter(function (r) { return r !== 'noopener'; }); if (rel.length) L.a.setAttribute('rel', rel.join(' ')); else L.a.removeAttribute('rel'); }
+      }
+      else if (!on) { var f = L.a.firstChild, l = L.a.lastChild; unwrap(L.a); if (f) selectNodes(f, l); }
+    }
+    else if (on && url) wrap(L.range, 'a', L.blank ? { href: url, target: '_blank', rel: 'noopener' } : { href: url });
     showChip(sel);
   }
+  function external(url) { return /^https?:\/\//i.test(url) && url.indexOf(location.origin) !== 0; }
+  function linkBlank(b, on) { var L = linking; if (!L) return; L.blank = on; if (b) b.setAttribute('aria-pressed', String(on)); }
   function cancelLink() { var L = linking; linking = null; if (L && active && active.el === L.el) { active.el.focus({ preventScroll: true }); var s = getSelection(); s.removeAllRanges(); s.addRange(L.range); } showChip(sel); }
 
   // Attribute edits: the page already shows them; save, copy to the component's other copies, remember for undo.
@@ -514,7 +532,7 @@
         ab.classes.add.forEach(function (c) { if (cl.indexOf(c) < 0) cl.push(c); });
         if (cl.length) now['class'] = cl.join(' '); else delete now['class'];
       }
-      var areq = back ? { page: ab.page, tag: ab.tag, match: now, before: ab.before, nth: ab.nth, count: ab.count, set: prev, classes: ab.classes && { add: ab.classes.remove, remove: ab.classes.add } } : ab;
+      var areq = back ? { page: ab.page, tag: ab.tag, match: now, before: ab.before, nth: ab.nth, count: ab.count, scope: ab.scope, snth: ab.snth, scount: ab.scount, set: prev, classes: ab.classes && { add: ab.classes.remove, remove: ab.classes.add } } : ab;
       post('/__edit/attr', areq).then(function (res) {
         if (res.status !== 'written' && res.status !== 'noop') { failed(res.reason || 'not saved.'); return; }
         attrApplied(res.status === 'written' ? res : { file: null }, areq, null);
@@ -524,7 +542,7 @@
       }, function (e) { release(); toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
       return;
     }
-    var b = entry.body, req = back ? { page: b.page, tag: b.tag, before: b.after, after: b.before, nth: b.nth, count: b.count } : b;
+    var b = entry.body, req = back ? { page: b.page, tag: b.tag, before: b.after, after: b.before, nth: b.nth, count: b.count, scope: b.scope, snth: b.snth, scount: b.scount } : b;
     post('/__edit/text', req).then(function (res) {
       if (res.status !== 'written' && res.status !== 'noop') { failed(res.reason || 'not saved.'); return; }
       var k = key(req.before);
@@ -546,10 +564,15 @@
   var LOGO = '<svg viewBox="40 90 432 334" width="18" height="14" aria-hidden="true"><g fill="none" stroke="#DFAC20" stroke-width="28" stroke-linejoin="round"><path d="M128 115H106Q84 115 84 137V226Q84 242 66 262Q84 282 84 298V387Q84 409 106 409H128"/><path d="M384 115H406Q428 115 428 137V226Q428 242 446 262Q428 282 428 298V387Q428 409 406 409H384"/></g><path fill="#DFAC20" d="M153 157H185L256 300 327 157H359V362H331V222L268 362H244L181 222V362H153Z"/></svg>';
   var DOCS = 'https://manifestx.dev/docs/platform/introduction';
   var DASH = 'https://dash.manifestx.dev';
-  var PRICING = 'https://manifestx.dev/#pricing';
   var ICON = {
     eye: '<path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0"/><circle cx="12" cy="12" r="3"/>',
     pencil: '<path d="M21.17 6.81a1 1 0 0 0-3.99-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z"/><path d="m15 5 4 4"/>',
+    pinTop: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 7h10"/>',
+    pinBottom: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 17h10"/>',
+    pinLeft: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 7v10"/>',
+    pinRight: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M17 7v10"/>',
+    wand: '<path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/><path d="m14 7 3 3"/><path d="M5 6v4"/><path d="M19 14v4"/><path d="M10 2v2"/><path d="M7 8H3"/><path d="M21 16h-4"/><path d="M11 3H9"/>',
+    menu: '<path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/>',
     dots: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
     undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>',
     redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/>',
@@ -581,24 +604,18 @@
     puzzle: '<path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.39 4.39a1 1 0 0 0 1.68-.474a2.5 2.5 0 1 1 3.014 3.015a1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474a2.5 2.5 0 1 0-3.014 3.015a1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474a2.5 2.5 0 1 1-3.014-3.015a1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474a2.5 2.5 0 1 0 3.014-3.015a1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"/>',
     search: '<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="m21 21l-4.34-4.34"/><circle cx="11" cy="11" r="8"/></g>'
   };
-  function raw(body, size) { return '<svg viewBox="0 0 24 24" width="' + size + '" height="' + size + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + body + '</svg>'; }
   // The catalog's icon for a page element: its tag, then the classes and attributes that mark it.
-  var ICON_ALIAS = { li: 'ul', dl: 'ul', tr: 'tables', td: 'tables', th: 'tables', thead: 'tables', tbody: 'tables', tfoot: 'tables', caption: 'tables', summary: 'accordions', dialog: 'dialogs', menu: 'dropdowns', option: 'selects', main: 'section', legend: 'label', figcaption: 'small', picture: 'img', svg: 'svgs', canvas: 'charts', hr: 'dividers', dt: 'p', dd: 'p' };
-  function iconFor(el) {
-    if (instanceOf(el)) return ICON.puzzle;
-    var items = (info && info.elements && info.elements.items) || [], t = el.tagName.toLowerCase(), best = null, score = -1;
-    var by = function (k) { var m = items.filter(function (x) { return x.key === k; })[0]; return m && m.icon; };
-    items.forEach(function (m) {
-      if (m.tag !== t) return;
-      var want = m.want || {}, ks = Object.keys(want);
-      var ok = (m.cls || []).every(function (c) { return el.classList.contains(c); }) && ks.every(function (k) { return want[k] == null ? el.getAttributeNames().some(function (n) { return n === k || n.indexOf(k + '.') === 0; }) : el.getAttribute(k) === want[k]; });
-      if (ok && (m.cls || []).length + ks.length > score) { best = m; score = (m.cls || []).length + ks.length; }
-    });
-    return best ? best.icon : ICON_ALIAS[t] && by(ICON_ALIAS[t]) || (FMT_OK.test(el.tagName) ? ICON.type : by('box') || ICON.dots);
-  }
   function svg(name, size) { return '<svg viewBox="0 0 24 24" width="' + (size || 16) + '" height="' + (size || 16) + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON[name] + '</svg>'; }
   var STYLE = '.ui{font:13px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--strong);text-align:left;letter-spacing:normal;text-transform:none;direction:ltr}' +
     '.wrap{position:fixed;left:50%;bottom:16px;transform:translateX(-50%)}' +
+    ':host([data-pin=top]) .wrap{bottom:auto;top:16px}:host([data-pin=left]) .wrap,:host([data-pin=right]) .wrap{left:16px;bottom:auto;top:50%;transform:translateY(-50%)}:host([data-pin=right]) .wrap{left:auto;right:16px}' +
+    ':host([data-pin=left]) .bar,:host([data-pin=right]) .bar{flex-direction:column}:host([data-pin=left]) .bar .sep,:host([data-pin=right]) .bar .sep{width:18px;height:1px;margin:3px 0}' +
+    ':host([data-pin=top]) .menu,:host([data-pin=top]) .toast{bottom:auto;top:calc(100% + 8px)}' +
+    ':host([data-pin=left]) .menu,:host([data-pin=left]) .toast,:host([data-pin=right]) .menu,:host([data-pin=right]) .toast{bottom:auto;top:50%;left:calc(100% + 8px);transform:translateY(-50%)}:host([data-pin=right]) .menu,:host([data-pin=right]) .toast{left:auto;right:calc(100% + 8px)}' +
+    '.pname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.plan{flex:none;padding:1px 6px;border-radius:999px;font-size:11px;font-weight:600;background:var(--on);color:var(--strong)}' +
+    '.upgrade{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:10px;margin:4px 0 6px;padding:10px 12px;border-radius:9px;background:var(--strong);color:var(--inv);font-size:12px;line-height:1.4;cursor:pointer}.upgrade:hover{opacity:.92}.upgrade:focus-visible{outline:2px solid var(--mute);outline-offset:2px}.upgrade>span{flex:1;display:flex;flex-direction:column;gap:2px;opacity:.85}.upgrade strong{font-size:13px;opacity:1}' +
+    '.url{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:60%;color:var(--mute);font-size:12px}.url span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.url svg{flex:none}.menu .row .seg button{width:26px;height:22px;padding:0}.menu .row .seg button[aria-pressed=true]{background:var(--inv);color:var(--strong);box-shadow:0 1px 2px rgba(0,0,0,.15)}' +
+    '.badge{all:unset;position:fixed;right:2vw;bottom:2vw;display:inline-flex;align-items:center;gap:6px;padding:8px;border-radius:8px;font:500 13px/1 system-ui,-apple-system,sans-serif;color:#0a0a0a;background:#fafafa;border:1px solid #e5e5e5;box-shadow:0 10px 15px -3px rgb(0 0 0/.1),0 4px 6px -4px rgb(0 0 0/.1);cursor:pointer}.badge strong{font-weight:700}.badge:hover{background:#f5f5f5}:host([data-scheme=dark]) .badge{color:#fafafa;background:#171717;border-color:#404040}' +
     ':host{--field:rgba(255,255,255,.7);--inv:#fff;--bg:rgba(255,255,255,.92);--line:rgba(0,0,0,.1);--fg:#52525b;--strong:#18181b;--on:rgba(0,0,0,.08);--hover:rgba(0,0,0,.05);--mute:#71717a;--err:#b42318;--shadow:0 8px 28px rgba(0,0,0,.12),0 1px 3px rgba(0,0,0,.08)}' +
     ':host([data-scheme=dark]){--field:rgba(0,0,0,.25);--inv:#18181b;--bg:rgba(30,30,33,.92);--line:rgba(255,255,255,.12);--fg:#a1a1aa;--strong:#fafafa;--on:rgba(255,255,255,.14);--hover:rgba(255,255,255,.07);--mute:#8b8b94;--err:#f97066;--shadow:0 8px 28px rgba(0,0,0,.5),0 1px 3px rgba(0,0,0,.4)}' +
     '*{box-sizing:border-box}' +
@@ -622,8 +639,6 @@
     '.dlg h4{all:unset;display:block;margin:22px 0 10px;font-size:11px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--mute)}.dlg h4:first-child{margin-top:12px}' +
     '.dlg p{margin:12px 0 0;color:var(--strong)}.dlg ul{margin:0;padding:0 0 0 18px}.dlg li{margin:0 0 6px;color:var(--strong)}.dlg li:last-child{margin-bottom:0}.dlg li::marker{color:var(--mute)}.dlg strong{font-weight:600}' +
     '.keys{margin:0 -8px}.keys .row{min-height:28px;padding:3px 8px}.keys kbd+kbd{margin-left:12px}.keys kbd,.menu kbd{border:0;padding:0;color:var(--mute);font:12px system-ui,-apple-system,sans-serif}' +
-    '.pro{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:14px;margin-top:18px;padding:12px 14px;border-radius:10px;background:var(--hover);border:1px solid var(--line);color:var(--fg);font-size:12px;cursor:pointer}.pro:hover{background:var(--on)}.pro:focus-visible{outline:2px solid var(--mute)}' +
-    '.pro>span:first-child{flex:1;display:flex;flex-direction:column;gap:2px}.pro strong{font-size:13px;color:var(--strong)}.pro .go{display:inline-flex;align-items:center;gap:5px;flex:none;color:var(--strong);font-weight:600}' +
     '.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}.links a{all:unset;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px;cursor:pointer}.links a:hover{background:var(--on)}.links a:focus-visible{outline:2px solid var(--mute)}' +
     'kbd{font:11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;padding:3px 5px;border-radius:5px;border:1px solid var(--line);color:var(--fg);white-space:nowrap}' +
     '.note{padding:6px 8px 4px;font-size:12px;color:var(--mute)}.dlg .note{margin:0;padding:18px 0 0}.note code{font:11px ui-monospace,Menlo,monospace}' +
@@ -645,11 +660,11 @@
     '.it[disabled]{opacity:.4;cursor:default;background:none}.it.danger{color:var(--err)}' +
     '.pbody[data-tab=styles],.pbody[data-tab=add]{display:flex;flex-direction:column;overflow:hidden;padding:0}.pbody[data-tab=styles] .list,.pbody[data-tab=add] .list{flex:1;min-height:0;overflow:auto;padding:4px}' +
     '.sh.col{display:flex;flex-direction:column;gap:8px}.cbx .seg{flex:none;margin-left:auto}.cbx .seg button{width:24px;height:22px;padding:0}.cbx .seg button[aria-pressed=true]{background:var(--inv);color:var(--strong);box-shadow:0 1px 2px rgba(0,0,0,.15)}.tiles{display:flex;flex-wrap:wrap;gap:4px;padding:0 6px 4px}.tile{width:auto;height:26px;gap:6px;padding:0 9px 0 7px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px}.tile:hover,.tile:focus-visible{background:var(--on)}.tile svg{flex:none;color:var(--mute)}.sh .cbx>svg{flex:none;margin:0 2px 0 4px;color:var(--mute)}.ti{flex:none;display:inline-flex;width:14px;color:var(--mute)}' +
-    '.sh{flex:none;padding:8px;background:var(--bg);border-bottom:1px solid var(--line)}.none{padding:2px;font-size:12px;color:var(--mute)}.list .none{padding:10px}' +
-    '.cbx{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-height:32px;padding:4px;border-radius:7px;border:1px solid var(--line);background:var(--field);cursor:text}.cbx:focus-within{outline:2px solid var(--mute);outline-offset:-1px}' +
+    '.sh{flex:none;padding:8px;border-bottom:1px solid var(--line)}.none{padding:2px;font-size:12px;color:var(--mute)}.list .none{padding:10px}' +
+    '.cbx{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-height:32px;padding:4px;border-radius:7px;border:1px solid var(--line);cursor:text}.cbx:focus-within{outline:2px solid var(--mute);outline-offset:-1px}' +
     '.panel .cbx input[type=search]{flex:1 1 90px;min-width:0;height:22px;padding:0 4px;border:0;background:none;outline:none}' +
     '.tag .ic{width:10px;height:10px;border-radius:3px}.tag{width:auto;max-width:100%;height:22px;gap:4px;padding:0 3px 0 6px;border-radius:5px;background:var(--on);color:var(--strong);font-size:12px}.tag span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tag.code span{font:11px ui-monospace,SFMono-Regular,Menlo,monospace}.tag svg{flex:none;color:var(--mute)}.tag:hover svg{color:var(--strong)}' +
-    '.st{justify-content:flex-start;gap:8px}.st .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.st code{flex:0 1 auto;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mute)}.st .ck{flex:none;width:12px;text-align:center;color:var(--strong)}' +
+    '.st{justify-content:flex-start;gap:8px}.st .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.st code{flex:0 1 auto;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mute)}' +
     '.st[aria-pressed=true]{background:var(--on)}' +
     '.ic{flex:none;width:12px;height:12px;border-radius:3px;box-shadow:inset 0 0 0 1px var(--line)}' +
     '.grp{padding:10px 10px 4px;font-size:11px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--mute)}.set .grp{padding:4px 0 0}' +
@@ -668,10 +683,10 @@
     '.drop{display:flex;align-items:center;gap:12px;padding:8px;border-radius:9px;border:1px dashed var(--line)}.drop.over{border-color:var(--strong);background:var(--hover)}' +
     '.thumb{width:56px;height:56px;flex:none;object-fit:cover;border-radius:6px;background:repeating-conic-gradient(var(--hover) 0 25%,transparent 0 50%) 0 0/12px 12px}' +
     '.trow.c{grid-template-columns:22px 22px 1fr minmax(0,170px)}.sw[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--line),0 0 0 2px var(--inv),0 0 0 3.5px var(--mute)}.sw.same{opacity:.55}' +
-    '.trow{display:grid;grid-template-columns:22px 1fr minmax(0,190px);align-items:center;gap:10px;padding:4px 0}.trow span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--strong)}' +
+    '.trow{display:grid;grid-template-columns:22px 1fr minmax(0,170px);align-items:center;gap:10px;padding:4px 0}.trow.np{grid-template-columns:1fr minmax(0,170px)}.dlg .head button.txt{width:auto;padding:0 8px;font-size:12px;color:var(--strong)}.dlg h4[title]{cursor:help}.trow span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--strong)}' +
     '.sw{all:unset;box-sizing:border-box;width:22px;height:22px;border-radius:6px;box-shadow:inset 0 0 0 1px var(--line);cursor:pointer;background-clip:padding-box}.sw.flat{cursor:default}' +
     '.help input[type=text]{box-sizing:border-box;width:100%;height:30px;margin:0;padding:0 8px;border-radius:7px;border:1px solid var(--line);background:var(--field);color:var(--strong);font:12px ui-monospace,SFMono-Regular,Menlo,monospace}.help input[type=text]:focus{outline:2px solid var(--mute);outline-offset:-1px}' +
-    '.dlg .head .seg button{width:auto}.pk{position:fixed;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none}.dlg .tnote{padding:8px 0 0}' +
+    '.dlg .head .seg button{width:auto}.pk{position:fixed;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none}' +
     '.dropline{position:fixed;border-radius:2px;background:rgb(82 82 91);box-shadow:0 0 0 1px rgba(255,255,255,.8);pointer-events:none}.dropline[hidden]{display:none}:host([data-scheme=dark]) .dropline{background:rgb(212 212 216);box-shadow:0 0 0 1px rgba(0,0,0,.6)}' +
     '.row0{display:flex;align-items:center;justify-content:space-between;color:var(--strong);font-weight:600}.adds{display:grid;grid-template-columns:1fr 1fr;gap:4px}.adds button{justify-content:flex-start;background:var(--hover)}.adds button:hover{background:var(--on)}.seg button[disabled]{opacity:.4;cursor:default;background:none}' +
     '.dz{display:flex;flex-direction:column;align-items:flex-start;gap:3px}.dz button{width:auto;height:28px;padding:0 10px;border-radius:7px;font-size:12px;background:var(--hover);color:var(--strong)}.dz small{font-size:11px;color:var(--mute)}';
@@ -695,11 +710,12 @@
     menu = root.querySelector('.menu'); help = root.querySelector('.help'); toastEl = root.querySelector('.toast'); themeDlg = root.querySelector('.theme');
     chip = root.querySelector('.chip'); fmenu = root.querySelector('.fmenu'); panel = root.querySelector('.panel'); dropLine = root.querySelector('.dropline');
     root.addEventListener('input', function (e) { if (e.target.closest('.theme') || e.target.name === 'picker') themeInput(e); else popInput(e); });
-    root.addEventListener('change', function (e) { if (e.target.name === 'addimage') addImage(e.target.files[0]); else if (e.target.name === 'file') chooseFile(e.target.files[0]); else if (e.target.closest('.theme') || e.target.name === 'picker') themeChange(e); else popInput(e); });
+    root.addEventListener('change', function (e) { if (e.target.name === 'addimage') addImage(e.target.files[0]); else if (e.target.name === 'file') chooseFile(e.target.files[0]); else if (e.target.closest('.theme') || e.target.name === 'picker') themeChange(e); else { popInput(e); if (e.target.closest('.panel') && popState && /^(href|alt|src|tip|blank|role|a:.*|flag:.*)$/.test(e.target.name)) commitPop(); } });
     // Clicking into a field selects what's in it.
     root.addEventListener('focusin', function (e) { var t = e.target; if (t.tagName === 'INPUT' && /^(text|search)$/.test(t.type) && t.value) { t.select(); t._picked = true; } });
     root.addEventListener('mouseup', function (e) { var t = e.target; if (t._picked) { t._picked = false; e.preventDefault(); } });
     root.addEventListener('keydown', function (e) { e.target._picked = false; }, true);
+    root.addEventListener('keydown', themeKey);
     root.addEventListener('dragover', function (e) { var d = e.target.closest && e.target.closest('.drop'); if (d && e.dataTransfer.types.indexOf('Files') >= 0) { e.preventDefault(); d.classList.add('over'); } });
     root.addEventListener('dragleave', function (e) { var d = e.target.closest && e.target.closest('.drop'); if (d) d.classList.remove('over'); });
     root.addEventListener('drop', function (e) { var d = e.target.closest && e.target.closest('.drop'); if (d) { e.preventDefault(); d.classList.remove('over'); chooseFile(e.dataTransfer.files[0]); } });
@@ -723,6 +739,9 @@
       else if (act === 'help') openHelp();
       else if (act === 'close') { if (help.open) help.close(); if (themeDlg.open) themeDlg.close(); }
       else if (act === 'theme') openTheme();
+      else if (act === 'tfile') { if (themeData) openFile(themeData.file); }
+      else if (act === 'reveal') { openMenu(false); post('/__edit/reveal', {}).then(function (r) { if (r.status !== 'ok') toast(r.reason || 'Couldn\'t open the folder.', true); }, function (e) { toast(serverError(e).replace('Not saved', 'Couldn\'t open the folder'), true); }); }
+      else if (act === 'pin') { setPin(b.getAttribute('data-v')); render(); }
       else if (act === 'swatch') pickColor(b);
       else if (act === 'classnames') { store('classNames', !store('classNames')); render(); if (panelEl && panelTab === 'styles') fillStyles(qValue()); }
       else if (act === 'start') { store('startInEdit', !store('startInEdit')); render(); }
@@ -736,6 +755,7 @@
       else if (act === 'linkfmt') linkForm();
       else if (act === 'link-ok') applyLink(true);
       else if (act === 'link-rm') applyLink(false);
+      else if (act === 'link-blank') { if (linking) { linking.touched = true; linkBlank(b, !linking.blank); var li = chip.querySelector('[name=linkurl]'); if (li) li.focus(); } }
     });
     document.documentElement.appendChild(host);
     place();
@@ -791,21 +811,26 @@
     var link = function (href, label) { return '<a class="row" role="menuitem" href="' + esc(href) + '" target="_blank" rel="noopener"><span>' + label + '</span>' + svg('open', 14) + '</a>'; };
     var p = info || {};
     var check = function (act, on, label) { return '<button class="row" role="menuitemcheckbox" aria-checked="' + !!on + '" data-act="' + act + '"><span>' + label + '</span><span>' + (on ? '✓' : '') + '</span></button>'; };
+    var hostOf = function (u) { try { return new URL(u).host; } catch (e) { return u; } };
+    var url = function (href, label) { return '<a class="row" role="menuitem" href="' + esc(href) + '" target="_blank" rel="noopener"><span>' + label + '</span><span class="url"><span>' + esc(hostOf(href)) + '</span>' + svg('open', 13) + '</span></a>'; };
+    var pins = PINS.map(function (k) { return '<button data-act="pin" data-v="' + k[0] + '" aria-pressed="' + (pin === k[0]) + '" title="' + k[1] + '" aria-label="' + k[1] + '">' + svg(k[2], 14) + '</button>'; }).join('');
     menu.innerHTML =
-      '<div class="head">' + LOGO + '<strong>Manifest</strong><span class="grow"></span>' +
+      '<div class="head">' + LOGO + '<strong class="pname" title="' + esc(p.name || 'Manifest') + '">' + esc(p.name || 'Manifest') + '</strong>' + (p.plan ? '<span class="plan ' + p.plan + '">' + (p.plan === 'pro' ? 'Pro' : 'Free') + '</span>' : '') + '<span class="grow"></span>' +
       '<button data-act="undo" aria-label="Undo" title="Undo (' + MOD + 'Z)"' + (canUndo ? '' : ' disabled') + '>' + svg('undo', 15) + '</button>' +
       '<button data-act="redo" aria-label="Redo" title="Redo (' + MOD + SHIFT + 'Z)"' + (canRedo ? '' : ' disabled') + '>' + svg('redo', 15) + '</button></div>' +
-      '<button class="row" role="menuitem" data-act="theme"><span>Edit theme</span></button>' +
-      (p.staging ? link(p.staging, 'Open staging site') : '') + (p.live ? link(p.live, 'Open live site') : '') +
-      (info ? link(dashLink(), 'Go to project dashboard') : '') +
+      (p.plan === 'free' && p.project ? '<a class="upgrade" href="' + esc(dashLink()) + '" target="_blank" rel="noopener"><span><strong>Upgrade to Pro</strong>Remove the badge, add your team, roll back releases and keep analytics for all time.</span>' + svg('open', 13) + '</a>' : '') +
+      '<button class="row" role="menuitem" data-act="theme"><span>Edit theme</span><kbd>' + THEME_KEY + '</kbd></button>' +
+      '<button class="row" role="menuitem" data-act="reveal"><span>Open project folder</span></button>' +
+      (p.staging || p.live || p.project ? '<div class="foot">' + (p.staging ? url(p.staging, 'Staging') : '') + (p.live ? url(p.live, 'Live') : '') +
+        (p.project ? link(dashLink(), 'Go to project dashboard') + link(dashLink(), 'Rename project') : '') + '</div>' : '') +
       '<div class="foot">' + check('start', store('startInEdit'), 'Start in edit mode') + check('classnames', store('classNames'), 'Show class names in styles') +
+      '<div class="row"><span>Bar position</span><span class="seg">' + pins + '</span></div>' +
       '<button class="row" role="menuitem" data-act="hide"><span>Hide this bar</span><kbd>' + HIDE_KEY + '</kbd></button></div>' +
       '<div class="foot"><button class="row" role="menuitem" data-act="help"><span>Help and shortcuts</span><kbd>?</kbd></button></div>';
   }
   function dashLink() { var p = info || {}; return DASH + (p.project ? '/project/' + encodeURIComponent(p.project) : ''); }
   function helpHtml() {
     var key = function (keys, label) { return '<div class="row"><span>' + label + '</span><span>' + keys.map(function (k) { return '<kbd>' + k + '</kbd>'; }).join('') + '</span></div>'; };
-    var p = info || {}, pro = p.project ? dashLink() : PRICING;
     return '<div class="dlg"><div class="head">' + LOGO + '<strong id="help-title">Help and shortcuts</strong><span class="grow"></span>' +
       '<button data-act="close" aria-label="Close" title="Close (Esc)">' + svg('close', 15) + '</button></div><div class="body">' +
       '<p>In edit mode, click anything on the page to select it, then change its words, images, links or styles. For everything else, ask in chat: new sections and pages, changes across the project, settings and publishing.</p>' +
@@ -813,17 +838,19 @@
       '<li><strong>Staging</strong> is a private address for checking changes.</li>' +
       '<li><strong>Live</strong> is the site everyone sees, at a free address or your own domain.</li></ul>' +
       '<p>Ask in chat to publish to staging or take it live.</p>' +
-      '<a class="pro" href="' + esc(pro) + '" target="_blank" rel="noopener"><span><strong>Manifest Pro</strong>No badge, your team, rollback to earlier versions and all-time analytics.</span><span class="go">See Pro' + svg('open', 13) + '</span></a>' +
       '<h4>Shortcuts</h4><div class="keys">' +
       key(['Tap ' + OPT], 'Switch between preview and edit') + key([OPT + ' click'], 'Use the page while editing') +
       key([RET], 'Edit text, or select inside') + key(['Esc'], 'Select parent') +
       key([MOD + 'C', MOD + 'X', MOD + 'V'], 'Copy, cut, paste after') + key([MOD + 'D'], 'Duplicate') + key([MAC ? '⌫' : 'Delete'], 'Delete') +
-      key([MOD + 'B', MOD + 'I', MOD + 'U', MOD + 'K'], 'Bold, italic, underline, link') + key([MOD + 'Z', MOD + SHIFT + 'Z'], 'Undo, redo (or ' + ALT + 'Z)') + key([HIDE_KEY], 'Hide or show the bar') + '</div>' +
+      key([MOD + 'B', MOD + 'I', MOD + 'U', MOD + 'K'], 'Bold, italic, underline, link') + key([MOD + 'Z', MOD + SHIFT + 'Z'], 'Undo, redo (or ' + ALT + 'Z)') + key([THEME_KEY], 'Edit theme') + key([HIDE_KEY], 'Hide or show the bar') + '</div>' +
       '<div class="links"><a href="' + DOCS + '" target="_blank" rel="noopener">Manifest docs' + svg('open', 13) + '</a></div></div></div>';
   }
   function openHelp() { openMenu(false); hideToast(); if (!help.open) { help.innerHTML = helpHtml(); help.showModal(); help.focus(); } }
   function loadInfo() {
-    post('/__edit/project', {}).then(function (r) { var same = JSON.stringify(r) === JSON.stringify(info); info = r; if (!same) render(); }, function () { });
+    post('/__edit/project', {}).then(function (r) {
+      var same = JSON.stringify(r) === JSON.stringify(info); info = r; if (!same) { render(); badge(); }
+      if (r.planPending && !planRetry) { planRetry = true; setTimeout(loadInfo, 3500); }
+    }, function () { });
   }
   function openMenu(open) {
     menu.hidden = !open;
@@ -876,7 +903,7 @@
   // The panel keeps one size for every tab (the Element tab's), and sits beside the element where it
   // fits, so it covers it as little as possible. Scrolling keeps it on the same side.
   var panelEl = null, panelTab = 'element', panelSide = null, panelForm = null, panelH = 0, TABS = [['element', 'Element'], ['styles', 'Styles', 'brush'], ['settings', 'Attributes', 'gear'], ['add', 'Add', 'plus']];
-  function floor() { return barHidden ? 0 : 60; }
+  function floor() { return barHidden || pin !== 'bottom' ? 0 : 60; }
   function openPanel(el, at, tab, focus, form) {
     if (panelEl && panelEl !== el) closePanel();
     openMenu(false); openFmt(false);
@@ -909,7 +936,7 @@
     var el = panelEl;
     return '<div class="ptop"><span class="tabs even" role="tablist">' + TABS.map(function (t) {
       var label = t[2] ? t[1] : labelOf(el) + (lockedRoot(el) === el ? ' (locked)' : '');
-      return '<button role="tab" data-act="tab" data-v="' + t[0] + '" aria-selected="' + (t[0] === tab) + '" title="' + esc(label) + '" aria-label="' + esc(label) + '">' + (t[2] ? svg(t[2], 15) : raw(lockedRoot(el) === el ? ICON.lock : iconFor(el), 15)) + '</button>';
+      return '<button role="tab" data-act="tab" data-v="' + t[0] + '" aria-selected="' + (t[0] === tab) + '" title="' + esc(label) + '" aria-label="' + esc(label) + '">' + svg(t[2] || 'menu', 15) + '</button>';
     }).join('') + '</span></div>';
   }
   function showTab(tab, focus) {
@@ -1231,7 +1258,7 @@
   }
 
   // Styles tab: the theme's utility classes by plain name, class name trailing
-  var catalog = null, GROUPS = { layout: 'Layout', align: 'Alignment', space: 'Spacing', size: 'Size', type: 'Text', color: 'Color', border: 'Border and corners', effects: 'Effects', manifest: 'Manifest' };
+  var catalog = null, GROUPS = { layout: 'Layout', align: 'Alignment', space: 'Spacing', size: 'Size', type: 'Text', color: 'Colours', border: 'Border and corners', effects: 'Effects', manifest: 'Manifest' };
   // Custom properties on the root: the project's theme file first, then the framework's (like its color palette).
   var ownVars = {};
   function themeVars() {
@@ -1251,57 +1278,78 @@
     return Object.keys(mine).concat(Object.keys(rest).filter(function (v) { return !mine[v]; }));
   }
   function nice(s) { s = s.replace(/-/g, ' '); return s.charAt(0).toUpperCase() + s.slice(1); }
+  // Styles: x marks the ones shown only when searching (the default list is the theme's and the most common).
   function buildCatalog() {
-    var L = [], vars = themeVars(), add = function (k, g, c, n, sw, own) { L.push({ k: k, g: g, c: c, n: n, sw: sw, t: !!own }); };
+    var L = [], seen = {}, vars = themeVars(), add = function (k, g, c, n, x, sw, own) { if (seen[c]) return; seen[c] = 1; L.push({ k: k, g: g, c: c, n: n, x: !!x, sw: sw, t: !!own }); };
     var named = function (prefix) { return vars.filter(function (v) { return v.indexOf(prefix) === 0 && v.length > prefix.length; }).map(function (v) { return v.slice(prefix.length); }); };
-    [['row', 'Row: side by side'], ['col', 'Column: stacked'], ['row-wrap', 'Row that wraps'], ['col-wrap', 'Column that wraps'], ['flex', 'Flexible box'], ['grid', 'Grid'], ['block', 'Block'], ['inline-block', 'Inline block'], ['hidden', 'Hidden']].forEach(function (a) { add('layout', 'display', a[0], a[1]); });
-    add('layout', 'center', 'center', 'Center contents');
-    [2, 3, 4, 6].forEach(function (n) { add('layout', 'cols', 'grid-cols-' + n, n + ' grid columns'); });
-    [['start', 'Start'], ['center', 'Center'], ['end', 'End'], ['stretch', 'Stretch']].forEach(function (a) { add('align', 'items', 'items-' + a[0], 'Align items: ' + a[1]); });
-    [['start', 'Start'], ['center', 'Center'], ['end', 'End'], ['between', 'Space between'], ['around', 'Space around']].forEach(function (a) { add('align', 'justify', 'justify-' + a[0], 'Justify: ' + a[1]); });
-    [['left', 'Left'], ['center', 'Center'], ['right', 'Right']].forEach(function (a) { add('align', 'talign', 'text-' + a[0], 'Text align: ' + a[1]); });
-    add('align', 'mx', 'mx-auto', 'Center horizontally');
-    var steps = [0, 1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24];
-    [['gap', 'Gap'], ['p', 'Padding'], ['px', 'Padding left and right'], ['py', 'Padding top and bottom'], ['m', 'Margin'], ['mx', 'Margin left and right'], ['my', 'Margin top and bottom'], ['mt', 'Margin top'], ['mb', 'Margin bottom']].forEach(function (s) {
-      steps.forEach(function (n) { add('space', s[0], s[0] + '-' + n, s[1] + ' ' + n); });
+    [['row', 'Row'], ['col', 'Column'], ['row-wrap', 'Row wrap'], ['col-wrap', 'Column wrap'], ['grid', 'Grid'], ['hidden', 'Hidden'], ['flex', 'Flex', 1], ['block', 'Block', 1], ['inline-block', 'Inline block', 1], ['inline', 'Inline', 1], ['contents', 'Contents only', 1]].forEach(function (a) { add('layout', 'display', a[0], a[1], a[2]); });
+    add('layout', 'center', 'center', 'Centre');
+    [2, 3, 4].forEach(function (n) { add('layout', 'cols', 'grid-cols-' + n, n + ' columns'); });
+    [1, 5, 6, 8, 12].forEach(function (n) { add('layout', 'cols', 'grid-cols-' + n, n + (n > 1 ? ' columns' : ' column'), 1); });
+    [['grow', 'Grow', 'grow'], ['shrink-0', 'Don\'t shrink', 'shrink'], ['flex-1', 'Fill space', 'grow']].forEach(function (a) { add('layout', a[2], a[0], a[1], 1); });
+    [['relative', 'Relative position'], ['absolute', 'Absolute position'], ['fixed', 'Fixed position'], ['sticky', 'Sticky']].forEach(function (a) { add('layout', 'pos', a[0], a[1], 1); });
+    [['inset-0', 'Fill parent'], ['top-0', 'Top edge'], ['bottom-0', 'Bottom edge'], ['left-0', 'Left edge'], ['right-0', 'Right edge']].forEach(function (a) { add('layout', a[0], a[0], a[1], 1); });
+    [10, 20, 30, 40, 50].forEach(function (n) { add('layout', 'z', 'z-' + n, 'Layer ' + n, 1); });
+    [['overflow-hidden', 'Clip overflow'], ['overflow-auto', 'Scroll when needed'], ['overflow-x-auto', 'Scroll sideways'], ['overflow-visible', 'Show overflow']].forEach(function (a) { add('layout', 'overflow', a[0], a[1], 1); });
+    [['start', 'Align start'], ['center', 'Align centre'], ['end', 'Align end'], ['stretch', 'Stretch'], ['baseline', 'Align baseline', 1]].forEach(function (a) { add('align', 'items', 'items-' + a[0], a[1], a[2]); });
+    [['start', 'Justify start'], ['center', 'Justify centre'], ['end', 'Justify end'], ['between', 'Space between'], ['around', 'Space around', 1], ['evenly', 'Space evenly', 1]].forEach(function (a) { add('align', 'justify', 'justify-' + a[0], a[1], a[2]); });
+    [['left', 'Text left'], ['center', 'Text centre'], ['right', 'Text right'], ['justify', 'Text justified', 1]].forEach(function (a) { add('align', 'talign', 'text-' + a[0], a[1], a[2]); });
+    add('align', 'mx', 'mx-auto', 'Centre horizontally');
+    [['self-start', 'Self start'], ['self-center', 'Self centre'], ['self-end', 'Self end']].forEach(function (a) { add('align', 'self', a[0], a[1], 1); });
+    var common = [0, 2, 4, 6, 8, 12], steps = [0, 0.5, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 96];
+    [['gap', 'Gap', 1], ['p', 'Padding', 1], ['px', 'Side padding'], ['py', 'Vertical padding'], ['pt', 'Top padding'], ['pb', 'Bottom padding'], ['pl', 'Left padding'], ['pr', 'Right padding'], ['gap-x', 'Column gap'], ['gap-y', 'Row gap'],
+      ['m', 'Margin'], ['mx', 'Side margin'], ['my', 'Vertical margin'], ['mt', 'Top margin'], ['mb', 'Bottom margin'], ['ml', 'Left margin'], ['mr', 'Right margin']].forEach(function (s) {
+      steps.forEach(function (n) { add('space', s[0], s[0] + '-' + n, s[1] + ' ' + n, !(s[2] && common.indexOf(n) >= 0)); });
     });
-    named('--spacing-').forEach(function (n) { if (/width/.test(n)) add('size', 'maxw', 'max-w-' + n, 'Max width: ' + nice(n)); else { add('space', 'p', 'p-' + n, 'Padding: ' + nice(n)); add('space', 'gap', 'gap-' + n, 'Gap: ' + nice(n)); } });
-    named('--container-').forEach(function (n) { add('size', 'maxw', 'max-w-' + n, 'Max width: ' + n); });
-    [['w-full', 'Full width', 'w'], ['w-fit', 'Fit width to content', 'w'], ['w-auto', 'Automatic width', 'w'], ['h-full', 'Full height', 'h'], ['min-h-dvh', 'At least the screen\'s height', 'minh']].forEach(function (a) { add('size', a[2], a[0], a[1]); });
+    named('--spacing-').filter(function (n) { return /width/.test(n); }).forEach(function (n) { add('size', 'maxw', 'max-w-' + n, nice(n)); });
+    named('--container-').forEach(function (n) { add('size', 'maxw', 'max-w-' + n, 'Max width ' + n, 1); });
+    [['w-full', 'Full width', 'w'], ['w-fit', 'Fit width', 'w'], ['w-auto', 'Auto width', 'w', 1], ['w-screen', 'Screen width', 'w', 1], ['w-1/2', 'Half width', 'w', 1], ['w-1/3', 'Third width', 'w', 1], ['w-2/3', 'Two thirds width', 'w', 1], ['w-1/4', 'Quarter width', 'w', 1],
+      ['h-full', 'Full height', 'h'], ['h-auto', 'Auto height', 'h', 1], ['h-screen', 'Screen height', 'h', 1], ['min-h-dvh', 'Screen height at least', 'minh', 1], ['min-w-0', 'Can shrink', 'minw', 1],
+      ['aspect-square', 'Square', 'aspect', 1], ['aspect-video', 'Widescreen', 'aspect', 1], ['object-cover', 'Cover', 'fit', 1], ['object-contain', 'Contain', 'fit', 1]].forEach(function (a) { add('size', a[2], a[0], a[1], a[3]); });
+    var TS = { xs: 'Extra small text', sm: 'Small text', base: 'Normal text', lg: 'Large text', xl: 'Extra large text' };
     var sizes = named('--text-').filter(function (n) { return n.indexOf('-') < 0 || !/--/.test(n); });
-    (sizes.length ? sizes : ['xs', 'sm', 'base', 'lg', 'xl', '2xl', '3xl', '4xl', '5xl']).forEach(function (n) { add('type', 'tsize', 'text-' + n, 'Text size: ' + n); });
-    [['normal', 'Normal'], ['medium', 'Medium'], ['semibold', 'Semibold'], ['bold', 'Bold']].forEach(function (a) { add('type', 'weight', 'font-' + a[0], 'Weight: ' + a[1]); });
-    named('--font-').filter(function (n) { return !/^weight-/.test(n); }).forEach(function (n) { add('type', 'family', 'font-' + n, 'Font: ' + nice(n)); });
-    [['italic', 'Italic', 'italic'], ['uppercase', 'Uppercase', 'case'], ['capitalize', 'Capitalize words', 'case'], ['underline', 'Underline', 'deco'], ['no-underline', 'No underline', 'deco'], ['truncate', 'Cut off with …', 'trunc'],
-      ['leading-tight', 'Line height: tight', 'leading'], ['leading-normal', 'Line height: normal', 'leading'], ['leading-relaxed', 'Line height: relaxed', 'leading']].forEach(function (a) { add('type', a[2], a[0], a[1]); });
+    (sizes.length ? sizes : ['xs', 'sm', 'base', 'lg', 'xl', '2xl', '3xl', '4xl', '5xl', '6xl']).forEach(function (n) { add('type', 'tsize', 'text-' + n, TS[n] || 'Text ' + n.toUpperCase(), !TS[n]); });
+    [['thin', 'Thin', 1], ['light', 'Light', 1], ['normal', 'Regular'], ['medium', 'Medium'], ['semibold', 'Semibold'], ['bold', 'Bold'], ['extrabold', 'Extra bold', 1], ['black', 'Black weight', 1]].forEach(function (a) { add('type', 'weight', 'font-' + a[0], a[1], a[2]); });
+    named('--font-').filter(function (n) { return !/^weight-/.test(n); }).forEach(function (n) { add('type', 'family', 'font-' + n, nice(n) + ' font'); });
+    [['italic', 'Italic', 'italic'], ['uppercase', 'Uppercase', 'case'], ['capitalize', 'Capitalized', 'case', 1], ['lowercase', 'Lowercase', 'case', 1], ['underline', 'Underline', 'deco'], ['no-underline', 'No underline', 'deco', 1], ['line-through', 'Strikethrough', 'deco', 1], ['truncate', 'Cut off with …', 'trunc'],
+      ['leading-tight', 'Tight lines', 'leading'], ['leading-normal', 'Normal lines', 'leading', 1], ['leading-relaxed', 'Relaxed lines', 'leading'], ['tracking-tight', 'Tight letters', 'tracking', 1], ['tracking-wide', 'Wide letters', 'tracking', 1],
+      ['whitespace-nowrap', 'No wrapping', 'ws', 1], ['break-words', 'Break long words', 'wb', 1]].forEach(function (a) { add('type', a[2], a[0], a[1], a[3]); });
     named('--color-').sort(function (a, b) { return (ownVars['--color-' + b] ? 1 : 0) - (ownVars['--color-' + a] ? 1 : 0); }).forEach(function (n) {
-      var sw = 'var(--color-' + n + ')', own = ownVars['--color-' + n];
-      add('color', 'tcolor', 'text-' + n, 'Text color: ' + nice(n), sw, own); add('color', 'bg', 'bg-' + n, 'Background: ' + nice(n), sw, own); add('color', 'bcolor', 'border-' + n, 'Border color: ' + nice(n), sw, own);
+      var sw = 'var(--color-' + n + ')', own = ownVars['--color-' + n], nm = nice(n);
+      add('color', 'tcolor', 'text-' + n, nm + ' text', !own, sw, own); add('color', 'bg', 'bg-' + n, nm + ' background', !own, sw, own); add('color', 'bcolor', 'border-' + n, nm + ' border', !own || n !== 'line', sw, own);
     });
-    [['border', 'Border'], ['border-2', 'Thick border'], ['border-0', 'No border']].forEach(function (a) { add('border', 'bw', a[0], a[1]); });
+    [['transparent', 'Transparent'], ['white', 'White'], ['black', 'Black']].forEach(function (a) { add('color', 'bg', 'bg-' + a[0], a[1] + ' background', 1, a[0]); add('color', 'tcolor', 'text-' + a[0], a[1] + ' text', 1, a[0]); });
+    [['border', 'Border'], ['border-2', 'Thick border'], ['border-0', 'No border'], ['border-t', 'Top border', 1], ['border-b', 'Bottom border', 1], ['border-l', 'Left border', 1], ['border-r', 'Right border', 1], ['border-dashed', 'Dashed border', 1]].forEach(function (a) { add('border', /^border-[tblr]$/.test(a[0]) ? a[0] : a[0] === 'border-dashed' ? 'bstyle' : 'bw', a[0], a[1], a[2]); });
     add('border', 'radius', 'rounded', 'Rounded corners');
-    named('--radius-').forEach(function (n) { add('border', 'radius', 'rounded-' + n, 'Rounded corners: ' + n); });
+    named('--radius-').forEach(function (n) { add('border', 'radius', 'rounded-' + n, 'Rounded ' + n); });
+    [['sm', 'Slightly rounded'], ['lg', 'More rounded'], ['xl', 'Very rounded'], ['2xl', 'Extra rounded']].forEach(function (a) { add('border', 'radius', 'rounded-' + a[0], a[1], 1); });
     add('border', 'radius', 'rounded-none', 'Square corners'); add('border', 'radius', 'rounded-full', 'Pill or circle');
-    named('--shadow-').forEach(function (n) { add('effects', 'shadow', 'shadow-' + n, 'Shadow: ' + n); });
+    var SH = { '2xs': 'Tiniest shadow', xs: 'Tiny shadow', sm: 'Small shadow', md: 'Medium shadow', lg: 'Large shadow', xl: 'Extra large shadow', '2xl': 'Huge shadow' };
+    var shadows = named('--shadow-');
+    shadows.forEach(function (n) { add('effects', 'shadow', 'shadow-' + n, SH[n] || nice(n) + ' shadow'); });
+    ['xl', '2xl'].forEach(function (n) { if (shadows.indexOf(n) < 0) add('effects', 'shadow', 'shadow-' + n, SH[n], 1); });
     add('effects', 'shadow', 'shadow-none', 'No shadow');
-    [50, 75].forEach(function (n) { add('effects', 'opacity', 'opacity-' + n, 'Opacity: ' + n + '%'); });
-    ['brand', 'accent', 'positive', 'negative'].forEach(function (n) { add('manifest', 'tone', n, nice(n) + ' colors', vars.indexOf('--color-' + n + '-surface') >= 0 ? 'var(--color-' + n + '-surface)' : null); });
+    [0, 10, 25, 50, 75, 90].forEach(function (n) { add('effects', 'opacity', 'opacity-' + n, n + '% opacity', n !== 50); });
+    [['sm', 'Slight'], ['md', 'Medium'], ['lg', 'Strong'], ['xl', 'Stronger']].forEach(function (a) { add('effects', 'blur', 'blur-' + a[0], a[1] + ' blur', 1); add('effects', 'bblur', 'backdrop-blur-' + a[0], a[1] + ' background blur', 1); });
+    [['cursor-pointer', 'Pointer cursor', 'cursor'], ['transition', 'Animate changes', 'trans'], ['grayscale', 'Greyscale', 'filter'], ['pointer-events-none', 'Ignore clicks', 'pe']].forEach(function (a) { add('effects', a[2], a[0], a[1], 1); });
+    [['bg-cover', 'Cover background', 'bgsize'], ['bg-contain', 'Fit background', 'bgsize'], ['bg-center', 'Centre background', 'bgpos'], ['bg-no-repeat', 'Don\'t repeat background', 'bgrep']].forEach(function (a) { add('effects', a[2], a[0], a[1], 1); });
+    ['brand', 'accent', 'positive', 'negative'].forEach(function (n) { add('manifest', 'tone', n, nice(n) + ' colours', 0, vars.indexOf('--color-' + n + '-surface') >= 0 ? 'var(--color-' + n + '-surface)' : null); });
     [['ghost', 'Ghost'], ['outlined', 'Outlined'], ['transparent', 'Transparent']].forEach(function (a) { add('manifest', 'look', a[0], a[1] + ' style'); });
-    add('manifest', 'msize', 'sm', 'Small'); add('manifest', 'msize', 'lg', 'Large'); add('manifest', 'prose', 'prose', 'Article text (prose)');
+    add('manifest', 'msize', 'sm', 'Small'); add('manifest', 'msize', 'lg', 'Large'); add('manifest', 'prose', 'prose', 'Article text');
+    [['hug', 'Hug contents'], ['selected', 'Selected look'], ['unstyle', 'No Manifest styling'], ['no-scrollbar', 'Hide scrollbar']].forEach(function (a) { add('manifest', 'misc-' + a[0], a[0], a[1], 1); });
     return L;
   }
   function classesOf(el) { return (el.getAttribute('class') || '').split(/\s+/).filter(function (c) { return c && !/^preview-edit/.test(c); }); }
   function stylesTab() {
     if (!catalog) catalog = buildCatalog();
-    return '<div class="sh"><div class="cbx"><input type="search" name="q" placeholder="Search styles, like padding or brand" spellcheck="false" autocomplete="off"></div></div><div class="list" role="listbox"></div>';
+    return '<div class="sh"><div class="cbx">' + svg('search', 14) + '<input type="search" name="q" placeholder="Search styles, like padding or brand" spellcheck="false" autocomplete="off"></div></div><div class="list" role="listbox"></div>';
   }
-  var VARIANT = { sm: 'Small screens up', md: 'Medium screens up', lg: 'Large screens up', xl: 'Extra large screens up', '2xl': 'Widest screens', hover: 'On hover', focus: 'On focus', active: 'While pressed', dark: 'Dark mode', disabled: 'When disabled', first: 'First one', last: 'Last one' };
+  var VARIANT = { sm: 'on small screens up', md: 'on medium screens up', lg: 'on large screens up', xl: 'on extra large screens up', '2xl': 'on the widest screens', hover: 'on hover', focus: 'on focus', active: 'while pressed', dark: 'in dark mode', disabled: 'when disabled', first: 'on the first one', last: 'on the last one' };
   // A class's plain name: its catalog name, with any screen or state prefixes spelled out.
   function nameOf(c) {
     var parts = c.split(':'), base = parts.pop(), e = catalog && catalog.filter(function (x) { return x.c === base; })[0];
     if (!e) return null;
-    var pre = parts.map(function (v) { return VARIANT[v] || v; });
-    return (pre.length ? pre.join(', ') + ': ' : '') + e.n;
+    return [e.n].concat(parts.map(function (v) { return VARIANT[v] || 'with ' + v; })).join(' ');
   }
   var CLASS_OK = /^[^\s"'<>`]{1,120}$/;
   // Whole-word matches first: "bold" ranks Bold above Semibold.
@@ -1321,15 +1369,15 @@
       box.insertBefore(t, input);
     });
     input.placeholder = on.length ? 'Add a style' : 'Search styles, like padding or brand';
-    var hits = catalog.filter(function (e) { var s = (e.n + ' ' + e.c + ' ' + GROUPS[e.k]).toLowerCase(); return words.every(function (w) { return s.indexOf(w) >= 0; }); });
+    var hits = catalog.filter(function (e) { var s = (e.n + ' ' + e.c + ' ' + GROUPS[e.k] + (e.k === 'color' ? ' color' : '')).toLowerCase(); return words.every(function (w) { return s.indexOf(w) >= 0; }); });
     var row = function (e) {
       var sw = e.sw ? '<span class="ic" style="background:' + esc(e.sw) + '"></span>' : '';
-      return '<button class="it st" role="option" data-act="cls" data-v="' + esc(e.c) + '" aria-pressed="' + (on.indexOf(e.c) >= 0) + '">' + sw + '<span class="nm">' + esc(e.n) + '</span><code>' + esc(e.c) + '</code><span class="ck">' + (on.indexOf(e.c) >= 0 ? '✓' : '') + '</span></button>';
+      return '<button class="it st" role="option" data-act="cls" data-v="' + esc(e.c) + '" aria-pressed="' + (on.indexOf(e.c) >= 0) + '">' + sw + '<span class="nm">' + esc(e.n) + '</span><code>' + esc(e.c) + '</code></button>';
     };
     var html = '', raw = q.trim();
     if (words.length) html += rank(hits, words).slice(0, 400).map(row).join('');
-    if (raw && CLASS_OK.test(raw) && on.indexOf(raw) < 0 && !catalog.some(function (e) { return e.c === raw; })) html += '<button class="it st" data-act="cls" data-v="' + esc(raw) + '"><span class="nm">Add class</span><code>' + esc(raw) + '</code><span class="ck"></span></button>';
-    if (!words.length) { var last = null; hits.forEach(function (e) { if (e.k !== last) { html += '<div class="grp">' + GROUPS[e.k] + '</div>'; last = e.k; } html += row(e); }); }
+    if (raw && CLASS_OK.test(raw) && on.indexOf(raw) < 0 && !catalog.some(function (e) { return e.c === raw; })) html += '<button class="it st" data-act="cls" data-v="' + esc(raw) + '"><span class="nm">Add class</span><code>' + esc(raw) + '</code></button>';
+    if (!words.length) { var last = null; hits.filter(function (e) { return !e.x || on.indexOf(e.c) >= 0; }).forEach(function (e) { if (e.k !== last) { html += '<div class="grp">' + GROUPS[e.k] + '</div>'; last = e.k; } html += row(e); }); }
     list.innerHTML = html || '<div class="none">No styles match. Ask in chat for anything custom.</div>';
   }
   function toggleClass(c) {
@@ -1363,7 +1411,7 @@
 
   // Settings tab: every attribute but class. Changes show as you type and save on Save, Enter or closing the panel.
   var RUNTIME = /^(x-cloak|class)$/, CODE = /^(x-|:|@|v-)/;
-  function field(name, label, value, extra) { return '<label class="fld"><span>' + esc(label) + '</span><input type="text" name="' + esc(name) + '" value="' + esc(value == null ? '' : value) + '" spellcheck="false" autocomplete="off"' + (extra || '') + '></label>'; }
+  function field(name, label, value, extra, tip) { return '<label class="fld"><span' + (tip ? ' title="' + esc(tip) + '"' : '') + '>' + esc(label) + '</span><input type="text" name="' + esc(name) + '" value="' + esc(value == null ? '' : value) + '" spellcheck="false" autocomplete="off"' + (extra || '') + '></label>'; }
   function settingsTab(el) {
     if (!popState || popState.el !== el) popState = { el: el, ident: identity(el), orig: attrsOf(el), set: {} };
     var st = popState, a = attrsOf(el), k = kindOf(el), shown = {}, html = '<div class="set">';
@@ -1371,10 +1419,10 @@
       shown.src = shown.alt = shown.srcset = 1;
       html += '<div class="drop"><img class="thumb" alt=""><div class="dz"><button data-act="pop-choose" class="ghost">Replace image…</button><small>or drop one here</small></div></div>' +
         '<input type="file" name="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif,image/svg+xml,image/x-icon" hidden>' +
-        '<label class="fld up"' + (st.file ? '' : ' hidden') + '><span>Save to</span><select name="folder"></select></label>' +
+        '<label class="fld up"><span>Save new images to</span><select name="folder"></select></label>' +
         '<label class="fld nf" hidden><span>New folder</span><input type="text" name="newfolder" placeholder="assets/images" spellcheck="false" autocomplete="off"></label>' +
         (st.file ? '' : field('src', 'Address', a.src)) +
-        field('alt', 'Description', a.alt) + '<small class="hint">Read aloud by screen readers and used by search engines.</small>';
+        field('alt', 'Description', a.alt, null, 'Read aloud by screen readers and used by search engines');
     }
     if (k === 'link') {
       shown.href = shown.target = 1;
@@ -1384,16 +1432,31 @@
         '<datalist id="pe-links">' + Object.keys(links).sort().map(function (h) { return '<option value="' + esc(h) + '">'; }).join('') + '</datalist>' +
         '<div class="acts"><label class="chk"><input type="checkbox" name="blank"' + (a.target === '_blank' ? ' checked' : '') + '> Open in a new tab</label><span class="grow"></span><button data-act="pop-test" class="ghost">Test link ' + svg('open', 12) + '</button></div>';
     }
+    var role = null, flags = FLAGS.filter(function (f) {
+      if (!f.when(el) || (a[f.a] != null && a[f.a] !== f.v)) return false;
+      if (f.a !== 'role') return true;
+      if (role || (a.role == null && FLAGS.some(function (g) { return g.a === 'role' && g !== f && g.when(el) && FLAGS.indexOf(g) < FLAGS.indexOf(f); }))) return false;
+      return (role = f);
+    });
+    flags.forEach(function (f) { shown[f.a] = 1; html += '<label class="chk"><input type="checkbox" name="flag:' + f.k + '"' + (a[f.a] === f.v ? ' checked' : '') + '> ' + esc(f.label) + '</label>'; });
     var tn = tipName(a), tip = !tn ? '' : /\.(html|safe)(\.|$)/.test(tn) ? null : tipText(a[tn]);
-    if (!/^X-/.test(el.tagName) && tip != null) { if (tn) shown[tn] = 1; html += field('tip', 'Tooltip', tip) + '<small class="hint">Shown when the pointer rests on it.</small>'; }
+    if (!/^X-/.test(el.tagName) && tip != null) { if (tn) shown[tn] = 1; html += field('tip', 'Tooltip', tip, null, 'Shown when the pointer rests on it'); }
     var rest = Object.keys(a).filter(function (n) { return !shown[n] && !RUNTIME.test(n); });
     var plain = rest.filter(function (n) { return !CODE.test(n); }), code = rest.filter(function (n) { return CODE.test(n); });
-    html += (k || tn || tip != null ? '<hr class="gap">' : '') +
+    html += (k || flags.length || tn || tip != null ? '<hr class="gap">' : '') +
       plain.map(function (n) { return '<div class="arow">' + field('a:' + n, n, a[n]) + btn('attr-rm', svg('close', 12), 'Remove ' + n, n) + '</div>'; }).join('') +
       '<div class="addattr"><input type="text" name="newname" placeholder="Name" spellcheck="false" autocomplete="off"><input type="text" name="newval" placeholder="Value" spellcheck="false" autocomplete="off"><button data-act="attr-add" class="ghost">Add</button></div>';
     if (code.length) html += '<div class="grp">Set by the page</div><div class="ro">' + esc(code.map(codeName).filter(function (v, i, l) { return l.indexOf(v) === i; }).join(', ')) + '</div><small class="hint">Ask your AI to change these.</small>';
-    return html + '<div class="acts"><span class="grow"></span><button data-act="pop-cancel" class="ghost">Cancel</button><button data-act="pop-save" class="primary">Save</button></div></div>';
+    return html + '</div>';
   }
+  // Attributes Manifest's styles respond to, as plain switches.
+  var JOINS = 'BUTTON,INPUT,SELECT,TEXTAREA,A,LABEL';
+  var FLAGS = [
+    { k: 'group', a: 'role', v: 'group', label: 'Join the items inside into one group', when: function (el) { return /^(DIV|SPAN|FIELDSET|MENU|NAV|P)$/.test(el.tagName) && Array.prototype.filter.call(el.children, function (c) { return JOINS.indexOf(c.tagName) >= 0 || c.getAttribute('role') === 'button'; }).length >= 2; } },
+    { k: 'button', a: 'role', v: 'button', label: 'Looks like a button', when: function (el) { return /^(A|LABEL|SPAN|DIV|SUMMARY)$/.test(el.tagName); } },
+    { k: 'switch', a: 'role', v: 'switch', label: 'Show as a switch', when: function (el) { return el.tagName === 'INPUT' && el.type === 'checkbox'; } },
+    { k: 'disabled', a: 'disabled', v: '', label: 'Disabled', when: function (el) { return /^(BUTTON|INPUT|SELECT|TEXTAREA|FIELDSET)$/.test(el.tagName); } }
+  ];
   function afterSettings() {
     var st = popState; if (!st || kindOf(st.el) !== 'image') return;
     panel.querySelector('.thumb').src = st.url || st.el.currentSrc || st.el.src;
@@ -1417,17 +1480,20 @@
     st.url = URL.createObjectURL(file);
     st.el.removeAttribute('srcset'); st.el.src = st.url;
     delete st.set.src;
-    showTab('settings', '[name=folder]');
+    var th = panel.querySelector('.thumb'); if (th) th.src = st.url;
+    uploadImage(st);
   }
   function popInput(e) {
     var t = e.target;
     if (t.name === 'q') { if (panelTab === 'add') fillAdd(t.value); else fillStyles(t.value); return; }
+    if (t.name === 'linkurl') { if (linking && !linking.touched) linkBlank(chip.querySelector('[data-act=link-blank]'), external(t.value.trim())); return; }
     var st = popState; if (!st) return;
     if (t.name === 'href' || t.name === 'alt') liveSet(t.name, t.value);
     else if (t.name === 'tip') { var tn = tipName(st.orig) || 'x-tooltip'; liveSet(tn, t.value.trim() ? tipValue(t.value) : null); }
     else if (t.name === 'blank') liveSet('target', t.checked ? '_blank' : st.orig.target === '_blank' ? null : st.orig.target == null ? null : st.orig.target);
     else if (t.name === 'src') { if (st.orig.srcset != null) liveSet('srcset', null); liveSet('src', t.value); }
     else if (t.name && t.name.indexOf('a:') === 0) liveSet(t.name.slice(2), t.value);
+    else if (t.name && t.name.indexOf('flag:') === 0) { var fl = FLAGS.filter(function (f) { return f.k === t.name.slice(5); })[0]; if (fl) liveSet(fl.a, t.checked ? fl.v : null); }
     else if (t.name === 'folder') { st.folder = t.value; panel.querySelector('.nf').hidden = t.value !== ''; if (!t.value) panel.querySelector('[name=newfolder]').focus(); }
   }
   // Tooltips are saved as one quoted string, so the page shows them and never runs them.
@@ -1441,14 +1507,14 @@
   // What a directive does, in plain words.
   function codeName(n) {
     var d = n.replace(/^@/, 'x-on:').replace(/^:/, 'x-bind:').split(/[:.]/)[0];
-    return { 'x-text': 'Text from data', 'x-html': 'Content from data', 'x-markdown': 'Content from data', 'x-for': 'Repeats for a list', 'x-if': 'Shown when something is true', 'x-show': 'Shown when something is true', 'x-route': 'Shown on certain pages', 'x-on': 'Reacts to clicks or typing', 'x-bind': 'Values from data', 'x-model': 'Linked to data', 'x-data': 'Holds its own data', 'x-icon': 'Icon', 'x-dropdown': 'Opens a menu', 'x-toast': 'Shows a message', 'x-init': 'Runs when it appears' }[d] || 'Behavior';
+    return { 'x-text': 'Text from data', 'x-html': 'Content from data', 'x-markdown': 'Content from data', 'x-for': 'Repeats for a list', 'x-if': 'Shown when something is true', 'x-show': 'Shown when something is true', 'x-route': 'Shown on certain pages', 'x-on': 'Reacts to clicks or typing', 'x-bind': 'Values from data', 'x-model': 'Linked to data', 'x-data': 'Holds its own data', 'x-icon': 'Icon', 'x-dropdown': 'Opens a menu', 'x-toast': 'Shows a message', 'x-init': 'Runs when it appears' }[d] || 'Behaviour';
   }
   var ATTR_NAME = /^[a-zA-Z_][\w.-]*(:[\w.-]+)?$/;
   function addAttr() {
     var n = panel.querySelector('[name=newname]').value.trim(), v = panel.querySelector('[name=newval]').value;
     if (!n) { panel.querySelector('[name=newname]').focus(); return; }
     if (!ATTR_NAME.test(n) || CODE.test(n) || /^on/i.test(n) || n.toLowerCase() === 'class') { toast(/^on/i.test(n) || CODE.test(n) ? 'Scripts and code can\'t be added here. Ask in chat.' : n.toLowerCase() === 'class' ? 'Use the Styles tab for classes.' : 'That isn\'t a valid attribute name.', true); return; }
-    liveSet(n.toLowerCase(), v);
+    liveSet(n.toLowerCase(), v); commitPop();
     showTab('settings', '[name=newname]');
   }
   function closePop(revert) {
@@ -1457,32 +1523,62 @@
     if (revert) { var back = {}; Object.keys(attrsOf(st.el)).concat(Object.keys(st.orig)).forEach(function (n) { if (!RUNTIME.test(n)) back[n] = n in st.orig ? st.orig[n] : null; }); setAttrs(st.el, back); }
     if (st.url) setTimeout(function () { URL.revokeObjectURL(st.url); }, 5000);
   }
+  // Attribute changes save as they're made: each field on change, Enter or leaving it.
+  function commitPop() {
+    var st = popState; if (!st) return;
+    var set = st.set; st.set = {};
+    if (!Object.keys(set).length) return;
+    if ('href' in set && !String(set.href).trim()) { st.set = set; toast('Add an address for the link.', true); return; }
+    st.orig = attrsOf(st.el);
+    queuePop(st, function () {
+      if (st.failed) { var back = {}; Object.keys(set).forEach(function (n) { back[n] = n in st.ident.match ? st.ident.match[n] : null; }); setAttrs(st.el, back); return; }
+      return saveAttrs(st.el, st.ident, set).then(function (ok) { if (ok) savedPop(st, set); else st.failed = true; });
+    });
+  }
+  // One save at a time per panel, each matching the source as the last one left it; after a failure the queued ones are dropped.
+  function queuePop(st, fn) {
+    st.queued = (st.queued || 0) + 1;
+    st.pending = (st.pending || Promise.resolve()).then(fn).catch(function () { st.failed = true; }).then(function () {
+      if (--st.queued) return;
+      if (st.failed) { st.failed = false; st.orig = Object.assign({}, st.ident.match); }
+    });
+  }
+  function savedPop(st, set) {
+    var m = Object.assign({}, st.ident.match);
+    Object.keys(set).forEach(function (n) { if (set[n] == null) delete m[n]; else m[n] = set[n]; });
+    st.ident = Object.assign({}, st.ident, { match: m });
+  }
+  // A chosen image uploads straight away, to the folder picked (else the old image's, else assets).
+  function uploadImage(st) {
+    var v = function (n) { var i = panel.querySelector('[name=' + n + ']'); return i ? i.value : null; }, sel0 = v('folder');
+    var folder = st.folder != null ? st.folder : sel0;
+    if (folder === '') folder = v('newfolder') || '';
+    else if (folder == null) { try { var u = new URL(st.orig.src || '', location.href); folder = u.origin === location.origin ? decodeURIComponent(u.pathname).replace(/^\/+/, '').split('/').slice(0, -1).join('/') : ''; } catch (e) { folder = ''; } folder = folder || 'assets'; }
+    folder = String(folder).trim().replace(/^\/+|\/+$/g, '');
+    var file = st.file, back = function () { st.file = null; setAttrs(st.el, { src: st.ident.match.src == null ? null : st.ident.match.src, srcset: st.ident.match.srcset == null ? null : st.ident.match.srcset }); var th = panel.querySelector('.thumb'); if (th && popState === st) th.src = st.el.currentSrc || st.el.src; };
+    if (!folder) { back(); toast('Name the new folder first.', true); var nf = panel.querySelector('[name=newfolder]'); if (nf) nf.focus(); return; }
+    store('folder', folder);
+    queuePop(st, function () {
+      return fetch('/__edit/upload', { method: 'POST', headers: { 'X-Manifest-Edit': token, 'X-File-Name': encodeURIComponent(file.name), 'X-Folder': encodeURIComponent(folder) }, body: file })
+        .then(function (r) { if (r.status === 403) throw new Error('stale'); return r.json(); }, function () { throw new Error('down'); })
+        .then(function (r) {
+          if (r.status !== 'ok') throw new Error(r.reason);
+          var set = { src: srcLike(st.ident.match.src, r.path.split('/').map(encodeURIComponent).join('/')) };
+          if (st.ident.match.srcset != null) set.srcset = null;
+          st.el.setAttribute('src', set.src);
+          return saveAttrs(st.el, st.ident, set).then(function (ok) { st.file = null; if (ok) { savedPop(st, set); if (popState === st) st.orig = Object.assign({}, st.ident.match); } else back(); });
+        })
+        .catch(function (e) { back(); toast(e.message === 'stale' || e.message === 'down' ? serverError(e) : 'Not saved: ' + e.message, true); });
+    });
+  }
   // A new image's address, written the way the old one was: root-relative unless it was relative.
   function srcLike(old, rel) { return old && !/^(\/|[a-z][\w+.-]*:)/i.test(old) ? rel : '/' + rel; }
   function savePop() {
     var st = popState; if (!st) return true;
-    var set = Object.assign({}, st.set), v = function (n) { var i = panel.querySelector('[name=' + n + ']'); return i ? i.value : ''; };
+    var set = Object.assign({}, st.set);
     if ('href' in set && !String(set.href).trim()) { toast('Add an address for the link.', true); return false; }
-    if (st.file) {
-      var folder = (st.folder != null ? st.folder : v('folder')) || v('newfolder');
-      folder = String(folder || '').trim().replace(/^\/+|\/+$/g, '');
-      if (!folder) { toast('Choose a folder for the image.', true); return false; }
-      closePop(false);
-      store('folder', folder);
-      fetch('/__edit/upload', { method: 'POST', headers: { 'X-Manifest-Edit': token, 'X-File-Name': encodeURIComponent(st.file.name), 'X-Folder': encodeURIComponent(folder) }, body: st.file })
-        .then(function (r) { if (r.status === 403) throw new Error('stale'); return r.json(); }, function () { throw new Error('down'); })
-        .then(function (r) {
-          if (r.status !== 'ok') throw new Error(r.reason);
-          set.src = srcLike(st.orig.src, r.path.split('/').map(encodeURIComponent).join('/'));
-          if (st.orig.srcset != null) set.srcset = null;
-          st.el.setAttribute('src', set.src);
-          return saveAttrs(st.el, st.ident, set);
-        })
-        .catch(function (e) { setAttrs(st.el, { src: st.orig.src == null ? null : st.orig.src, srcset: st.orig.srcset == null ? null : st.orig.srcset }); toast(e.message === 'stale' || e.message === 'down' ? serverError(e) : 'Not saved: ' + e.message, true); });
-      return true;
-    }
     closePop(false);
-    if (Object.keys(set).length) saveAttrs(st.el, st.ident, set);
+    if (Object.keys(set).length) queuePop(st, function () { return st.failed ? null : saveAttrs(st.el, st.ident, set); });
     return true;
   }
 
@@ -1519,16 +1615,17 @@
     else if (act === 'make') { var n = panel.querySelector('[name=cname]').value.trim(); structure('component', el, { name: n }); }
     else if (/^(duplicate|copy|cut|paste|up|down|detach|delete)$/.test(act)) structure(act, el);
     else if (act === 'cls') { var q = panel.querySelector('[name=q]'); if (!b.classList.contains('tag') && q) q.value = ''; toggleClass(v); if (q) q.focus(); }
-    else if (act === 'attr-rm') { liveSet(v, null); showTab('settings'); }
+    else if (act === 'attr-rm') { liveSet(v, null); commitPop(); showTab('settings'); }
     else if (act === 'attr-add') addAttr();
-    else if (act === 'pop-save') { if (savePop()) closePanel(); }
-    else if (act === 'pop-cancel') closePanel(true);
     else if (act === 'pop-choose') panel.querySelector('[name=file]').click();
     else if (act === 'pop-test') { var h = panel.querySelector('[name=href]').value.trim(); if (h) window.open(h, '_blank', 'noopener'); }
   }
 
   // Theme: the theme stylesheet's custom properties, light and dark, edited in place (the page restyles without a reload).
-  var themeData = null, TGROUPS = [['Colors', /^--color-/], ['Fonts', /^--font-/], ['Sizes and spacing', /^--(spacing|radius|container|text)(-|$)/], ['Shadows', /^--shadow(-|$)/]];
+  var themeData = null, TGROUPS = [['Colours', /^--color-/, 'Each colour has a light and a dark mode swatch. Click one to pick its colour, or type a value.'], ['Fonts', /^--font-/], ['Sizes and spacing', /^--(spacing|radius|container|text)(-|$)/], ['Shadows', /^--shadow(-|$)/]];
+  // Manifest's own settings too specific to show here.
+  var THEME_SKIP = /^--(icon-.*|spacing-(popover-offset|resize-handle|viewport-padding)|tooltip-hover-delay)$/;
+  var SIZE_NAME = { '2xs': 'Tiniest', xs: 'Tiny', sm: 'Small', md: 'Medium', lg: 'Large', xl: 'Extra large', '2xl': 'Huge' };
   function openTheme() {
     openMenu(false); hideToast();
     post('/__edit/theme', {}).then(function (r) {
@@ -1540,11 +1637,11 @@
   }
   function preview(name, value) {
     var v = esc(value);
-    if (/^--color-/.test(name)) return '<button class="sw" data-act="swatch" data-v="' + esc(name) + '" title="Pick a color" style="background:' + v + '"></button>';
+    if (/^--color-/.test(name)) return '<button class="sw" data-act="swatch" data-v="' + esc(name) + '" title="Pick a colour" style="background:' + v + '"></button>';
     if (/^--shadow/.test(name)) return '<span class="sw flat" style="background:var(--inv);box-shadow:' + v + '"></span>';
     if (/^--radius/.test(name)) return '<span class="sw flat" style="border-radius:' + v + ';border:2px solid var(--mute);box-shadow:none"></span>';
     if (/^--font-/.test(name)) return '<span class="sw flat" style="display:grid;place-items:center;box-shadow:none;font-family:' + v + '">Aa</span>';
-    return '<span></span>';
+    return '';
   }
   // A theme value with the theme's own variables filled in, as light or dark mode would show it.
   function resolved(value, scope, depth) {
@@ -1559,27 +1656,29 @@
       return '<button class="sw' + (same ? ' same' : '') + '" data-act="swatch" data-v="' + esc(v.name) + '" data-sc="' + scope + '" aria-pressed="' + (!!picked && sc === scope) + '" title="' + (scope === 'dark' ? 'Dark mode' : 'Light mode') + ': ' + esc(shown) + (same ? (scope === 'dark' ? ' (same as light)' : ' (not set)') : '') + '" style="background:' + esc(resolved(shown, scope)) + '"></button>';
     };
     var val = (sc === 'dark' ? (v.dark != null ? v.dark : v.light) : v.light != null ? v.light : '') || '';
-    return '<div class="trow c" data-n="' + esc(v.name) + '">' + both('light') + both('dark') + '<span title="' + esc(v.name) + '">' + esc(themeLabel(v.name)) + '</span><input type="text" name="t:' + esc(v.name) + '" data-sc="' + sc + '" value="' + esc(val) + '" aria-label="' + esc(themeLabel(v.name)) + (sc === 'dark' ? ' in dark mode' : '') + '" spellcheck="false" autocomplete="off" list="pe-colors"></div>';
+    return '<div class="trow c" data-n="' + esc(v.name) + '">' + both('light') + both('dark') + '<span title="' + esc(v.name) + '">' + esc(themeLabel(v.name)) + '</span><input type="text" name="t:' + esc(v.name) + '" data-sc="' + sc + '" value="' + esc(val) + '" aria-label="' + esc(themeLabel(v.name)) + (sc === 'dark' ? ' in dark mode' : '') + '" spellcheck="false" autocomplete="off"></div>';
   }
-  function themeLabel(name) { return nice(name.replace(/^--(color|font|shadow)-/, '').replace(/^--/, '')); }
+  function themeLabel(name) {
+    var m = name.match(/^--shadow-(.+)$/); if (m && SIZE_NAME[m[1]]) return SIZE_NAME[m[1]];
+    return nice(name.replace(/^--(color|font|shadow|spacing)-/, '').replace(/^--/, ''));
+  }
   function fillTheme() {
     var d = themeData; if (!d) return;
-    var used = {}, vars = d.vars.filter(function (v) { return !/^--icon-/.test(v.name) && (v.light != null || v.dark != null); });
-    var colors = themeVars().filter(function (v) { return /^--color-/.test(v); }).map(function (v) { return 'var(' + v + ')'; });
+    var used = {}, vars = d.vars.filter(function (v) { return !THEME_SKIP.test(v.name) && (v.light != null || v.dark != null); });
     var row = function (v) {
       used[v.name] = 1;
       if (/^--color-/.test(v.name)) return colorRow(v, 'light');
-      var one = function (scope) { return '<div class="trow">' + preview(v.name, resolved(v[scope], scope)) + '<span title="' + esc(v.name) + '">' + esc(themeLabel(v.name)) + (scope === 'dark' ? ' (dark mode)' : '') + '</span><input type="text" name="t:' + esc(v.name) + '" data-sc="' + scope + '" value="' + esc(v[scope]) + '" spellcheck="false" autocomplete="off"></div>'; };
+      var one = function (scope) { var pv = preview(v.name, resolved(v[scope], scope)); return '<div class="trow' + (pv ? '' : ' np') + '">' + pv + '<span title="' + esc(v.name) + '">' + esc(themeLabel(v.name)) + (scope === 'dark' ? ' (dark mode)' : '') + '</span><input type="text" name="t:' + esc(v.name) + '" data-sc="' + scope + '" value="' + esc(v[scope]) + '" spellcheck="false" autocomplete="off"></div>'; };
       return (v.light != null ? one('light') : '') + (v.dark != null ? one('dark') : '');
     };
-    var body = TGROUPS.map(function (g) { var vs = vars.filter(function (v) { return g[1].test(v.name); }); return vs.length ? '<h4>' + g[0] + '</h4>' + vs.map(row).join('') : ''; }).join('');
+    var title = function (g) { return '<h4' + (g[2] ? ' title="' + esc(g[2]) + '"' : '') + '>' + g[0] + '</h4>'; };
+    var body = TGROUPS.map(function (g) { var vs = vars.filter(function (v) { return g[1].test(v.name); }); return vs.length ? title(g) + vs.map(row).join('') : ''; }).join('');
     var rest = vars.filter(function (v) { return !used[v.name]; });
     if (rest.length) body += '<h4>Other</h4>' + rest.map(row).join('');
     themeDlg.innerHTML = '<div class="dlg"><div class="head">' + LOGO + '<strong>Theme</strong><span class="grow"></span>' +
-      '<button data-act="close" aria-label="Close" title="Close (Esc)">' + svg('close', 15) + '</button></div><div class="body">' +
-      '<p class="note tnote">Each color has a light and a dark mode swatch. Click one to pick its color or type a value.</p>' + body +
-      '<datalist id="pe-colors">' + colors.map(function (c) { return '<option value="' + esc(c) + '">'; }).join('') + '</datalist>' +
-      '<p class="note tstat">Changes save to ' + esc(d.file) + ' as you make them.</p><input type="color" name="picker" class="pk" tabindex="-1" aria-hidden="true"></div></div>';
+      '<button data-act="tfile" class="txt" title="' + esc(d.file) + '">Open theme file</button>' +
+      '<button data-act="close" aria-label="Close" title="Close (' + THEME_KEY + ')">' + svg('close', 15) + '</button></div><div class="body">' + body +
+      '<p class="note tstat" hidden></p><input type="color" name="picker" class="pk" tabindex="-1" aria-hidden="true"></div></div>';
   }
   function hex(c) { var m = rgba(c); return m ? '#' + [m[0], m[1], m[2]].map(function (n) { return ('0' + n.toString(16)).slice(-2); }).join('') : '#000000'; }
   function pickColor(b) {
@@ -1601,6 +1700,23 @@
     if (t.name === 'picker') t = themeField(t._for, t._sc);
     if (t && t.name && t.name.indexOf('t:') === 0) saveTheme(t.name.slice(2), t.value.trim(), t);
   }
+  // Arrow keys step a number, keeping its unit: 0.5rem → 0.625rem; a calc's multiplier steps by halves.
+  function nudge(input, dir, big) {
+    var v = input.value.trim(), m = v.match(/^(-?\d*\.?\d+)([a-z%]*)$/i), mul = !m && v.match(/^(.*\*\s*)(-?\d*\.?\d+)(\s*\))$/);
+    if (!m && !mul) return false;
+    var num = m ? m[1] : mul[2], n = parseFloat(num), u = m ? m[2].toLowerCase() : '';
+    var st = mul ? (big ? 1 : 0.5) : /^(rem|em)$/.test(u) ? (big || Math.abs(n) >= 10 ? 1 : 0.125) : u === 's' ? (big ? 0.5 : 0.05) : u === 'ms' ? (big ? 100 : 10) : u === '' && /\./.test(num) ? (big ? 1 : 0.1) : (big ? 10 : 1);
+    var dec = Math.max((num.split('.')[1] || '').length, (String(st).split('.')[1] || '').length), next = String(+(n + dir * st).toFixed(dec));
+    input.value = m ? next + m[2] : mul[1] + next + mul[3];
+    return true;
+  }
+  function themeKey(e) {
+    var t = e.composedPath()[0];
+    if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || !t || !t.name || t.name.indexOf('t:') !== 0 || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!nudge(t, e.key === 'ArrowUp' ? 1 : -1, e.shiftKey)) return;
+    e.preventDefault();
+    clearTimeout(t._save); t._save = setTimeout(function () { saveTheme(t.name.slice(2), t.value.trim(), t); }, 250);
+  }
   function themeVar(name) { return themeData && themeData.vars.filter(function (v) { return v.name === name; })[0]; }
   function setTheme(name, scope, value) {
     return post('/__edit/theme', { op: 'set', name: name, scope: scope, value: value }).then(function (r) {
@@ -1608,7 +1724,7 @@
       return r;
     });
   }
-  function themeNote(msg, err) { var n = themeDlg.querySelector('.tstat'); if (n) { n.textContent = msg; n.style.color = err ? 'var(--err)' : ''; } }
+  function themeNote(msg) { var n = themeDlg.querySelector('.tstat'); if (n) { n.textContent = msg; n.hidden = !msg; n.style.color = 'var(--err)'; } }
   function saveTheme(name, value, input) {
     var scope = (input && input.getAttribute('data-sc')) || 'light', v = themeVar(name), old = v ? v[scope] : null;
     if (value === old || old == null && scope === 'dark' && v && value === v.light) return;
@@ -1618,10 +1734,10 @@
         var row = input && input.closest('.trow');
         if (row && !row.parentNode) row = themeDlg.querySelector('.trow.c[data-n="' + name + '"]');
         if (row && row.classList.contains('c')) row.outerHTML = colorRow(themeVar(name), scope, scope === 'dark');
-        else if (input) { var sw = swatchOf(input); if (sw.tagName !== 'SPAN' || sw.className) sw.outerHTML = preview(name, resolved(value, scope)); }
-        themeNote('Saved ' + nice(name.replace(/^--(color|font|shadow)-/, '').replace(/^--/, '')).toLowerCase() + ' to ' + r.file + '.');
-      } else if (r.status !== 'noop') { if (input) input.value = old != null ? old : v.light; themeNote(r.reason || 'Not saved.', true); }
-    }, function (e) { if (input) input.value = old != null ? old : v.light; themeNote(serverError(e), true); });
+        else if (input) { var sw = swatchOf(input); if (sw.classList.contains('sw')) sw.outerHTML = preview(name, resolved(value, scope)); }
+        themeNote('');
+      } else if (r.status !== 'noop') { if (input) input.value = old != null ? old : v.light; themeNote(r.reason || 'Not saved.'); }
+    }, function (e) { if (input) input.value = old != null ? old : v.light; themeNote(serverError(e)); });
   }
 
   function setMode(on) {
@@ -1631,9 +1747,19 @@
     session('mode', on);
     render();
   }
+  var planRetry = false;
+  var PINS = [['top', 'Top', 'pinTop'], ['left', 'Left', 'pinLeft'], ['bottom', 'Bottom', 'pinBottom'], ['right', 'Right', 'pinRight']], pin = 'bottom';
+  function setPin(v) { pin = PINS.some(function (k) { return k[0] === v; }) ? v : 'bottom'; host.setAttribute('data-pin', pin); store('pin', pin === 'bottom' ? null : pin); placePanel(); }
+  // What Free hosting adds to every page, shown here too so the preview matches.
+  function badge() {
+    var b = root.querySelector('.badge'), on = !!(info && info.plan === 'free');
+    if (on && !b) { root.querySelector('.ui.wrap').insertAdjacentHTML('afterend', '<a class="ui badge" href="https://manifestx.dev/?ref=badge" target="_blank" rel="noopener" title="Shown on Free plan pages. Pro removes it.">' + svg('wand', 14) + '<span>Made with <strong>Manifest</strong></span></a>'); }
+    else if (!on && b) b.remove();
+  }
   function setHidden(h) { barHidden = h; place(); store('hidden', h); if (h) setMode(false); else toast('Tap ' + OPT + ' to switch preview and edit.'); }
 
   build();
+  setPin(store('pin'));
   loadInfo();
   barHidden = !!store('hidden'); place();
   var saved = session('mode');
@@ -1649,6 +1775,7 @@
   function typingIn(t) { return t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)); }
 
   document.addEventListener('keydown', function (e) {
+    if (!barHidden && !help.open && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === 'KeyT' && (themeDlg.open || !typingIn(e.composedPath()[0]))) { e.preventDefault(); e.stopPropagation(); altDown = 0; if (themeDlg.open) themeDlg.close(); else openTheme(); return; }
     if (help.open || themeDlg.open) return;
     var inner = e.composedPath()[0];
     if (e.target === host && inner && inner.name === 'linkurl') {
@@ -1663,7 +1790,7 @@
         if (inner.name === 'q') { var first = panel.querySelector('.list .it,.list .tile'); if (first && inner.value.trim()) first.click(); }
         else if (inner.name === 'cname') panelAct('make', inner);
         else if (inner.name === 'newname' || inner.name === 'newval') addAttr();
-        else if (savePop()) closePanel();
+        else if (inner.closest && inner.closest('.panel')) commitPop();
       }
       else if (e.key === 'ArrowDown' && inner.name === 'q') { e.preventDefault(); panelMove(1); }
       else if (e.key === 'Backspace' && inner.name === 'q' && !inner.value && panelEl && panelTab === 'styles') { var have = classesOf(panelEl); if (have.length) { e.preventDefault(); toggleClass(have[have.length - 1]); } }

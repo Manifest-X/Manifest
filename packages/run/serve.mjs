@@ -382,21 +382,24 @@ function projectInfo(manifest = {}) {
   try { for (const f of readdirSync(join(root, 'components'))) if (f.endsWith('.html') && NEW_COMPONENT.test(basename(f, '.html'))) names.add(basename(f, '.html')); } catch { }
   if (names.size) out.components = [...names].sort();
   const el = elementCatalog();
-  out.elements = { groups: el.groups, items: el.items.map(m => ({ key: m.key, name: m.name, group: m.group, icon: m.icon, holds: m.holds, ...catalogShape(m.markup) })) };
+  out.elements = { groups: el.groups, items: el.items.map(m => ({ key: m.key, name: m.name, group: m.group, icon: m.icon, holds: m.holds })) };
   const field = (text, name) => { const m = text.match(new RegExp('^\\s*[-*]\\s*\\*\\*' + name + ':\\*\\*\\s*(.+?)\\s*$', 'mi')); return m ? m[1].replace(/^[`<]+|[`>]+$/g, '') : ''; };
   const url = (v) => { try { const u = new URL(v); return /^https?:$/.test(u.protocol) ? u.href : ''; } catch { return ''; } };
   for (const f of ['CLAUDE.md', 'AGENTS.md']) {
     let text; try { text = readFileSync(join(root, f), 'utf8'); } catch { continue; }
     const block = text.match(/<!-- manifest:project -->([\s\S]*?)<!-- \/manifest:project -->/);
     if (block) text = block[1];
-    const hosting = field(text, 'Hosting'), id = field(text, 'Project id');
+    const hosting = field(text, 'Hosting'), id = field(text, 'Project id'), name = field(text, 'Name');
     if (HOSTINGS.includes(hosting)) out.hosting = hosting;
+    if (name && name.length <= 120) out.name = name;
     if (/^[\w-]{1,64}$/.test(id)) out.project = id;
     const staging = url(field(text, 'Staging URL')), live = url(field(text, 'Production URL'));
     if (staging) out.staging = staging;
     if (live) out.live = live;
-    if (out.hosting || out.project || staging || live) break;
+    if (out.hosting || out.project || staging || live || out.name) break;
   }
+  if (!out.name) { try { const n = (manifest.name || '').trim(); if (n && n.length <= 120) out.name = n; } catch { } }
+  if (!out.name) out.name = basename(root);
   if (!out.project) try {
     const servers = JSON.parse(readFileSync(join(root, '.mcp.json'), 'utf8')).mcpServers || {};
     for (const s of Object.values(servers)) {
@@ -405,6 +408,30 @@ function projectInfo(manifest = {}) {
     }
   } catch { }
   return out;
+}
+// The plan, read from the hosted site itself: Manifest hosting adds the badge's script to Free pages only.
+const planCache = new Map();
+// Answers from the cache straight away; a miss starts the check and says so (the bar asks again shortly).
+function hostedPlan(info) {
+  if (process.env.MNFST_PLAN_CHECK === '0' || info.hosting !== 'Manifest managed') return {};
+  const url = info.staging || info.live; if (!url) return {};
+  const hit = planCache.get(url);
+  if (hit && (hit.busy || Date.now() - hit.at < 300000)) return hit.busy ? { pending: true } : { plan: hit.plan };
+  planCache.set(url, { busy: true });
+  (async () => {
+    let plan = null;
+    try {
+      const r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(4000), headers: { 'User-Agent': 'mnfst-run' } });
+      if (r.ok && /text\/html/.test(r.headers.get('content-type') || '')) plan = /<script[^>]+src="\/__mnfst\/badge\.js"/.test(await r.text()) ? 'free' : 'pro';
+    } catch { }
+    planCache.set(url, { at: Date.now(), plan });
+  })();
+  return { pending: true };
+}
+function revealRoot() {
+  const [cmd, args] = process.platform === 'darwin' ? ['open', [root]] : process.platform === 'win32' ? ['explorer', [root]] : ['xdg-open', [root]];
+  try { const c = spawn(cmd, args, { detached: true, stdio: 'ignore' }); c.on('error', () => { }); c.unref(); return { status: 'ok' }; }
+  catch (e) { return { status: 'error', reason: `Couldn't open the folder: ${e.message}` }; }
 }
 const PREVIEW_EDIT_SCRIPT = `<script src="/__mnfst_preview_edit__.js" data-token="${PREVIEW_EDIT_TOKEN}" defer>\x3c/script>`;
 
@@ -1818,6 +1845,13 @@ function malformedText(p, needAfter) {
   if (needAfter && p.before.length !== p.after.length) return 'Only text changes can be saved here, not formatting.';
   return null;
 }
+// Of several look-alikes, the one in the file the element was rendered from (its component, else the page).
+function pickScoped(found, p) {
+  if (typeof p.scope !== 'string' || !Number.isInteger(p.snth) || !Number.isInteger(p.scount)) return null;
+  const page = servedFile(p.page), pf = page && canonical(page);
+  const mine = found.filter(m => p.scope ? m.file !== pf && basename(m.file, '.html') === p.scope : m.file === pf);
+  return mine.length && mine.length === p.scount && mine[p.snth] ? mine[p.snth] : null;
+}
 // Source elements in the page or a component file whose text runs match the clicked element's.
 function structuralMatch(p, manifest) {
   const want = runKey(p.before), matches = [];
@@ -1834,6 +1868,7 @@ function structuralMatch(p, manifest) {
   }
   if (!matches.length) return null;
   if (matches.length === 1) return { match: matches[0] };
+  const scoped = pickScoped(matches, p); if (scoped) return { match: scoped };
   const oneFile = matches.every(x => x.file === matches[0].file);
   if (!oneFile || matches.length !== p.count || !Number.isInteger(p.nth) || !matches[p.nth]) return { error: `This text appears ${matches.length} times in the source, so it can't be told apart. Ask your AI to make this change.` };
   return { match: matches[p.nth] };
@@ -1999,6 +2034,7 @@ function findElement(p, manifest) {
   }
   if (!found.length) return null;
   if (found.length === 1) return { match: found[0] };
+  const scoped = pickScoped(found, p); if (scoped) return { match: scoped };
   if (found.every(m => m.file === found[0].file) && found.length === p.count && Number.isInteger(p.nth) && found[p.nth]) return { match: found[p.nth] };
   return { error: `This element appears ${found.length} times in the source, so it can't be told apart. Ask your AI to make this change.` };
 }
@@ -2156,12 +2192,6 @@ function moveText(html, r, ins) {
 let ELEMENT_CATALOG = null;
 const elementCatalog = () => ELEMENT_CATALOG || (ELEMENT_CATALOG = JSON.parse(readFileSync(new URL('./preview-edit-elements.json', import.meta.url), 'utf8')));
 function freshId(html, base) { for (;;) { const id = base + '-' + randomBytes(2).toString('hex'); if (!html.includes(id)) return id; } }
-// What marks a page element as one of the catalog's: its tag, classes, and telling attributes.
-function catalogShape(markup) {
-  const open = (markup.match(/^<[^>]*>/) || [''])[0], t = scanTag(open), want = {};
-  for (const a of (t && t.attrs) || []) if (/^x-/.test(a.lower)) want[a.lower.split('.')[0]] = null; else if (a.lower === 'type' || a.lower === 'role') want[a.lower] = a.value;
-  return { tag: t ? t.tag.toLowerCase() : '', cls: (attrOf(open, 'class') || '').split(/\s+/).filter(c => c && !/[-:]\d|^(gap|grid-cols|size|p|m|w|h)-/.test(c)), want };
-}
 // The markup for a catalog element; inner (an element's own content, when replacing it) fills its text.
 function catalogMarkup(p, html, inner) {
   const m = typeof p.element === 'string' && elementCatalog().items.find(x => x.key === p.element); if (!m) return null;
@@ -3149,7 +3179,7 @@ const server = createServer((req, res) => {
     return;
   }
 
-  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/restore' || urlPath === '/__edit/theme') {
+  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/restore' || urlPath === '/__edit/theme' || urlPath === '/__edit/reveal') {
     if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
@@ -3159,7 +3189,14 @@ const server = createServer((req, res) => {
       let out;
       try {
         let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch { }
-        if (urlPath === '/__edit/project') { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(projectInfo(manifest))); return; }
+        if (urlPath === '/__edit/project') {
+          const info = projectInfo(manifest);
+          const hp = hostedPlan(info);
+          if (hp.plan) info.plan = hp.plan;
+          if (hp.pending) info.planPending = true;
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(info)); return;
+        }
+        if (urlPath === '/__edit/reveal') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(revealRoot())); return; }
         const body = JSON.parse(raw);
         if (urlPath === '/__edit/open') {
           const reply = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
