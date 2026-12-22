@@ -54,6 +54,22 @@ describe('render-only view-transition opt-out', () => {
     expect(stripRenderViewTransitionOverrides('<html data-no-view-transitions-x="">')).toBe('<html data-no-view-transitions-x="">')
   })
 
+  it('only strips the attribute, never the same text inside another value', () => {
+    const tag = `<html lang="en" class="a data-no-view-transitions b" title='x data-no-view-transitions=""' data-no-view-transitions="">`
+    expect(stripRenderViewTransitionOverrides(tag + '</html>'))
+      .toBe(`<html lang="en" class="a data-no-view-transitions b" title='x data-no-view-transitions=""'></html>`)
+    const quoted = '<html class="a data-no-view-transitions b"><head></head></html>'
+    expect(stripRenderViewTransitionOverrides(quoted)).toBe(quoted)
+  })
+
+  it('only strips styles marked exactly data-render-vt', () => {
+    const own = '<head><style data-render-vt-theme="">@view-transition { navigation: none }</style><style data-render-vtx>p{}</style></head>'
+    expect(stripRenderViewTransitionOverrides(own)).toBe(own)
+    for (const style of ['<style data-render-vt>a{}</style>', '<style data-render-vt="">a{}</style>', '<style media="all" data-render-vt="" >a{}</style>']) {
+      expect(stripRenderViewTransitionOverrides(`<head>${style}</head>`)).toBe('<head></head>')
+    }
+  })
+
   it('renderRouteDom marks its style and strips both from the serialized snapshot', () => {
     expect(pageSrc).toMatch(/setAttribute\('data-render-vt', ''\)/)
     expect(pageSrc).toMatch(/stripRenderViewTransitionOverrides\(snapshot\.html, \{ keepNoViewTransitions: snapshot\.vtAuthored \}\)/)

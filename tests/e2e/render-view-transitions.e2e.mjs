@@ -49,6 +49,23 @@ for (const rel of ['index.html', 'about/index.html']) {
     check(`${rel}: project's own navigation:auto kept`, html.includes('<style>@view-transition { navigation: auto }</style>'))
 }
 
+// Authored opt-out: a project whose source <html> carries data-no-view-transitions keeps it
+const authoredDir = fs.mkdtempSync(path.join(os.tmpdir(), 'render-vt-authored-'))
+fs.symlinkSync(path.join(ROOT, 'lib'), path.join(authoredDir, 'lib'))
+fs.copyFileSync(path.join(dir, 'alpine.js'), path.join(authoredDir, 'alpine.js'))
+fs.writeFileSync(path.join(authoredDir, 'manifest.json'), JSON.stringify({ name: 'vt-authored', prerender: { wait: 300 } }))
+fs.writeFileSync(path.join(authoredDir, 'index.html'), `<!doctype html><html lang="en" data-no-view-transitions><head><meta charset="utf-8"><title>vt</title>
+<script src="/lib/manifest.js" data-plugins="router" data-plugin-base="/lib" data-alpine="/alpine.js"></script></head>
+<body><main x-data><h1 x-route="/">Home</h1><h1 x-route="about">About</h1></main></body></html>`)
+const ra = spawnSync('node', [path.join(ROOT, 'packages/render/bin/mnfst-render.js')], { cwd: authoredDir, encoding: 'utf8', timeout: 180_000 })
+for (const rel of ['index.html', 'about/index.html']) {
+    const file = path.join(authoredDir, 'website', rel)
+    const html = ra.status === 0 && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
+    check(`authored ${rel}: <html data-no-view-transitions> kept`, /<html\b[^>]*\sdata-no-view-transitions[\s=>]/i.test(html), html.match(/<html\b[^>]*>/i)?.[0] ?? ra.status)
+    check(`authored ${rel}: no render-only navigation:none rule`, html !== '' && !NONE_RULE.test(html))
+}
+if (!process.env.KEEP) fs.rmSync(authoredDir, { recursive: true, force: true })
+
 const server = http.createServer((req, res) => {
     const rawPath = req.url.split('?')[0]
     const url = decodeURIComponent(rawPath)

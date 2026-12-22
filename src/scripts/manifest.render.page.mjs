@@ -1129,10 +1129,11 @@ function stripLazyIconSvgs(html) {
 // Render-only view-transition opt-outs: the marked <style> and, unless the source <html> carried it, the
 // data-no-view-transitions attribute (also set by the router under WebDriver).
 function stripRenderViewTransitionOverrides(html, { keepNoViewTransitions = false } = {}) {
-  let out = html.replace(/<style\b[^>]*\sdata-render-vt\b[^>]*>[^<]*<\/style>/gi, '');
+  let out = html.replace(/<style\b[^>]*\sdata-render-vt(?=[\s=>/])[^>]*>[^<]*<\/style>/gi, '');
   if (!keepNoViewTransitions) {
-    out = out.replace(/<html\b[^>]*>/i, (tag) =>
-      tag.replace(/\s+data-no-view-transitions(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?(?=[\s/>])/gi, ''));
+    out = out.replace(/<html\b((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?)*)(\s*\/?>)/i, (tag, attrs, end) =>
+      '<html' + attrs.replace(/(\s+)([^\s"'>/=]+)((?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?)/g,
+        (attr, ws, name) => (name.toLowerCase() === 'data-no-view-transitions' ? '' : attr)) + end);
   }
   return out;
 }
