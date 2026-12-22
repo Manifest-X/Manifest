@@ -1832,8 +1832,11 @@ function structuralMatch(p, manifest) {
   if (!oneFile || matches.length !== p.count || !Number.isInteger(p.nth) || !matches[p.nth]) return { error: `This text appears ${matches.length} times in the source, so it can't be told apart. Ask your AI to make this change.` };
   return { match: matches[p.nth] };
 }
+// Elements whose content is code or raw text, never page copy.
+const NOT_COPY = /^(script|style|title|textarea|noscript|template|iframe|object|xmp|noembed|noframes|plaintext|svg|math)$/i;
 function writeTextEdit(p, manifest) {
   const bad = malformedText(p, true); if (bad) return { status: 'error', reason: bad };
+  if (NOT_COPY.test(String(p.tag))) return { status: 'error', reason: 'This can\'t be changed here. Ask your AI to change it.' };
   const found = structuralMatch(p, manifest);
   if (!found) return writeTextSearch(p, manifest);
   if (found.error) return { status: 'error', reason: found.error };
@@ -2217,6 +2220,7 @@ function structureEdit(p, manifest) {
   const at = lineOf(html, n), markup = html.slice(n.tagStart, n.closeEnd), component = componentName(rel, manifest);
   const write = (files, extra) => { const id = snapshot(files); writeAll(files); return { status: 'written', file: rel, component, undo: id, ...extra }; };
   if (p.op === 'inner') {
+    if (NOT_COPY.test(n.name)) return { status: 'error', reason: 'This can\'t be changed here. Ask your AI to change it.' };
     const clean = cleanInner(p.inner); if (clean.why) return { status: 'error', reason: clean.why };
     if (n.void || hasAttrNamed(found.match.open, (a) => BOUND_TEXT.test(a))) return { status: 'error', reason: 'This text is filled in by the page, so its formatting can\'t be changed here. Ask your AI to change it.' };
     const kids = allElements(parseHTML(html, n.innerStart, n.innerEnd));

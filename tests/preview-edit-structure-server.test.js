@@ -292,3 +292,12 @@ it('refuses moving a component file\'s own top-level element', async () => {
     const r = await structure({ op: 'move', tag: 'aside', match: { class: 'note' }, before: ['Aside'], where: 'inside', target: { page: '/', tag: 'article', match: { class: 'card' }, before: ['Card'] } })
     expect(r.reason).toMatch(/whole component/)
 })
+
+it('refuses changing the text of scripts, styles and other code', async () => {
+    const page = PAGE.replace('<body>', '<body>\n  <script>var a = 1</script>\n  <style>p { color: red }</style>')
+    writeFileSync(path.join(dir, 'index.html'), page)
+    expect((await structure({ op: 'inner', tag: 'script', match: {}, before: ['var a = 1'], inner: 'alert(1)' })).status).toBe('error')
+    expect((await structure({ op: 'inner', tag: 'style', match: {}, before: ['p { color: red }'], inner: 'p{}' })).status).toBe('error')
+    expect((await call('text')({ tag: 'script', before: ['var a = 1'], after: ['alert(1)'] })).status).toBe('error')
+    expect(src('index.html')).toBe(page)
+})

@@ -283,7 +283,7 @@
         if (!FMT_OK.test(c.tagName)) return null;
         var t = c.tagName.toLowerCase(), at = attrsOf(c), inner = innerMarkup(c);
         if (inner == null) return null;
-        out += '<' + t + Object.keys(at).map(function (k) { return at[k] === '' ? ' ' + k : ' ' + k + '="' + at[k].replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '"'; }).join('') + '>' + (/^(BR|WBR)$/.test(c.tagName) ? '' : inner + '</' + t + '>');
+        out += '<' + t + Object.keys(at).map(function (k) { return at[k] === '' ? ' ' + k : ' ' + k + '="' + at[k].replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '"'; }).join('') + '>' + (/^(BR|WBR)$/.test(c.tagName) ? '' : inner + '</' + t + '>');
       }
     }
     return out;
@@ -1009,7 +1009,7 @@
       if (res.status !== 'written') { toast(res.reason || 'Not added.', true); return; }
       remember({ kind: 'struct', id: res.undo, label: res.file });
       closePanel();
-      if (res.component || body.component) { session('notice', { text: 'Added to ' + res.file, undo: true }); location.reload(); return; }
+      if (res.component || body.component || multiRoot(el) && where !== 'inside') { session('notice', { text: 'Added to ' + res.file, undo: true }); location.reload(); return; }
       var tpl = document.createElement('template'); tpl.innerHTML = res.markup.trim();
       var made = tpl.content.firstElementChild;
       var put = function () { if (where === 'before') el.parentNode.insertBefore(made, el); else if (where === 'after') el.parentNode.insertBefore(made, el.nextSibling); else el.appendChild(made); select(made); };
