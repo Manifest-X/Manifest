@@ -538,7 +538,7 @@
         attrApplied(res.status === 'written' ? res : { file: null }, areq, null);
         if (sel) showChip(sel);
         if (panelEl && panelTab === 'styles') fillStyles(qValue());
-        if (panelEl && panelTab === 'settings' && !popState) showTab('settings');
+        if (panelEl && panelTab === 'settings' && popState && !Object.keys(popState.set).length) { closePop(false); showTab('settings'); }
         done();
       }, function (e) { release(); toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
       return;
@@ -637,6 +637,12 @@
     '.it kbd{border:0;padding:0;color:var(--mute);font:12px system-ui,-apple-system,sans-serif}' +
     '.help{padding:0;margin:auto;border:1px solid var(--line);border-radius:14px;background:var(--bg);color:var(--fg);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);width:min(540px,calc(100vw - 32px));max-height:min(85vh,760px);font:inherit;overflow:hidden}' +
     '.help[open]{display:flex;flex-direction:column}.help::backdrop{background:rgba(0,0,0,.3)}.help:focus{outline:none}' +
+    '.sw.font{display:grid;place-items:center;box-shadow:none;border:0;padding:0;color:inherit;font-size:13px;cursor:pointer;background:var(--field)}.sw.font:hover{background:var(--hover)}' +
+    '.theme .dlg{position:relative}.fpick{position:absolute;left:16px;right:16px;z-index:3;display:flex;flex-direction:column;max-height:320px;border:1px solid var(--line);border-radius:12px;background:var(--inv);box-shadow:var(--shadow);overflow:hidden}' +
+    '.fpick .cbx{margin:8px}.fpick .cbx input{flex:1;min-width:0;height:auto;padding:0;border:0;border-radius:0;background:none;box-shadow:none;outline:none;font:inherit;color:inherit}.flist{overflow:auto;padding:0 6px 6px}.flist h5{margin:8px 8px 4px;font:600 11px/1.2 system-ui,sans-serif;color:var(--mute)}' +
+    '.fit{display:flex;align-items:baseline;justify-content:space-between;gap:12px;width:100%;padding:7px 8px;border:0;border-radius:8px;background:none;color:var(--strong);font-size:15px;text-align:left;cursor:pointer}.fit:hover,.fit:focus-visible{background:var(--hover);outline:none}' +
+    '.fit small{flex:none;font:12px system-ui,sans-serif;color:var(--mute)}.fit:disabled{opacity:.6;cursor:progress}' +
+    '.theme[open]{position:fixed;inset:0;height:fit-content;z-index:1}.help.theme{font:13px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif}.tback{position:fixed;inset:0;background:rgba(0,0,0,.3)}' +
     '.dlg{display:flex;flex-direction:column;flex:1;min-height:0}.dlg .head{flex:none;padding:14px 16px 12px 22px;margin:0}.dlg .head strong{font-size:14px}' +
     '.dlg .body{flex:1;min-height:0;overflow:auto;padding:6px 22px 22px;line-height:1.5}' +
     '.dlg h4{all:unset;display:block;margin:22px 0 10px;font-size:11px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--mute)}.dlg h4:first-child{margin-top:12px}' +
@@ -705,7 +711,7 @@
       '<div class="toast" role="status" hidden></div>' +
       '<div class="menu" role="menu" hidden></div>' +
       '<dialog class="help" aria-labelledby="help-title" tabindex="-1"></dialog>' +
-      '<dialog class="help theme" aria-label="Theme" tabindex="-1"></dialog><input type="color" name="picker" hidden>' +
+      '<div class="tback" hidden></div><dialog class="help theme" aria-label="Theme" tabindex="-1"></dialog><input type="color" name="picker" hidden>' +
       '<div class="bar" role="toolbar" aria-label="Preview editing">' +
       '<button data-act="preview" aria-label="Preview" title="Preview">' + svg('eye') + '</button>' +
       '<button data-act="edit" aria-label="Edit" title="Edit">' + svg('pencil') + '</button>' +
@@ -713,6 +719,8 @@
       '<button data-act="menu" aria-label="Options" title="Options" aria-haspopup="menu" aria-expanded="false">' + svg('dots') + '</button>' +
       '</div></div>';
     menu = root.querySelector('.menu'); help = root.querySelector('.help'); toastEl = root.querySelector('.toast'); themeDlg = root.querySelector('.theme');
+    // Out of the bar's moving container, so the non-modal theme dialog can centre on the window.
+    themeDlg.classList.add('ui'); root.appendChild(root.querySelector('.tback')); root.appendChild(themeDlg);
     chip = root.querySelector('.chip'); fmenu = root.querySelector('.fmenu'); panel = root.querySelector('.panel'); dropLine = root.querySelector('.dropline');
     root.addEventListener('input', function (e) { if (e.target.closest('.theme') || e.target.name === 'picker') themeInput(e); else popInput(e); });
     root.addEventListener('change', function (e) { if (e.target.name === 'addimage') addImage(e.target.files[0]); else if (e.target.name === 'file') chooseFile(e.target.files[0]); else if (e.target.closest('.theme') || e.target.name === 'picker') themeChange(e); else { popInput(e); if (e.target.closest('.panel') && popState && /^(href|alt|src|tip|blank|role|a:.*|flag:.*)$/.test(e.target.name)) commitPop(); } });
@@ -721,6 +729,10 @@
     root.addEventListener('mouseup', function (e) { var t = e.target; if (t._picked) { t._picked = false; e.preventDefault(); } });
     root.addEventListener('keydown', function (e) { e.target._picked = false; }, true);
     root.addEventListener('keydown', themeKey);
+    themeDlg.addEventListener('input', function (e) { if (e.target.name === 'fq') fillFonts(e.target.value); });
+    themeDlg.addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target.name === 'fq') { e.preventDefault(); var first = themeDlg.querySelector('.fpick [data-act=font]'); if (first) chooseFont(first); return; } if (e.key === 'Escape' && fontsFor) { e.preventDefault(); e.stopPropagation(); closeFonts(); return; } if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); themeDlg.close(); } });
+    themeDlg.addEventListener('close', function () { root.querySelector('.tback').hidden = true; closeFonts(); if (cp) cpClose(); });
+    themeDlg.addEventListener('mousedown', function (e) { if (fontsFor && !e.target.closest('.fpick,[data-act=fonts]')) closeFonts(); });
     root.addEventListener('dragover', function (e) { var d = e.target.closest && e.target.closest('.drop'); if (d && e.dataTransfer.types.indexOf('Files') >= 0) { e.preventDefault(); d.classList.add('over'); } });
     root.addEventListener('dragleave', function (e) { var d = e.target.closest && e.target.closest('.drop'); if (d) d.classList.remove('over'); });
     root.addEventListener('drop', function (e) { var d = e.target.closest && e.target.closest('.drop'); if (d) { e.preventDefault(); d.classList.remove('over'); chooseFile(e.dataTransfer.files[0]); } });
@@ -728,7 +740,7 @@
     root.addEventListener('mousedown', function (e) { if (e.target.closest('.toast button,.chip button,.fmenu button')) e.preventDefault(); });
     root.addEventListener('click', function (e) {
       if (e.target === help) { help.close(); return; }
-      if (e.target === themeDlg) { themeDlg.close(); return; }
+      if (e.target === themeDlg || e.target.classList.contains('tback')) { themeDlg.close(); return; }
       if (e.target.closest('.cbx') && !e.target.closest('[data-act]')) { var qi = panel.querySelector('[name=q]'); if (qi) qi.focus(); return; }
       var ext = e.target.closest('a[target=_blank]');
       if (ext) { e.preventDefault(); window.open(ext.href, '_blank', 'noopener'); if (ext.closest('.menu')) openMenu(false); return; }
@@ -748,7 +760,9 @@
       else if (act === 'tfile') { if (themeData) openFile(themeData.file); }
       else if (act === 'reveal') { openMenu(false); post('/__edit/reveal', {}).then(function (r) { if (r.status !== 'ok') toast(r.reason || 'Couldn\'t open the folder.', true); }, function (e) { toast(serverError(e).replace('Not saved', 'Couldn\'t open the folder'), true); }); }
       else if (act === 'pin') { setPin(b.getAttribute('data-v')); render(); }
-      else if (act === 'swatch') pickColor(b);
+      else if (act === 'swatch') { if (!manifestPicker(b)) pickColor(b); }
+      else if (act === 'fonts') openFonts(b);
+      else if (act === 'font') chooseFont(b);
       else if (act === 'classnames') { store('classNames', !store('classNames')); render(); if (panelEl && panelTab === 'styles') fillStyles(qValue()); }
       else if (act === 'start') { store('startInEdit', !store('startInEdit')); render(); }
       else if (act === 'toast' && toastEl._action) { var fn = toastEl._action; hideToast(); fn(); }
@@ -1230,7 +1244,8 @@
     var swap = addWhere === 'replace', act = swap ? 'retag' : 'ins', words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
     var cat = (info && info.elements) || { groups: [], items: [] }, html = '';
     var full = !!el.innerHTML.trim() && !el.void, block = Array.prototype.some.call(el.querySelectorAll('*'), function (n) { return !PHRASING.test(n.tagName) && !/^X-/.test(n.tagName); });
-    var fits = function (m) { return !swap || m.key !== 'img' && (m.holds === 'none' ? !full : m.holds === 'text' ? !block : true); };
+    var parentOf = addWhere === 'inside' ? panelEl : panelEl && panelEl.parentElement;
+    var fits = function (m) { if (m.key === 'caption' && !(parentOf && parentOf.tagName === 'FIGURE' && !parentOf.querySelector(':scope > figcaption'))) return false; return !swap || m.key !== 'img' && (m.holds === 'none' ? !full : m.holds === 'text' ? !block : true); };
     var hit = function (s) { s = s.toLowerCase(); return words.every(function (w) { return s.indexOf(w) >= 0; }); };
     var tile = function (v, icon, name) { return '<button class="tile" role="menuitem" data-act="' + act + '" data-v="' + esc(v) + '"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + icon + '</svg>' + esc(name) + '</button>'; };
     var group = function (title, tiles) { if (tiles.length) html += '<div class="grp">' + esc(title) + '</div><div class="tiles">' + tiles.join('') + '</div>'; };
@@ -1384,7 +1399,7 @@
     };
     var html = '', raw = q.trim();
     if (words.length) html += rank(hits, words).slice(0, 400).map(row).join('');
-    if (raw && CLASS_OK.test(raw) && on.indexOf(raw) < 0 && !catalog.some(function (e) { return e.c === raw; })) html += '<button class="it st" data-act="cls" data-v="' + esc(raw) + '"><span class="nm">Add class</span><code>' + esc(raw) + '</code></button>';
+    if (raw && !fam && CLASS_OK.test(raw) && on.indexOf(raw) < 0 && !catalog.some(function (e) { return e.c === raw; })) html += '<button class="it st" data-act="cls" data-v="' + esc(raw) + '"><span class="nm">Add class</span><code>' + esc(raw) + '</code></button>';
     if (!words.length) { var last = null; hits.filter(function (e) { return !e.x || on.indexOf(e.c) >= 0; }).forEach(function (e) { if (e.k !== last) { html += '<div class="grp">' + GROUPS[e.k] + '</div>'; last = e.k; } html += row(e); }); }
     list.innerHTML = html || '<div class="none">No styles match. Ask in chat for anything custom.</div>';
   }
@@ -1655,7 +1670,8 @@
       if (r.status !== 'ok') { toast(r.reason || 'Couldn\'t read the theme.', true); return; }
       themeData = r;
       fillTheme();
-      if (!themeDlg.open) { themeDlg.showModal(); themeDlg.focus(); }
+      // Not modal, so Manifest's colour picker (on the page) can open above it.
+      if (!themeDlg.open) { root.querySelector('.tback').hidden = false; themeDlg.show(); themeDlg.focus(); }
     }, function (e) { toast(serverError(e).replace('Not saved', 'Couldn\'t read the theme'), true); });
   }
   function preview(name, value) {
@@ -1663,7 +1679,7 @@
     if (/^--color-/.test(name)) return '<button class="sw" data-act="swatch" data-v="' + esc(name) + '" title="Pick a colour" style="background:' + v + '"></button>';
     if (/^--shadow/.test(name)) return '<span class="sw flat" style="background:var(--inv);box-shadow:' + v + '"></span>';
     if (/^--radius/.test(name)) return '<span class="sw flat" style="border-radius:' + v + ';border:2px solid var(--mute);box-shadow:none"></span>';
-    if (/^--font-/.test(name)) return '<span class="sw flat" style="display:grid;place-items:center;box-shadow:none;font-family:' + v + '">Aa</span>';
+    if (/^--font-/.test(name)) return '<button class="sw flat font" data-act="fonts" data-v="' + esc(name) + '" title="Choose a font" style="font-family:' + v + '">Aa</button>';
     return '';
   }
   // A theme value with the theme's own variables filled in, as light or dark mode would show it.
@@ -1691,7 +1707,7 @@
     var row = function (v) {
       used[v.name] = 1;
       if (/^--color-/.test(v.name)) return colorRow(v, 'light');
-      var one = function (scope) { var pv = preview(v.name, resolved(v[scope], scope)); return '<div class="trow' + (pv ? '' : ' np') + '">' + pv + '<span title="' + esc(v.name) + '">' + esc(themeLabel(v.name)) + (scope === 'dark' ? ' (dark mode)' : '') + '</span><input type="text" name="t:' + esc(v.name) + '" data-sc="' + scope + '" value="' + esc(v[scope]) + '" spellcheck="false" autocomplete="off"></div>'; };
+      var one = function (scope) { var pv = preview(v.name, resolved(v[scope], scope)).replace('data-act="fonts"', 'data-act="fonts" data-sc="' + scope + '"'); return '<div class="trow' + (pv ? '' : ' np') + '">' + pv + '<span title="' + esc(v.name) + '">' + esc(themeLabel(v.name)) + (scope === 'dark' ? ' (dark mode)' : '') + '</span><input type="text" name="t:' + esc(v.name) + '" data-sc="' + scope + '" value="' + esc(v[scope]) + '" spellcheck="false" autocomplete="off"></div>'; };
       return (v.light != null ? one('light') : '') + (v.dark != null ? one('dark') : '');
     };
     var title = function (g) { return '<h4>' + g[0] + (g[2] ? infoTip(g[2]) : '') + '</h4>'; };
@@ -1712,6 +1728,101 @@
     pk.style.left = r.left + 'px'; pk.style.top = r.bottom + 'px';
     pk.click();
   }
+  // Fonts: the system stacks, or any Google Font, which is downloaded into the project.
+  var SYSTEM_FONTS = [['System sans-serif', 'ui-sans-serif, system-ui, sans-serif'], ['System serif', 'ui-serif, Georgia, serif'], ['System monospace', 'ui-monospace, SFMono-Regular, Menlo, monospace']];
+  var gfonts = null, fontsFor = null, shownFonts = {};
+  function openFonts(b) {
+    closeFonts();
+    fontsFor = { name: b.getAttribute('data-v'), sc: b.getAttribute('data-sc') || 'light' };
+    var row = b.closest('.trow'), r = row.getBoundingClientRect(), d = themeDlg.getBoundingClientRect();
+    var box = document.createElement('div'); box.className = 'fpick';
+    box.innerHTML = '<label class="cbx">' + svg('search', 14) + '<input type="search" name="fq" placeholder="Search Google Fonts" spellcheck="false" autocomplete="off" aria-label="Search fonts"></label><div class="flist" role="listbox"><p class="note">Loading fonts…</p></div>';
+    box.style.top = Math.min(r.bottom - d.top + 4, d.height - 330) + 'px';
+    themeDlg.querySelector('.dlg').appendChild(box);
+    box.querySelector('input').focus();
+    if (gfonts) fillFonts(''); else post('/__edit/fonts', {}).then(function (res) { if (res.status !== 'ok') throw new Error(res.reason); gfonts = res.fonts; if (fontsFor) fillFonts(box.querySelector('input').value); }, function (e) { gfonts = null; if (fontsFor) { var l = box.querySelector('.flist'); l.innerHTML = '<p class="note">Couldn\'t load Google Fonts (' + esc(serverError(e)) + '). System fonts:</p>'; fillFonts('', true); } });
+  }
+  function closeFonts() { fontsFor = null; var b = themeDlg.querySelector('.fpick'); if (b) b.remove(); }
+  function fillFonts(q, systemOnly) {
+    var list = themeDlg.querySelector('.flist'); if (!list) return;
+    var words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean), hit = function (s) { s = s.toLowerCase(); return words.every(function (w) { return s.indexOf(w) >= 0; }); };
+    var sys = SYSTEM_FONTS.filter(function (f) { return hit(f[0]); }), g = systemOnly || !gfonts ? [] : gfonts.filter(function (f) { return hit(f.f + ' ' + f.c); }).slice(0, 60);
+    var item = function (label, stack, fam, sub) { return '<button class="fit" role="option" data-act="font"' + (fam ? ' data-f="' + esc(fam) + '"' : ' data-stack="' + esc(stack) + '"') + ' style="font-family:' + esc(stack) + '"><span>' + esc(label) + '</span><small>' + esc(sub) + '</small></button>'; };
+    list.innerHTML = (sys.length ? '<h5>System</h5>' + sys.map(function (f) { return item(f[0], f[1], null, 'Already on every device'); }).join('') : '') +
+      (g.length ? '<h5>Google Fonts</h5>' + g.map(function (f) { return item(f.f, '\'' + f.f + '\', ' + (f.c === 'Serif' ? 'serif' : f.c === 'Monospace' ? 'monospace' : 'sans-serif'), f.f, f.c + (f.v ? ' · variable' : '')); }).join('') : '') +
+      (!sys.length && !g.length ? '<p class="note">' + (gfonts ? 'No fonts match.' : 'Loading fonts…') + '</p>' : '');
+    previewFonts(g.map(function (f) { return f.f; }));
+  }
+  // Each name in its own font: a small Google Fonts request for just the letters shown.
+  function previewFonts(fams) {
+    fams = fams.filter(function (f) { return !shownFonts[f]; }).slice(0, 60);
+    for (var i = 0; i < fams.length; i += 20) {
+      var part = fams.slice(i, i + 20), chars = {};
+      part.forEach(function (f) { shownFonts[f] = 1; f.split('').forEach(function (c) { chars[c] = 1; }); });
+      var l = document.createElement('link'); l.rel = 'stylesheet'; l.setAttribute('data-preview-edit-ui', '');
+      l.href = 'https://fonts.googleapis.com/css2?' + part.map(function (f) { return 'family=' + encodeURIComponent(f).replace(/%20/g, '+'); }).join('&') + '&text=' + encodeURIComponent(Object.keys(chars).join('')) + '&display=swap';
+      document.head.appendChild(l);
+    }
+  }
+  function chooseFont(b) {
+    var f = fontsFor; if (!f) return;
+    var input = themeField(f.name, f.sc), fam = b.getAttribute('data-f');
+    if (!fam) { closeFonts(); if (input) { input.value = b.getAttribute('data-stack'); saveTheme(f.name, input.value, input); } return; }
+    b.disabled = true; b.querySelector('small').textContent = 'Adding to the project…';
+    post('/__edit/font', { family: fam }).then(function (r) {
+      if (r.status !== 'written') throw new Error(r.reason || 'Not added.');
+      closeFonts();
+      if (input) { input.value = r.stack; saveTheme(f.name, r.stack, input); }
+      toast(fam + ' was added to ' + r.folder + '.');
+    }, function (e) { b.disabled = false; b.querySelector('small').textContent = serverError(e); });
+  }
+  // Manifest's colour picker, run by the page's own Manifest; the browser's picker when the page has none.
+  var cp = null, cpFor = null;
+  function manifestPicker(b) {
+    var A = window.Alpine, M = window.Manifest;
+    if (!A || !A.initTree || !A.effect || !M || !M.loadPlugin) return false;
+    var name = b.getAttribute('data-v'), sc = b.getAttribute('data-sc') || 'light', f = themeField(name, sc), r = b.getBoundingClientRect();
+    var seed = f && f.value.trim() && !/var\(/.test(f.value) ? f.value.trim() : getComputedStyle(b).backgroundColor;
+    M.loadPlugin('colorpicker').then(function () {
+      if (!cp) {
+        cp = document.createElement('div'); cp.setAttribute('data-preview-edit-ui', ''); cp.setAttribute('x-data', '{ c: \'\' }');
+        cp.innerHTML = '<button type="button" x-colorpicker.swatch x-model="c" aria-label="Pick a colour"></button>';
+        document.body.appendChild(cp); A.initTree(cp);
+        var first = true;
+        A.effect(function () { var v = A.$data(cp).c; if (first) { first = false; return; } if (cpFor && v) cpPicked(v); });
+      }
+      cp.style.cssText = 'position:fixed;z-index:2147483646;left:' + r.left + 'px;top:' + r.top + 'px;width:' + r.width + 'px;height:' + r.height + 'px;opacity:0;pointer-events:none';
+      var btn = cp.firstElementChild; btn.style.cssText = 'width:100%;height:100%;min-width:0;padding:0';
+      cpFor = null; A.$data(cp).c = seed;
+      setTimeout(function () { cpFor = { name: name, sc: sc }; btn.click(); setTimeout(function () { document.querySelectorAll('[popover]').forEach(function (p) { if (p.id === btn.getAttribute('x-dropdown')) p.setAttribute('data-preview-edit-ui', ''); }); }, 0); }, 30);
+    }, function () { pickColor(b); });
+    return true;
+  }
+  // A pick that matches a palette shade the page defines is saved as that variable: #ffb86a → var(--color-orange-300).
+  var HUES = 'red orange amber yellow lime green emerald teal cyan sky blue indigo violet purple fuchsia pink rose slate gray zinc neutral stone'.split(' '), SHADES = [50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950], paletteRgb = null, pctx = null;
+  function pixel(c) {
+    if (!pctx) { var cv = document.createElement('canvas'); cv.width = cv.height = 1; pctx = cv.getContext('2d', { willReadFrequently: true }); }
+    pctx.clearRect(0, 0, 1, 1); pctx.fillStyle = '#010203'; pctx.fillStyle = c; if (pctx.fillStyle === '#010203' && c !== '#010203') return null;
+    pctx.fillRect(0, 0, 1, 1); return pctx.getImageData(0, 0, 1, 1).data;
+  }
+  function asPaletteVar(v) {
+    if (!/^(#|rgb|hsl|oklch|oklab|lab|lch)/i.test(v)) return v;
+    var want = pixel(v); if (!want || want[3] < 255) return v;
+    if (!paletteRgb) {
+      var cs = getComputedStyle(document.documentElement); paletteRgb = [];
+      HUES.forEach(function (h) { SHADES.forEach(function (n) { var name = '--color-' + h + '-' + n, val = cs.getPropertyValue(name).trim(), px = val && pixel(val); if (px) paletteRgb.push([name, px]); }); });
+    }
+    for (var i = 0; i < paletteRgb.length; i++) { var px = paletteRgb[i][1]; if (Math.abs(px[0] - want[0]) <= 2 && Math.abs(px[1] - want[1]) <= 2 && Math.abs(px[2] - want[2]) <= 2) return 'var(' + paletteRgb[i][0] + ')'; }
+    return v;
+  }
+  function cpPicked(v) {
+    var f = themeField(cpFor.name, cpFor.sc); if (!f) return;
+    v = asPaletteVar(v);
+    f.value = v;
+    var sw = themeDlg.querySelector('.trow.c[data-n="' + cpFor.name + '"] [data-sc="' + cpFor.sc + '"]'); if (sw) sw.style.background = resolved(v, cpFor.sc);
+    clearTimeout(f._save); f._save = setTimeout(function () { saveTheme(f.name.slice(2), f.value.trim(), f); }, 300);
+  }
+  function cpClose() { cpFor = null; document.querySelectorAll('[data-preview-edit-ui]:popover-open').forEach(function (p) { try { p.hidePopover(); } catch (e) { } }); }
   function themeInput(e) {
     var t = e.target;
     if (t.name === 'picker') { var f = themeField(t._for, t._sc); if (f) { f.value = t.value; var sw = themeDlg.querySelector('.trow.c[data-n="' + t._for + '"] [data-sc="' + t._sc + '"]'); if (sw) sw.style.background = t.value; } }
@@ -1827,6 +1938,7 @@
     if (!panel.hidden && e.target === host) {
       var onTab = inner && inner.getAttribute && inner.getAttribute('role') === 'tab';
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePanel(true); return; }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && inner && inner.classList && inner.classList.contains('tag')) { e.preventDefault(); e.stopPropagation(); toggleClass(inner.getAttribute('data-v')); return; }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); panelMove(e.key === 'ArrowUp' ? -1 : 1); return; }
       if (onTab && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); e.stopPropagation(); tabMove(e.key === 'ArrowLeft' ? -1 : 1); return; }
     }
@@ -1885,9 +1997,10 @@
   }, true);
   window.addEventListener('blur', function () { altDown = 0; setHover(null); press = null; if (drag) endDrag(false); });
 
+  function mine(t) { return t === host || !!(t && t.closest && t.closest('[data-preview-edit-ui]')); }
   document.addEventListener('mousedown', function (e) {
     altDown = 0;
-    if (passing || e.target === host) return;
+    if (passing || mine(e.target)) return;
     if (!menu.hidden) openMenu(false);
     if (!panel.hidden) closePanel();
     if (active && !active.el.contains(e.target)) commit();
@@ -1909,7 +2022,7 @@
     if (p) p.run();
   }, true);
   document.addEventListener('click', function (e) {
-    if (passing || e.target === host) return;
+    if (passing || mine(e.target)) return;
     if (active && active.el.contains(e.target)) { e.preventDefault(); e.stopPropagation(); return; }
     if (editing(e)) { e.preventDefault(); e.stopPropagation(); return; }
     // Option-click while editing: a plain click, so links follow instead of downloading.
@@ -1924,11 +2037,11 @@
   document.addEventListener('mousemove', function (e) {
     if (press && !drag && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 5) startDrag(press.el);
     if (drag) { setHover(null); showDrop(dropAt(e.clientX, e.clientY)); return; }
-    setHover(editing(e) && e.target !== host && !(active && active.el.contains(e.target)) ? pickAt(e.target) : null);
+    setHover(editing(e) && !mine(e.target) && !(active && active.el.contains(e.target)) ? pickAt(e.target) : null);
   }, true);
   document.documentElement.addEventListener('mouseleave', function () { setHover(null); });
   document.addEventListener('contextmenu', function (e) {
-    if (e.target === host || !editing(e) || (active && active.el.contains(e.target))) return;
+    if (mine(e.target) || !editing(e) || (active && active.el.contains(e.target))) return;
     var el = pickAt(e.target); if (!el) return;
     e.preventDefault(); e.stopPropagation();
     if (active) commit();

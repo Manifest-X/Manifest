@@ -2699,6 +2699,76 @@ function themeBlocks(css) {
   }
   return blocks;
 }
+// Google Fonts: the family list (cached a day), and installing one into the project as self-hosted files.
+const FONT_LIST_CACHE = join(tmpdir(), 'mnfst-run', 'google-fonts.json');
+let fontList = null;
+async function googleFonts() {
+  if (fontList) return fontList;
+  try { const st = statSync(FONT_LIST_CACHE); if (Date.now() - st.mtimeMs < 864e5) return (fontList = JSON.parse(readFileSync(FONT_LIST_CACHE, 'utf8'))); } catch { }
+  const r = await fetch('https://fonts.google.com/metadata/fonts', { signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error('Google Fonts didn\'t answer.');
+  const t = await r.text(), d = JSON.parse(t.slice(t.indexOf('{')));
+  fontList = d.familyMetadataList.filter(f => f.isOpenSource !== false && !f.isBrandFont)
+    .sort((a, b) => a.popularity - b.popularity)
+    .map(f => {
+      const w = f.axes && f.axes.find(a => a.tag === 'wght');
+      return w ? { f: f.family, c: f.category, w: [w.min, w.max], v: 1 } : { f: f.family, c: f.category, w: Object.keys(f.fonts || {}).filter(k => /^\d+$/.test(k)).map(Number).sort((a, b) => a - b) };
+    });
+  try { mkdirSync(dirname(FONT_LIST_CACHE), { recursive: true }); writeFileSync(FONT_LIST_CACHE, JSON.stringify(fontList)); } catch { }
+  return fontList;
+}
+const FONT_FALLBACK = { 'Serif': 'ui-serif, Georgia, serif', 'Monospace': 'ui-monospace, SFMono-Regular, Menlo, monospace', 'Handwriting': 'cursive' };
+async function installFont(p, manifest) {
+  const list = await googleFonts(), meta = list.find(x => x.f === (p && p.family));
+  if (!meta) return { status: 'error', reason: 'That font isn\'t in Google Fonts.' };
+  const t = themeFileOf(); if (t.error) return { status: 'error', reason: t.error };
+  const refused = writeRefusal(t.file, 'css'); if (refused) return { status: 'error', reason: refused };
+  // A variable font's weight axis comes as [min, max]; a static font lists its weights.
+  const variable = meta.w.length === 2 && meta.v;
+  const axis = meta.w.length ? ':wght@' + (variable ? meta.w[0] + '..' + meta.w[1] : meta.w.join(';')) : '';
+  const url = 'https://fonts.googleapis.com/css2?family=' + encodeURIComponent(meta.f).replace(/%20/g, '+') + axis + '&display=swap';
+  const r = await fetch(url, { signal: AbortSignal.timeout(15000), headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36' } });
+  if (!r.ok) return { status: 'error', reason: 'Google Fonts didn\'t send that font.' };
+  const css = await r.text(), faces = [];
+  for (const m of css.matchAll(/(?:\/\*\s*([^*]+?)\s*\*\/\s*)?@font-face\s*{([^}]*)}/g)) {
+    const body = m[2], src = (body.match(/url\((https:\/\/fonts\.gstatic\.com\/[^)]+\.woff2)\)/) || [])[1];
+    if (!src || /font-style:\s*italic/.test(body)) continue;
+    faces.push({ subset: (m[1] || '').trim(), src, weight: ((body.match(/font-weight:\s*([^;]+);/) || [])[1] || '400').trim(), range: ((body.match(/unicode-range:\s*([^;]+);/) || [])[1] || '').trim() });
+  }
+  const named = faces.filter(x => x.subset && !/^\[\d+\]$/.test(x.subset)), use = named.length ? named : faces;
+  if (!use.length) return { status: 'error', reason: 'Google Fonts didn\'t send that font.' };
+  // Folder: where the theme already loads fonts from, else assets/fonts (or fonts/ without an assets folder).
+  const theme = readFileSync(t.file, 'utf8'), tdir = dirname(t.file);
+  const seen = (theme.match(/url\(\s*['"]?([^'")]+\.(?:woff2?|ttf|otf))/i) || [])[1];
+  let dir = seen && !/^(https?:)?\/\//.test(seen) ? (seen.startsWith('/') ? join(root, dirname(seen)) : join(tdir, dirname(seen))) : join(root, existsSync(join(root, 'assets')) && statSync(join(root, 'assets')).isDirectory() ? 'assets/fonts' : 'fonts');
+  const rdir = relative(root, dir); if (outside(rdir) || folderRefusal(relKey(rdir)) || inRenderOutput(dir, manifest)) dir = join(root, 'assets/fonts');
+  const slug = meta.f.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const many = new Set(use.map(x => x.weight)).size > 1;
+  const files = new Map(), indent = (theme.match(/\n([ \t]+)--/) || [])[1] || '    ';
+  const rules = [];
+  for (const face of use) {
+    const name = slug + (many ? '-' + face.weight.replace(/\s+/g, '-') : '') + (use.length > 1 && face.subset ? '-' + face.subset.replace(/[^\w-]+/g, '') : '') + '.woff2';
+    const fr = await fetch(face.src, { signal: AbortSignal.timeout(20000) });
+    if (!fr.ok) return { status: 'error', reason: 'Couldn\'t download the font files.' };
+    files.set(join(dir, name), Buffer.from(await fr.arrayBuffer()));
+    const href = relKey(relative(tdir, join(dir, name)));
+    rules.push('@font-face {\n' + indent + 'font-family: \'' + meta.f + '\';\n' + indent + 'src: url(\'' + href + '\') format(\'woff2\');\n' + indent + 'font-weight: ' + face.weight + ';\n' + indent + 'font-display: swap;' + (face.range && use.length > 1 ? '\n' + indent + 'unicode-range: ' + face.range + ';' : '') + '\n}');
+  }
+  const esc = meta.f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const kept = theme.replace(new RegExp('\\n*@font-face\\s*{[^}]*font-family:\\s*[\'"]?' + esc + '[\'"]?\\s*;[^}]*}', 'g'), '');
+  mkdirSync(dir, { recursive: true });
+  const rreal = relative(realRoot(), realpathSync.native(dir));
+  if (outside(rreal) || hiddenSegment(rreal)) return { status: 'error', reason: 'That folder resolves outside the project.' };
+  for (const [file, data] of files) {
+    quietPaths.set(relKey(relative(root, file)), Date.now() + 3000);
+    const tmp = file + `.mnfst-edit-${process.pid}-${Date.now()}.tmp`;
+    writeFileSync(tmp, data); renameSync(tmp, file);
+  }
+  commitFiles(new Map([[t.file, kept.replace(/\s*$/, '') + '\n\n' + rules.join('\n\n') + '\n']]));
+  console.log(`[mnfst-run] font ${meta.f} added to ${relKey(relative(root, dir))}`);
+  const stack = (/\s/.test(meta.f) ? '\'' + meta.f + '\'' : meta.f) + ', ' + (FONT_FALLBACK[meta.c] || 'ui-sans-serif, system-ui, sans-serif');
+  return { status: 'written', file: t.rel, family: meta.f, stack, folder: relKey(relative(root, dir)) };
+}
 function themeFileOf() {
   const rel = defaultThemeFile(), file = safeResolve('/' + rel);
   if (!file || !isFile(file)) return { error: 'This project has no theme stylesheet of its own (manifest.theme.css linked from index.html), so the theme can\'t be edited here.' };
@@ -3179,7 +3249,7 @@ const server = createServer((req, res) => {
     return;
   }
 
-  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/restore' || urlPath === '/__edit/theme' || urlPath === '/__edit/reveal') {
+  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/restore' || urlPath === '/__edit/theme' || urlPath === '/__edit/reveal' || urlPath === '/__edit/fonts' || urlPath === '/__edit/font') {
     if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
@@ -3197,6 +3267,12 @@ const server = createServer((req, res) => {
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(info)); return;
         }
         if (urlPath === '/__edit/reveal') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(revealRoot())); return; }
+        if (urlPath === '/__edit/fonts' || urlPath === '/__edit/font') {
+          const send = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+          const job = urlPath === '/__edit/fonts' ? googleFonts().then(fonts => ({ status: 'ok', fonts })) : installFont(JSON.parse(raw || '{}'), manifest);
+          job.then(send, e => send({ status: 'error', reason: String(e && e.message || e) }));
+          return;
+        }
         const body = JSON.parse(raw);
         if (urlPath === '/__edit/open') {
           const reply = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
