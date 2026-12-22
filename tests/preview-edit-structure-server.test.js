@@ -188,6 +188,14 @@ it('reads and writes theme values, light and dark', async () => {
     expect(src('manifest.theme.css')).toContain('--color-page: var(--color-neutral-950);\n    --radius: 0;\n}')
     expect((await th({ op: 'set', name: '--radius', scope: 'light', value: 'red; } body { x: 1' })).status).toBe('error')
     expect((await th({ op: 'set', name: 'radius', scope: 'light', value: '1px' })).status).toBe('error')
+    expect(await th({ op: 'set', name: '--radius', scope: 'dark', value: null })).toMatchObject({ status: 'written', from: '0' })
+    expect(src('manifest.theme.css')).toContain('.dark {\n    --color-page: var(--color-neutral-950);\n}')
+    // A theme without dark mode gets a .dark block after its light one.
+    writeFileSync(path.join(dir, 'manifest.theme.css'), ':root {\n    --color-page: white;\n}\n\nbody { margin: 0 }\n')
+    expect(await th({ op: 'set', name: '--color-page', scope: 'dark', value: 'black' })).toMatchObject({ status: 'written', from: null })
+    expect(src('manifest.theme.css')).toBe(':root {\n    --color-page: white;\n}\n\n.dark {\n    --color-page: black;\n}\n\nbody { margin: 0 }\n')
+    expect(await th({ op: 'set', name: '--color-page', scope: 'dark', value: null })).toMatchObject({ status: 'written', from: 'black' })
+    expect(src('manifest.theme.css')).toBe(':root {\n    --color-page: white;\n}\n\n.dark {\n}\n\nbody { margin: 0 }\n')
     unlinkSync(path.join(dir, 'manifest.theme.css'))
 })
 

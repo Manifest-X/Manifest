@@ -4,7 +4,7 @@
   "description": "Zero-dependency dev server for Manifest projects",
   "type": "module",
   "bin": {
-    "mnfst-run": "./bin/mnfst-run.js"
+    "mnfst-run": "bin/mnfst-run.js"
   },
   "files": [
     "bin",

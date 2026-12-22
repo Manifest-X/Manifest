@@ -382,7 +382,7 @@ function projectInfo(manifest = {}) {
   try { for (const f of readdirSync(join(root, 'components'))) if (f.endsWith('.html') && NEW_COMPONENT.test(basename(f, '.html'))) names.add(basename(f, '.html')); } catch { }
   if (names.size) out.components = [...names].sort();
   const el = elementCatalog();
-  out.elements = { groups: el.groups, items: el.items.map(m => ({ key: m.key, name: m.name, group: m.group, icon: m.icon, holds: m.holds })) };
+  out.elements = { groups: el.groups, items: el.items.map(m => ({ key: m.key, name: m.name, group: m.group, icon: m.icon, holds: m.holds, ...catalogShape(m.markup) })) };
   const field = (text, name) => { const m = text.match(new RegExp('^\\s*[-*]\\s*\\*\\*' + name + ':\\*\\*\\s*(.+?)\\s*$', 'mi')); return m ? m[1].replace(/^[`<]+|[`>]+$/g, '') : ''; };
   const url = (v) => { try { const u = new URL(v); return /^https?:$/.test(u.protocol) ? u.href : ''; } catch { return ''; } };
   for (const f of ['CLAUDE.md', 'AGENTS.md']) {
@@ -2156,6 +2156,12 @@ function moveText(html, r, ins) {
 let ELEMENT_CATALOG = null;
 const elementCatalog = () => ELEMENT_CATALOG || (ELEMENT_CATALOG = JSON.parse(readFileSync(new URL('./preview-edit-elements.json', import.meta.url), 'utf8')));
 function freshId(html, base) { for (;;) { const id = base + '-' + randomBytes(2).toString('hex'); if (!html.includes(id)) return id; } }
+// What marks a page element as one of the catalog's: its tag, classes, and telling attributes.
+function catalogShape(markup) {
+  const open = (markup.match(/^<[^>]*>/) || [''])[0], t = scanTag(open), want = {};
+  for (const a of (t && t.attrs) || []) if (/^x-/.test(a.lower)) want[a.lower.split('.')[0]] = null; else if (a.lower === 'type' || a.lower === 'role') want[a.lower] = a.value;
+  return { tag: t ? t.tag.toLowerCase() : '', cls: (attrOf(open, 'class') || '').split(/\s+/).filter(c => c && !/[-:]\d|^(gap|grid-cols|size|p|m|w|h)-/.test(c)), want };
+}
 // The markup for a catalog element; inner (an element's own content, when replacing it) fills its text.
 function catalogMarkup(p, html, inner) {
   const m = typeof p.element === 'string' && elementCatalog().items.find(x => x.key === p.element); if (!m) return null;
@@ -2682,13 +2688,34 @@ function themeSet(p) {
   if (!p || !/^--[\w-]+$/.test(p.name || '') || (p.scope !== 'light' && p.scope !== 'dark')) return { status: 'error', reason: 'malformed edit' };
   const t = themeFileOf(); if (t.error) return { status: 'error', reason: t.error };
   const refused = writeRefusal(t.file, 'css'); if (refused) return { status: 'error', reason: refused };
+  const css = readFileSync(t.file, 'utf8'), blocks = themeBlocks(css).filter(b => b.scope === p.scope);
+  // No value: the declaration goes (undoing one that was added).
+  if (p.value === null) {
+    for (const b of blocks) {
+      const d = b.decls.find(x => x.name === p.name); if (!d) continue;
+      let a = css.lastIndexOf(p.name, d.start), e = css[d.end] === ';' ? d.end + 1 : d.end;
+      const ls = css.lastIndexOf('\n', a - 1) + 1; if (!css.slice(ls, a).trim()) a = ls;
+      if (css[e] === '\r') e++;
+      if (css[e] === '\n' && a === ls) e++;
+      commitFiles(new Map([[t.file, css.slice(0, a) + css.slice(e)]]));
+      return { status: 'written', file: t.rel, from: d.value };
+    }
+    return { status: 'noop', file: t.rel };
+  }
   const why = themeValueRefusal(p.value); if (why) return { status: 'error', reason: `That value can't be used (${why}).` };
-  const css = readFileSync(t.file, 'utf8'), value = String(p.value).trim(), blocks = themeBlocks(css).filter(b => b.scope === p.scope);
+  const value = String(p.value).trim();
   let out = null, from = null;
   for (const b of blocks) { const d = b.decls.find(x => x.name === p.name); if (d) { from = d.value; out = css.slice(0, d.start) + ' ' + value + css.slice(d.end); break; } }
   if (out == null) {
     const b = blocks[0];
-    if (!b) return { status: 'error', reason: p.scope === 'dark' ? 'The theme has no dark mode block to add this to.' : 'The theme has no :root block to add this to.' };
+    if (!b && p.scope === 'dark') {
+      const light = themeBlocks(css).find(x => x.scope === 'light');
+      const at = light ? light.close + 1 : css.length;
+      out = css.slice(0, at) + '\n\n.dark {\n    ' + p.name + ': ' + value + ';\n}' + css.slice(at);
+      commitFiles(new Map([[t.file, out]]));
+      return { status: 'written', file: t.rel, from: null };
+    }
+    if (!b) return { status: 'error', reason: 'The theme has no :root block to add this to.' };
     let at = b.close; while (at > b.open + 1 && /\s/.test(css[at - 1])) at--;
     const sep = css[at - 1] === ';' || css[at - 1] === '{' ? '' : ';';
     out = css.slice(0, at) + sep + '\n    ' + p.name + ': ' + value + ';' + css.slice(at);
