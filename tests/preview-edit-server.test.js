@@ -226,3 +226,43 @@ it('saves text that also appears in another file to the file the element came fr
     }
     finally { s.proc.kill(); rmSync(at, { recursive: true, force: true }) }
 }, 30000)
+
+it('saves a component copy\'s words, links and styles on that copy, with apply and reset', async () => {
+    const at = mkdtempSync(path.join(tmpdir(), 'mnfst-preview-edit-copy-'))
+    mkdirSync(path.join(at, 'components'))
+    writeFileSync(path.join(at, 'manifest.json'), '{"components":["components/card.html"]}')
+    writeFileSync(path.join(at, 'index.html'), '<html><body><x-card></x-card><x-card></x-card></body></html>')
+    const CARD = '<article class="p-4"><h3>Title</h3><a href="/a">More</a></article>'
+    writeFileSync(path.join(at, 'components/card.html'), CARD)
+    const s = await start(['--edit'], at)
+    try {
+        const origin = `http://localhost:${s.port}`
+        const token = (await fetch(`${origin}/`).then(r => r.text())).match(/data-token="(\w+)"/)[1]
+        const post = (route, b) => fetch(`${origin}/__edit/${route}`, { method: 'POST', headers: { Origin: origin, 'X-Manifest-Edit': token, 'Content-Type': 'application/json' }, body: JSON.stringify({ page: '/', ...b }) }).then(r => r.json())
+        const card = () => readFileSync(path.join(at, 'components/card.html'), 'utf8'), page = () => readFileSync(path.join(at, 'index.html'), 'utf8')
+        const second = { instance: { name: 'card', nth: 1, count: 2 } }
+        expect(await post('copy', { ...second, op: 'set', kind: 'text', tag: 'h3', tnth: 0, tcount: 1, value: 'Second' })).toMatchObject({ status: 'written', prop: 'heading', from: null })
+        expect(card()).toContain(`<h3 x-text="$modify('heading')">Title</h3>`)
+        expect(page()).toBe('<html><body><x-card></x-card><x-card heading="Second"></x-card></body></html>')
+        expect((await post('copy', { ...second, op: 'set', kind: 'text', tag: 'h3', tnth: 0, tcount: 1, value: '<strong>Bold</strong> $5' })).prop).toBe('heading')
+        expect(card()).toContain(`<h3 x-html="$modify('heading')">`)
+        expect((await post('copy', { ...second, op: 'set', kind: 'text', tag: 'h3', tnth: 0, tcount: 1, value: '$5 off' })).from).toBe('<strong>Bold</strong> $5')
+        expect(page()).toContain(`:heading="'$5 off'"`)
+        expect((await post('copy', { ...second, op: 'set', kind: 'href', tag: 'a', tnth: 0, tcount: 1, value: 'javascript:alert(1)' })).status).toBe('error')
+        expect((await post('copy', { ...second, op: 'set', kind: 'href', tag: 'a', tnth: 0, tcount: 1, value: '/b' })).prop).toBe('link')
+        expect((await post('copy', { ...second, op: 'set', kind: 'text', tag: 'h3', tnth: 0, tcount: 2, value: 'X' })).status).toBe('error')
+        expect((await post('attr', { ...second, tag: 'article', match: { class: 'p-4' }, set: {}, classes: { add: ['shadow'], remove: [] } })).status).toBe('written')
+        expect((await post('attr', { ...second, tag: 'article', match: { class: 'p-4 shadow' }, set: {}, classes: { add: [], remove: ['p-4'] } })).status).toBe('error')
+        expect(page()).toContain('class="shadow"')
+        expect(await post('copy', { ...second, op: 'prop', prop: 'link', value: null })).toMatchObject({ status: 'written' })
+        expect(page()).not.toContain('link=')
+        expect(await post('copy', { ...second, op: 'apply' })).toMatchObject({ status: 'written', props: { heading: '$5 off' } })
+        expect(card()).toContain('>$5 off</h3>')
+        expect(page()).toBe('<html><body><x-card></x-card><x-card class="shadow"></x-card></body></html>')
+        expect((await post('copy', { ...second, op: 'reset' })).status).toBe('noop')
+        await post('copy', { ...second, op: 'set', kind: 'text', tag: 'h3', tnth: 0, tcount: 1, value: 'Again' })
+        expect(await post('copy', { ...second, op: 'reset' })).toMatchObject({ status: 'written', props: { heading: 'Again' } })
+        expect(page()).toBe('<html><body><x-card></x-card><x-card class="shadow"></x-card></body></html>')
+    }
+    finally { s.proc.kill(); rmSync(at, { recursive: true, force: true }) }
+}, 30000)

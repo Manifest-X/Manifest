@@ -137,6 +137,25 @@
   }
   // Which file the element is written in (its component, or the page), and its place among look-alikes there.
   function ownerRoot(n) { for (var p = n; p && p !== document.body; p = p.parentElement) if (p._manifestComponent) return p; return null; }
+  // An element inside a component copy (not the copy's own tag): where it sits among the component's elements of its kind.
+  function copyFor(el) {
+    var r = ownerRoot(el); if (!r || !r.getAttribute('data-component')) return null;
+    var inst = instanceOf(r); if (!inst || inst.nth < 0) return null;
+    var roots = (r._manifestHost && r._manifestHost.roots) || [r], T = el.tagName, all = [];
+    roots.forEach(function (x) { if (x.tagName === T) all.push(x); Array.prototype.forEach.call(x.querySelectorAll(T.toLowerCase()), function (n) { if (ownerRoot(n) === x || roots.indexOf(ownerRoot(n)) >= 0) all.push(n); }); });
+    return { instance: inst, page: location.pathname, tag: T.toLowerCase(), tnth: all.indexOf(el), tcount: all.length };
+  }
+  function copySet(el, c, kind, value, back) {
+    var body = Object.assign({ op: 'set', kind: kind, value: value }, c);
+    return post('/__edit/copy', body).then(function (res) {
+      if (res.status === 'noop') return true;
+      if (res.status !== 'written') { if (back) back(); toast(res.reason || 'Not saved.', true); return false; }
+      hush(res.files); dropComponentCache(res.component);
+      remember({ kind: 'copy', instance: c.instance, page: c.page, prop: res.prop, from: res.from, to: value, label: res.file });
+      return true;
+    }, function (e) { if (back) back(); toast(serverError(e), true); return false; });
+  }
+  function dropComponentCache(name) { var L = window.ManifestComponentsLoader; if (name && L) { if (L.cache) delete L.cache[name]; if (L._raw) delete L._raw[name]; } }
   function withScope(o, el, same) {
     var r = ownerRoot(el), mine = same.filter(function (n) { return ownerRoot(n) === r; });
     o.scope = r ? compName(r) : ''; o.snth = mine.indexOf(el); o.scount = mine.length;
@@ -262,6 +281,8 @@
       }, function (e) { fail('Not saved: ' + ((e && e.message) || 'the cloud update failed') + '.'); });
       return;
     }
+    var cc = copyFor(a.el);
+    if (cc) { var mk = innerMarkup(a.el); if (mk != null) { copySet(a.el, cc, 'text', mk.trim(), function () { a.el.innerHTML = a.html; }); return; } }
     var body = { page: location.pathname, tag: a.el.tagName.toLowerCase(), before: a.before, after: after, nth: a.nth, count: a.count, scope: a.scope, snth: a.snth, scount: a.scount };
     post('/__edit/text', body).then(function (res) {
       if (res.status === 'written') {
@@ -300,6 +321,8 @@
     var fail = function (msg) { a.el.innerHTML = a.html; if (sel === a.el) showChip(a.el); toast(msg, true); };
     var inner = innerMarkup(a.el);
     if (inner == null) { fail('This text has parts the page adds, so its formatting can\'t be changed here. Ask in chat.'); return; }
+    var cc = copyFor(a.el);
+    if (cc) { copySet(a.el, cc, 'text', inner.trim(), function () { a.el.innerHTML = a.html; }).then(function () { if (sel === a.el) showChip(a.el); }); return; }
     var inst = instanceOf(a.el), body = Object.assign({}, a.ident, { op: 'inner', inner: inner.trim() });
     if (inst && body.tag.indexOf('x-') === 0) body.instance = inst;
     post('/__edit/structure', body).then(function (res) {
@@ -466,7 +489,14 @@
     var names = Object.keys(set).filter(function (n) { return (ident.match[n] == null ? null : ident.match[n]) !== set[n]; }), changed = {};
     names.forEach(function (n) { changed[n] = set[n]; });
     if (!names.length) return Promise.resolve(true);
+    var inst = instanceOf(el), cc = !inst && copyFor(el);
+    if (cc && names.every(function (n) { return n === 'href' || n === 'src' || n === 'alt'; })) {
+      var undo = function () { var back = {}; names.forEach(function (n) { back[n] = n in ident.match ? ident.match[n] : null; }); setAttrs(el, back); };
+      if (names.some(function (n) { return changed[n] == null; })) { undo(); toast('This copy can change the value, not remove it. Edit the component to remove it.', true); return Promise.resolve(false); }
+      return names.reduce(function (pr, n) { return pr.then(function (ok) { return ok && copySet(el, cc, n, changed[n], undo); }); }, Promise.resolve(true)).then(function (ok) { if (ok) setAttrs(el, changed); return ok; });
+    }
     var body = Object.assign({}, ident, { set: changed });
+    if (inst) body.instance = inst;
     var revert = function () { var back = {}; names.forEach(function (n) { back[n] = n in ident.match ? ident.match[n] : null; }); setAttrs(el, back); };
     return post('/__edit/attr', body).then(function (res) {
       if (res.status === 'written') {
@@ -482,6 +512,7 @@
   function attrApplied(res, body, except) {
     var files = res.files || [res.file], until = Date.now() + 4000;
     files.forEach(function (f) { if (f) quiet[f] = until; });
+    if (body.instance) { if (!except) document.querySelectorAll('[data-component]').forEach(function (n) { var i = instanceOf(n); if (i && i.name === body.instance.name && i.nth === body.instance.nth && n.tagName.toLowerCase() === body.tag) applyTo(n, body); }); return; }
     document.querySelectorAll(body.tag).forEach(function (n) { if (n !== except && attrsMatch(n, body.match)) applyTo(n, body); });
     if (res.component) { var L = window.ManifestComponentsLoader; if (L) { if (L.cache) delete L.cache[res.component]; if (L._raw) delete L._raw[res.component]; } }
   }
@@ -522,6 +553,13 @@
         if (du) { hush(res.files); select(null); (back ? du.back : du.fwd)(); done(); return; }
         done(); location.reload();
       }, function (e) { busyUntil = 0; release(); toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
+      return;
+    }
+    if (entry.kind === 'copy') {
+      post('/__edit/copy', { op: 'prop', instance: entry.instance, page: entry.page, prop: entry.prop, value: back ? entry.from : entry.to }).then(function (res) {
+        if (res.status !== 'written' && res.status !== 'noop') { failed(res.reason || 'not saved.'); return; }
+        hush(res.files); done(); location.reload();
+      }, function (e) { release(); toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
       return;
     }
     if (entry.kind === 'attr') {
@@ -998,6 +1036,19 @@
     document.querySelectorAll('[data-component]').forEach(function (n) { var id = n.getAttribute('data-component'); if (compName(n) === name && ids.indexOf(id) < 0) ids.push(id); });
     return { name: name, nth: ids.indexOf(mine), count: ids.length };
   }
+  function copyRoot(el) { var r = ownerRoot(el); return r && r.getAttribute('data-component') && instanceOf(r) && instanceOf(r).nth >= 0 ? r : null; }
+  function copyContent(op) {
+    var r = copyRoot(panelEl || sel); if (!r) return;
+    if (active) commit();
+    var body = { op: op, instance: instanceOf(r), page: location.pathname };
+    post('/__edit/copy', body).then(function (res) {
+      if (res.status === 'noop') { toast(res.reason || 'Nothing to change.'); return; }
+      if (res.status !== 'written') { toast(res.reason || 'Not changed.', true); return; }
+      hush(res.files); dropComponentCache(res.component);
+      session('notice', op === 'apply' ? 'This copy\'s content is now the component\'s, for every copy.' : 'This copy shows the component\'s content again.');
+      location.reload();
+    }, function (e) { toast(serverError(e), true); });
+  }
   function item(act, label, keys, off, cls) { return '<button class="it' + (cls ? ' ' + cls : '') + '" role="menuitem" data-act="' + act + '"' + (off ? ' disabled' : '') + '><span>' + esc(label) + '</span>' + (keys ? '<kbd>' + keys + '</kbd>' : '') + '</button>'; }
   function slug(s) { return String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'block'; }
   function elementTab(el) {
@@ -1014,6 +1065,7 @@
       item('paste', 'Paste after', MOD + 'V', !!lock || !session('clip')) + '<hr>' +
       item('up', 'Move up', '', !!lock) + item('down', 'Move down', '', !!lock) + '<hr>' +
       (inst ? item('detach', 'Detach this copy', '', !!lock) : item('component', 'Make component…', '', !!lock)) +
+      (copyRoot(el) ? item('copy-apply', 'Apply content to component', '', !!lock) + item('copy-reset', 'Reset to component content', '', !!lock) : '') +
       item('lock', own ? 'Unlock' : 'Lock', SHIFT + MOD + 'L', !!lock && !own) + '<hr>' +
       item('delete', 'Delete', MAC ? '⌫' : 'Del', !!lock, 'danger');
   }
@@ -1434,7 +1486,8 @@
     }
   }
   function saveClasses(el, add, remove) {
-    var body = Object.assign(identity(el), { set: {}, classes: { add: add, remove: remove } }), back = { classes: { add: remove, remove: add } };
+    var body = Object.assign(identity(el), { set: {}, classes: { add: add, remove: remove } }), back = { classes: { add: remove, remove: add } }, inst = instanceOf(el);
+    if (inst) body.instance = inst;
     applyTo(el, body); fillStyles(qValue());
     post('/__edit/attr', body).then(function (res) {
       if (res.status === 'written') { attrApplied(res, body, el); remember({ kind: 'attr', body: body, label: res.file }); return; }
@@ -1650,6 +1703,7 @@
     else if (act === 'ins') insert(v);
     else if (act === 'retag') retag(v);
     else if (act === 'make') { var n = panel.querySelector('[name=cname]').value.trim(); structure('component', el, { name: n }); }
+    else if (act === 'copy-apply' || act === 'copy-reset') copyContent(act.slice(5));
     else if (/^(duplicate|copy|cut|paste|up|down|detach|delete)$/.test(act)) structure(act, el);
     else if (act === 'related') showRelated(v);
     else if (act === 'cls') { var q = panel.querySelector('[name=q]'); if (!b.closest('.tag') && q) q.value = ''; toggleClass(v); if (q) q.focus(); }
@@ -1674,12 +1728,12 @@
       if (!themeDlg.open) { root.querySelector('.tback').hidden = false; themeDlg.show(); themeDlg.focus(); }
     }, function (e) { toast(serverError(e).replace('Not saved', 'Couldn\'t read the theme'), true); });
   }
-  function preview(name, value) {
+  function preview(name, value, scope) {
     var v = esc(value);
     if (/^--color-/.test(name)) return '<button class="sw" data-act="swatch" data-v="' + esc(name) + '" title="Pick a colour" style="background:' + v + '"></button>';
     if (/^--shadow/.test(name)) return '<span class="sw flat" style="background:var(--inv);box-shadow:' + v + '"></span>';
     if (/^--radius/.test(name)) return '<span class="sw flat" style="border-radius:' + v + ';border:2px solid var(--mute);box-shadow:none"></span>';
-    if (/^--font-/.test(name)) return '<button class="sw flat font" data-act="fonts" data-v="' + esc(name) + '" title="Choose a font" style="font-family:' + v + '">Aa</button>';
+    if (/^--font-/.test(name)) return '<button class="sw flat font" data-act="fonts" data-v="' + esc(name) + '" data-sc="' + (scope || 'light') + '" title="Choose a font" style="font-family:' + v + '">Aa</button>';
     return '';
   }
   // A theme value with the theme's own variables filled in, as light or dark mode would show it.
@@ -1707,7 +1761,7 @@
     var row = function (v) {
       used[v.name] = 1;
       if (/^--color-/.test(v.name)) return colorRow(v, 'light');
-      var one = function (scope) { var pv = preview(v.name, resolved(v[scope], scope)).replace('data-act="fonts"', 'data-act="fonts" data-sc="' + scope + '"'); return '<div class="trow' + (pv ? '' : ' np') + '">' + pv + '<span title="' + esc(v.name) + '">' + esc(themeLabel(v.name)) + (scope === 'dark' ? ' (dark mode)' : '') + '</span><input type="text" name="t:' + esc(v.name) + '" data-sc="' + scope + '" value="' + esc(v[scope]) + '" spellcheck="false" autocomplete="off"></div>'; };
+      var one = function (scope) { var pv = preview(v.name, resolved(v[scope], scope), scope); return '<div class="trow' + (pv ? '' : ' np') + '">' + pv + '<span title="' + esc(v.name) + '">' + esc(themeLabel(v.name)) + (scope === 'dark' ? ' (dark mode)' : '') + '</span><input type="text" name="t:' + esc(v.name) + '" data-sc="' + scope + '" value="' + esc(v[scope]) + '" spellcheck="false" autocomplete="off"></div>'; };
       return (v.light != null ? one('light') : '') + (v.dark != null ? one('dark') : '');
     };
     var title = function (g) { return '<h4>' + g[0] + (g[2] ? infoTip(g[2]) : '') + '</h4>'; };
@@ -1766,15 +1820,16 @@
   }
   function chooseFont(b) {
     var f = fontsFor; if (!f) return;
-    var input = themeField(f.name, f.sc), fam = b.getAttribute('data-f');
+    var input = themeField(f.name, f.sc), fam = b.getAttribute('data-f'), list = themeDlg.querySelector('.flist');
+    if (list && list.getAttribute('aria-busy') === 'true') return;
     if (!fam) { closeFonts(); if (input) { input.value = b.getAttribute('data-stack'); saveTheme(f.name, input.value, input); } return; }
-    b.disabled = true; b.querySelector('small').textContent = 'Adding to the project…';
+    b.disabled = true; b.querySelector('small').textContent = 'Adding to the project…'; if (list) list.setAttribute('aria-busy', 'true');
     post('/__edit/font', { family: fam }).then(function (r) {
       if (r.status !== 'written') throw new Error(r.reason || 'Not added.');
       closeFonts();
       if (input) { input.value = r.stack; saveTheme(f.name, r.stack, input); }
       toast(fam + ' was added to ' + r.folder + '.');
-    }, function (e) { b.disabled = false; b.querySelector('small').textContent = serverError(e); });
+    }, function (e) { b.disabled = false; if (list) list.removeAttribute('aria-busy'); b.querySelector('small').textContent = serverError(e); });
   }
   // Manifest's colour picker, run by the page's own Manifest; the browser's picker when the page has none.
   var cp = null, cpFor = null;
@@ -1805,24 +1860,25 @@
     pctx.clearRect(0, 0, 1, 1); pctx.fillStyle = '#010203'; pctx.fillStyle = c; if (pctx.fillStyle === '#010203' && c !== '#010203') return null;
     pctx.fillRect(0, 0, 1, 1); return pctx.getImageData(0, 0, 1, 1).data;
   }
-  function asPaletteVar(v) {
-    if (!/^(#|rgb|hsl|oklch|oklab|lab|lch)/i.test(v)) return v;
+  function asPaletteVar(v, self) {
+    if (!/^(#|rgb|hsl|oklch|oklab|lab|lch)/i.test(v) || /^--color-[a-z]+-\d+$/.test(self)) return v;
     var want = pixel(v); if (!want || want[3] < 255) return v;
     if (!paletteRgb) {
       var cs = getComputedStyle(document.documentElement); paletteRgb = [];
       HUES.forEach(function (h) { SHADES.forEach(function (n) { var name = '--color-' + h + '-' + n, val = cs.getPropertyValue(name).trim(), px = val && pixel(val); if (px) paletteRgb.push([name, px]); }); });
     }
-    for (var i = 0; i < paletteRgb.length; i++) { var px = paletteRgb[i][1]; if (Math.abs(px[0] - want[0]) <= 2 && Math.abs(px[1] - want[1]) <= 2 && Math.abs(px[2] - want[2]) <= 2) return 'var(' + paletteRgb[i][0] + ')'; }
+    for (var i = 0; i < paletteRgb.length; i++) { var px = paletteRgb[i][1]; if (paletteRgb[i][0] !== self && Math.abs(px[0] - want[0]) <= 2 && Math.abs(px[1] - want[1]) <= 2 && Math.abs(px[2] - want[2]) <= 2) return 'var(' + paletteRgb[i][0] + ')'; }
     return v;
   }
   function cpPicked(v) {
     var f = themeField(cpFor.name, cpFor.sc); if (!f) return;
-    v = asPaletteVar(v);
+    if (/gradient\(/i.test(v)) { themeNote('Theme colours can\'t be gradients. Use the solid or library tab.'); return; }
+    v = asPaletteVar(v, cpFor.name);
     f.value = v;
     var sw = themeDlg.querySelector('.trow.c[data-n="' + cpFor.name + '"] [data-sc="' + cpFor.sc + '"]'); if (sw) sw.style.background = resolved(v, cpFor.sc);
     clearTimeout(f._save); f._save = setTimeout(function () { saveTheme(f.name.slice(2), f.value.trim(), f); }, 300);
   }
-  function cpClose() { cpFor = null; document.querySelectorAll('[data-preview-edit-ui]:popover-open').forEach(function (p) { try { p.hidePopover(); } catch (e) { } }); }
+  function cpClose() { document.querySelectorAll('[data-preview-edit-ui]:popover-open').forEach(function (p) { try { p.hidePopover(); } catch (e) { } }); setTimeout(function () { cpFor = null; }, 100); }
   function themeInput(e) {
     var t = e.target;
     if (t.name === 'picker') { var f = themeField(t._for, t._sc); if (f) { f.value = t.value; var sw = themeDlg.querySelector('.trow.c[data-n="' + t._for + '"] [data-sc="' + t._sc + '"]'); if (sw) sw.style.background = t.value; } }
@@ -1864,11 +1920,12 @@
     if (value === old || old == null && scope === 'dark' && v && value === v.light) return;
     setTheme(name, scope, value).then(function (r) {
       if (r.status === 'written') {
+        paletteRgb = null;
         remember({ kind: 'theme', name: name, scope: scope, from: r.from, to: value, label: r.file });
         var row = input && input.closest('.trow');
         if (row && !row.parentNode) row = themeDlg.querySelector('.trow.c[data-n="' + name + '"]');
         if (row && row.classList.contains('c')) row.outerHTML = colorRow(themeVar(name), scope, scope === 'dark');
-        else if (input) { var sw = swatchOf(input); if (sw.classList.contains('sw')) sw.outerHTML = preview(name, resolved(value, scope)); }
+        else if (input) { var sw = swatchOf(input); if (sw.classList.contains('sw')) sw.outerHTML = preview(name, resolved(value, scope), scope); }
         themeNote('');
       } else if (r.status !== 'noop') { if (input) input.value = old != null ? old : v.light; themeNote(r.reason || 'Not saved.'); }
     }, function (e) { if (input) input.value = old != null ? old : v.light; themeNote(serverError(e)); });

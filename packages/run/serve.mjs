@@ -2071,6 +2071,7 @@ function writeAttrSearch(p, manifest) {
 }
 function writeAttrEdit(p, manifest) {
   const bad = malformedAttr(p, true); if (bad) return { status: 'error', reason: bad };
+  if (p.instance) return writeInstanceAttr(p, manifest);
   const found = findElement(p, manifest);
   if (!found) return writeAttrSearch(p, manifest);
   if (found.error) return { status: 'error', reason: found.error };
@@ -2093,6 +2094,147 @@ function writeAttrEdit(p, manifest) {
   const out = m.html.slice(0, m.n.tagStart) + open + m.html.slice(m.n.openEnd + 1);
   commitFiles(new Map([[m.file, out]]));
   return { status: 'written', file: rel, line: lineAt(m.html, m.n.tagStart), component: componentName(rel, manifest) };
+}
+// A component copy's own tag: its attributes and styles apply to that copy alone (the component appends them to its root).
+function writeInstanceAttr(p, manifest) {
+  const found = findInstanceTag(p, manifest);
+  if (!found) return { status: 'error', reason: 'This copy wasn\'t found in the page\'s files. Ask your AI to change it.' };
+  if (found.error) return { status: 'error', reason: found.error };
+  const m = found.match, wired = modifyNames(readComponent(p.instance.name, manifest));
+  let open = m.open;
+  for (const [n, v] of Object.entries(p.set || {})) {
+    if (wired.has(n.toLowerCase()) || /^(x-|:|@|data-component$)/.test(n)) return { status: 'error', reason: `${n} can't be changed on this copy here.` };
+    open = setAttr(open, n, v);
+  }
+  if (p.classes) {
+    const have = (attrOf(open, 'class') || '').split(/\s+/).filter(Boolean), drop = p.classes.remove || [];
+    const missing = drop.filter(c => !have.includes(c));
+    if (missing.length) return { status: 'error', reason: `The ${missing.join(', ')} style comes from the component, so removing it would change every copy. Open the component file, or ask your AI.` };
+    const next = have.filter(c => !drop.includes(c)).concat((p.classes.add || []).filter((c, i, a) => !have.includes(c) && a.indexOf(c) === i));
+    open = setAttr(open, 'class', next.length ? next.join(' ') : null);
+  }
+  const rel = relKey(relative(root, m.file));
+  if (open === m.open) return { status: 'noop', file: rel };
+  commitFiles(new Map([[m.file, m.html.slice(0, m.n.tagStart) + open + m.html.slice(m.n.openEnd + 1)]]));
+  return { status: 'written', file: rel, line: lineAt(m.html, m.n.tagStart) };
+}
+// Per-copy content: words, links and images saved as the copy's props, read by $modify in the component,
+// whose own content stays the default for copies without the prop.
+const MODIFY_REF = /^\s*\$modify\(\s*['"]([\w-]+)['"]\s*\)\s*$/;
+const SINKS = { text: ['x-text', 'x-html'], href: [':href'], src: [':src'], alt: [':alt'] };
+const ALL_SINKS = [].concat(...Object.values(SINKS));
+const RESERVED_PROP = /^(id|class|style|title|hidden|href|src|alt|lang|dir|slot|is|role|tabindex|draggable|name|value|type|x-.*|data-.*|aria-.*|on.*)$/;
+function readComponent(name, manifest) { const f = componentFile(name, manifest); return f ? { file: f, html: readFileSync(f, 'utf8') } : null; }
+function modifyNames(comp) {
+  const out = new Set(); if (!comp) return out;
+  for (const m of comp.html.matchAll(/\$modify\(\s*['"]([\w-]+)['"]/g)) out.add(m[1].toLowerCase());
+  return out;
+}
+// Props wired to content: prop name → { n (element), sink }.
+function wiredProps(comp) {
+  const out = new Map();
+  for (const n of allElements(parseHTML(comp.html))) {
+    if (n.implied) continue;
+    const open = openOf(comp.html, n);
+    for (const sink of ALL_SINKS) { const v = attrOf(open, sink), m = v && v.match(MODIFY_REF); if (m) out.set(m[1].toLowerCase(), { n, sink }); }
+  }
+  return out;
+}
+function propBase(tag, kind) {
+  if (kind === 'href') return 'link';
+  if (kind === 'src') return 'image';
+  if (kind === 'alt') return 'image-description';
+  if (/^h[1-6]$/.test(tag)) return 'heading';
+  return { a: 'link-text', button: 'label', li: 'item', label: 'label', figcaption: 'caption', blockquote: 'quote', summary: 'summary' }[tag] || 'text';
+}
+// A prop as written on the copy's tag: static text, or a JS string where static text would read as an expression.
+function propAttr(open, prop, value) {
+  open = setAttr(setAttr(open, prop, null), ':' + prop, null);
+  if (value == null) return open;
+  const v = String(value);
+  return v.trimStart().startsWith('$') ? setAttr(open, ':' + prop, "'" + v.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, '\\n') + "'") : setAttr(open, prop, v);
+}
+function propOf(open, prop) {
+  const bound = attrOf(open, ':' + prop);
+  if (bound != null) { const m = bound.match(/^'((?:[^'\\]|\\.)*)'$/); return m ? m[1].replace(/\\(.)/g, (x, c) => c === 'n' ? '\n' : c) : undefined; }
+  return attrOf(open, prop);
+}
+function copyEdit(p, manifest) {
+  if (!p || !p.instance || !['set', 'apply', 'reset', 'prop'].includes(p.op)) return { status: 'error', reason: 'malformed edit' };
+  const found = findInstanceTag(p, manifest);
+  if (!found) return { status: 'error', reason: 'This copy wasn\'t found in the page\'s files. Ask your AI to change it.' };
+  if (found.error) return { status: 'error', reason: found.error };
+  const comp = readComponent(p.instance.name, manifest); if (!comp) return { status: 'error', reason: 'The component file wasn\'t found.' };
+  for (const f of [found.match.file, comp.file]) { const why = writeRefusal(f, 'html'); if (why) return { status: 'error', reason: why }; }
+  const inst = found.match, wired = wiredProps(comp), irel = relKey(relative(root, inst.file));
+  const writeInst = (open, compHtml) => {
+    const files = new Map();
+    if (open !== inst.open) files.set(inst.file, inst.html.slice(0, inst.n.tagStart) + open + inst.html.slice(inst.n.openEnd + 1));
+    if (compHtml != null && compHtml !== comp.html) files.set(comp.file, compHtml);
+    if (!files.size) return { status: 'noop', file: irel };
+    commitFiles(files);
+    return { status: 'written', file: irel, files: [...files.keys()].map(f => relKey(relative(root, f))), component: p.instance.name, line: lineAt(inst.html, inst.n.tagStart) };
+  };
+  // Undo: one prop back to an earlier value (null removes it).
+  if (p.op === 'prop') {
+    if (typeof p.prop !== 'string' || !wired.has(p.prop.toLowerCase()) || (p.value != null && typeof p.value !== 'string')) return { status: 'error', reason: 'malformed edit' };
+    return writeInst(propAttr(inst.open, p.prop, p.value));
+  }
+  const mine = [...wired.keys()].filter(k => propOf(inst.open, k) != null);
+  const props = Object.fromEntries(mine.map(k => [k, propOf(inst.open, k)]));
+  if (p.op === 'reset' || p.op === 'apply') {
+    if (!mine.length) return { status: 'noop', file: irel, reason: 'This copy has no content of its own.' };
+    let html = null;
+    if (p.op === 'apply') {
+      html = comp.html;
+      const edits = mine.map(k => ({ w: wired.get(k), v: props[k] })).sort((a, b) => b.w.n.tagStart - a.w.n.tagStart);
+      for (const { w, v } of edits) {
+        if (w.sink === 'x-text' || w.sink === 'x-html') {
+          if (w.n.void) continue;
+          const inner = w.sink === 'x-html' ? cleanInner(v) : { markup: escText(v) };
+          if (inner.why) return { status: 'error', reason: inner.why };
+          html = html.slice(0, w.n.innerStart) + inner.markup + html.slice(w.n.innerEnd);
+        } else {
+          const attr = w.sink.slice(1);
+          if (attr === 'href' && !safeUrl(v)) return { status: 'error', reason: 'That link can\'t be used.' };
+          html = html.slice(0, w.n.tagStart) + setAttr(openOf(html, w.n), attr, v) + html.slice(w.n.openEnd + 1);
+        }
+      }
+    }
+    return Object.assign(writeInst(mine.reduce((o, k) => propAttr(o, k, null), inst.open), html), { props });
+  }
+  // set: one element's words, link or image on this copy.
+  const kind = p.kind, sinks = SINKS[kind];
+  if (!sinks || typeof p.tag !== 'string' || !/^[a-z][a-z0-9-]*$/.test(p.tag) || typeof p.value !== 'string' || p.value.length > 20000) return { status: 'error', reason: 'malformed edit' };
+  if (!Number.isInteger(p.tnth) || !Number.isInteger(p.tcount)) return { status: 'error', reason: 'malformed edit' };
+  const els = allElements(parseHTML(comp.html)).filter(n => !n.implied && n.name === p.tag && !inTemplate(n));
+  if (els.length !== p.tcount || !els[p.tnth]) return { status: 'error', reason: 'This part of the component is repeated or shown by its logic, so this copy\'s version can\'t be saved. Open the component file, or ask your AI.' };
+  const n = els[p.tnth], open = openOf(comp.html, n);
+  let value = p.value, sink = sinks[0];
+  if (kind === 'text') {
+    if (NOT_COPY.test(n.name) || n.void) return { status: 'error', reason: 'This can\'t be changed here.' };
+    if (/</.test(value)) { const c = cleanInner(value); if (c.why) return { status: 'error', reason: c.why }; value = c.markup; sink = 'x-html'; }
+    else value = decodeEntities(value).replace(/ /g, ' ');
+  }
+  if (kind === 'href' && !safeUrl(value)) return { status: 'error', reason: 'That link can\'t be used.' };
+  // The element's existing $modify prop, else a new one named for what it holds.
+  let prop = null, compOpen = open;
+  for (const s of sinks) {
+    const v = attrOf(open, s); if (v == null) continue;
+    const m = v.match(MODIFY_REF);
+    if (!m) return { status: 'error', reason: 'This is filled in by the page\'s logic, so it can\'t be changed here.' };
+    prop = m[1];
+    if (s !== sink) compOpen = setAttr(setAttr(compOpen, s, null), sink, `$modify('${prop}')`);
+  }
+  if (!prop) {
+    const taken = new Set([...modifyNames(comp), ...scanTag(inst.open).attrs.map(a => a.lower.replace(/^:/, ''))]);
+    const base = propBase(n.name, kind); let i = 1;
+    do { prop = base + (i > 1 ? '-' + i : ''); i++; } while (taken.has(prop) || RESERVED_PROP.test(prop));
+    compOpen = setAttr(compOpen, sink, `$modify('${prop}')`);
+  }
+  const compHtml = comp.html.slice(0, n.tagStart) + compOpen + comp.html.slice(n.openEnd + 1);
+  const from = propOf(inst.open, prop);
+  return Object.assign(writeInst(propAttr(inst.open, prop, value), compHtml), { prop, from: from == null ? null : from });
 }
 // Where an element is written, for opening its file or describing it in chat.
 function locateElement(p, manifest) {
@@ -2718,9 +2860,15 @@ async function googleFonts() {
   return fontList;
 }
 const FONT_FALLBACK = { 'Serif': 'ui-serif, Georgia, serif', 'Monospace': 'ui-monospace, SFMono-Regular, Menlo, monospace', 'Handwriting': 'cursive' };
+let fontBusy = false;
 async function installFont(p, manifest) {
+  if (fontBusy) return { status: 'error', reason: 'Another font is still being added. Try again in a moment.' };
+  fontBusy = true;
+  try { return await installFontNow(p, manifest); } finally { fontBusy = false; }
+}
+async function installFontNow(p, manifest) {
   const list = await googleFonts(), meta = list.find(x => x.f === (p && p.family));
-  if (!meta) return { status: 'error', reason: 'That font isn\'t in Google Fonts.' };
+  if (!meta || !/^[A-Za-z0-9][A-Za-z0-9 ]{0,60}$/.test(meta.f)) return { status: 'error', reason: 'That font isn\'t in Google Fonts.' };
   const t = themeFileOf(); if (t.error) return { status: 'error', reason: t.error };
   const refused = writeRefusal(t.file, 'css'); if (refused) return { status: 'error', reason: refused };
   // A variable font's weight axis comes as [min, max]; a static font lists its weights.
@@ -2755,7 +2903,9 @@ async function installFont(p, manifest) {
     rules.push('@font-face {\n' + indent + 'font-family: \'' + meta.f + '\';\n' + indent + 'src: url(\'' + href + '\') format(\'woff2\');\n' + indent + 'font-weight: ' + face.weight + ';\n' + indent + 'font-display: swap;' + (face.range && use.length > 1 ? '\n' + indent + 'unicode-range: ' + face.range + ';' : '') + '\n}');
   }
   const esc = meta.f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const kept = theme.replace(new RegExp('\\n*@font-face\\s*{[^}]*font-family:\\s*[\'"]?' + esc + '[\'"]?\\s*;[^}]*}', 'g'), '');
+  let probe = dir; while (!existsSync(probe)) probe = dirname(probe);
+  const preal = relative(realRoot(), realpathSync.native(probe));
+  if ((preal && outside(preal)) || hiddenSegment(preal)) return { status: 'error', reason: 'That folder resolves outside the project.' };
   mkdirSync(dir, { recursive: true });
   const rreal = relative(realRoot(), realpathSync.native(dir));
   if (outside(rreal) || hiddenSegment(rreal)) return { status: 'error', reason: 'That folder resolves outside the project.' };
@@ -2764,7 +2914,10 @@ async function installFont(p, manifest) {
     const tmp = file + `.mnfst-edit-${process.pid}-${Date.now()}.tmp`;
     writeFileSync(tmp, data); renameSync(tmp, file);
   }
-  commitFiles(new Map([[t.file, kept.replace(/\s*$/, '') + '\n\n' + rules.join('\n\n') + '\n']]));
+  // The theme as it is now (it may have changed during the downloads), without this family's old rules.
+  const now = readFileSync(t.file, 'utf8').replace(new RegExp('\\n*@font-face\\s*{[^}]*font-family:\\s*[\'"]?' + esc + '[\'"]?\\s*;[^}]*}', 'g'), '');
+  const nl = /\r\n/.test(now) ? '\r\n' : '\n';
+  commitFiles(new Map([[t.file, now.replace(/\s*$/, '') + nl + nl + rules.join(nl + nl).replace(/\n/g, nl) + nl]]));
   console.log(`[mnfst-run] font ${meta.f} added to ${relKey(relative(root, dir))}`);
   const stack = (/\s/.test(meta.f) ? '\'' + meta.f + '\'' : meta.f) + ', ' + (FONT_FALLBACK[meta.c] || 'ui-sans-serif, system-ui, sans-serif');
   return { status: 'written', file: t.rel, family: meta.f, stack, folder: relKey(relative(root, dir)) };
@@ -3249,7 +3402,7 @@ const server = createServer((req, res) => {
     return;
   }
 
-  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/restore' || urlPath === '/__edit/theme' || urlPath === '/__edit/reveal' || urlPath === '/__edit/fonts' || urlPath === '/__edit/font') {
+  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/restore' || urlPath === '/__edit/theme' || urlPath === '/__edit/reveal' || urlPath === '/__edit/fonts' || urlPath === '/__edit/font' || urlPath === '/__edit/copy') {
     if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
@@ -3285,6 +3438,7 @@ const server = createServer((req, res) => {
         else if (urlPath === '/__edit/structure') out = structureEdit(body, manifest);
         else if (urlPath === '/__edit/restore') out = restoreSnap(body);
         else if (urlPath === '/__edit/theme') out = body && body.op === 'set' ? themeSet(body) : themeList();
+        else if (urlPath === '/__edit/copy') out = copyEdit(body, manifest);
         else out = writeTextEdit(body, manifest);
       } catch (e) { out = { status: 'error', reason: String(e && e.message || e) }; }
       if (out.status === 'written') console.log(`[mnfst-run] edit saved to ${out.file}`);
