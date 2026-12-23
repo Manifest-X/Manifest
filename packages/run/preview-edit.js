@@ -227,6 +227,11 @@
     if (toastEl.dataset.sticky) hideToast();
     return a;
   }
+  function lines(el) {
+    if (cloudTarget(el) || bound(el) || copyFor(el)) return false;
+    for (var n = el; n && n !== document.body; n = n.parentElement) if (n.hasAttribute('x-text') || n.hasAttribute('x-html') || n.hasAttribute('x-markdown') || n.hasAttribute(':innerhtml') || n.hasAttribute('x-markdown.safe')) return false;
+    return true;
+  }
   function cancel() { var a = end(); a.el.innerHTML = a.html; }
 
   // A record field from a cloud $x source (x-text="item.field" inside x-for="item in $x.source").
@@ -303,7 +308,16 @@
     return out;
   }
   // Formatting left empty by an edit goes.
-  function tidy(el) { el.querySelectorAll('strong,b,em,i,a,span,u,s,del,mark,code,small,sup,sub').forEach(function (n) { if (!n.textContent && !n.querySelector('img,svg,br')) n.remove(); }); }
+  function tidy(el) {
+    el.querySelectorAll('strong,b,em,i,a,span,u,s,del,mark,code,small,sup,sub').forEach(function (n) { if (!n.textContent && !n.querySelector('img,svg,br')) n.remove(); });
+    // A line break at the very end shows nothing once saved.
+    for (;;) {
+      var c = el.lastChild; while (c && c.nodeType === 3 && !c.data.trim()) c = c.previousSibling;
+      if (!c || c.nodeName !== 'BR') break;
+      while (el.lastChild !== c) el.removeChild(el.lastChild);
+      el.removeChild(c);
+    }
+  }
   function innerMarkup(el) {
     var out = '';
     for (var c = el.firstChild; c; c = c.nextSibling) {
@@ -1056,7 +1070,7 @@
     try { if (p.matches(':popover-open')) p.hidePopover(); } catch (e) { }
     p._pePopover = p.getAttribute('popover');
     p.setAttribute('popover', 'manual');
-    try { p.showPopover(); } catch (e) { closeEditPop(); return; }
+    try { p.showPopover(); } catch (e) { p.setAttribute('popover', p._pePopover); delete p._pePopover; toast('This ' + popWord(p) + ' can\'t be opened here. Ask in chat to change it.', true); return; }
     editPop = p;
     // The bar joins the top layer after the popup, so it stays above it.
     try { host.setAttribute('popover', 'manual'); host.showPopover(); } catch (e) { }
@@ -1521,7 +1535,7 @@
     var by = function (c) { return catalog.filter(function (e) { return e.c === c; })[0]; }, out = [], put = function (c) { var e = by(c); if (e && out.indexOf(e) < 0) out.push(e); };
     var colours = function (pre, test) { catalog.forEach(function (e) { if (e.c.indexOf(pre) === 0 && e.k === 'color' && e.sw && test(e.c.slice(pre.length))) put(e.c); }); };
     var tones = function () { ['brand', 'accent', 'positive', 'negative'].forEach(put); };
-    var T = el.tagName, cls = el.classList, field = FIELD_TAGS.test(T) || cls.contains('badge') || el.getAttribute('role') === 'button' || el.hasAttribute('x-colorpicker');
+    var T = el.tagName.toUpperCase(), cls = el.classList, field = FIELD_TAGS.test(T) || cls.contains('badge') || el.getAttribute('role') === 'button' || el.hasAttribute('x-colorpicker');
     if (field) { tones(); ['ghost', 'outlined', 'transparent', 'hug', 'selected', 'sm', 'lg'].forEach(put); }
     else if (cls.contains('avatar')) { tones(); put('sm'); put('lg'); }
     else if (MEDIA_TAGS.test(T)) { ['rounded', 'rounded-full', 'aspect-square', 'aspect-video', 'object-cover', 'w-full'].forEach(put); }
@@ -1759,6 +1773,7 @@
   function shownCode(el) {
     var c = el.cloneNode(true), all = [c].concat(Array.prototype.slice.call(c.querySelectorAll('*')));
     all.forEach(function (n) { for (var i = n.attributes.length - 1; i >= 0; i--) { var a = n.attributes[i].name; if (/^data-preview-edit/.test(a) || RUNTIME_ATTR.test(a)) n.removeAttribute(a); } });
+    if (el._pePopover != null) c.setAttribute('popover', el._pePopover);
     return c.outerHTML;
   }
   function copyCode(el) {
@@ -2095,10 +2110,10 @@
       if (fk) { e.preventDefault(); e.stopPropagation(); openFmt(false); if (fk === 'K') linkForm(); else format({ B: 'strong', I: 'em', U: 'u' }[fk]); }
       else if (e.key === 'Escape' && !fmenu.hidden) { e.preventDefault(); e.stopPropagation(); openFmt(false); }
       else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); var was = active.el; commit(); select(was); }
-      else if (e.key === 'Enter' && !e.isComposing) {
+      else if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault(); e.stopPropagation();
-        // A new line, as in a document; single-value fields (data, cloud records) have no lines, so Enter saves them.
-        if (cloudTarget(active.el) || bound(active.el) || !document.execCommand('insertLineBreak')) commit();
+        // A new line, as in a document. Text filled in from data, translations, markdown or a component copy has no lines, so Enter saves it.
+        if (!lines(active.el) || !document.execCommand('insertLineBreak')) commit();
       }
       else if (e.key === 'Tab') {
         e.preventDefault(); e.stopPropagation();

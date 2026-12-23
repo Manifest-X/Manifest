@@ -2141,20 +2141,22 @@ function wiredProps(html) {
   return out;
 }
 // Every copy's tag of a component across the project's files.
-function projectHtmlFiles(manifest) {
+const BUILD_DIRS = new Set(['node_modules', 'coverage', 'dist', 'build', 'out']);
+function projectFiles(manifest, re) {
   const out = [], walk = (dir, depth) => {
-    if (depth > 8 || out.length > 2000) return;
+    if (depth > 8 || out.length > 4000) return;
     let names = []; try { names = readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const d of names) {
-      if (d.name.startsWith('.') || d.name === 'node_modules') continue;
+      if (d.name.startsWith('.') || BUILD_DIRS.has(d.name)) continue;
       const f = join(dir, d.name);
       if (d.isDirectory()) { if (!inRenderOutput(f, manifest)) walk(f, depth + 1); }
-      else if (d.isFile() && /\.html?$/i.test(d.name) && !inRenderOutput(f, manifest)) out.push(f);
+      else if (d.isFile() && re.test(d.name) && !inRenderOutput(f, manifest)) out.push(f);
     }
   };
   walk(root, 0);
   return out;
 }
+const projectHtmlFiles = (manifest) => projectFiles(manifest, /\.html$/i);
 function instanceTags(name, page, manifest) {
   const out = [], files = new Set([...textEditFiles(page, manifest), ...projectHtmlFiles(manifest).map(canonical)]);
   for (const file of files) {
@@ -2189,7 +2191,9 @@ function propAttr(open, prop, value) {
 function propOf(open, prop) {
   const bound = attrOf(open, ':' + prop);
   if (bound != null) { const m = bound.match(/^'((?:[^'\\]|\\.)*)'$/); return m ? m[1].replace(/\\(u2028|u2029|.)/g, (x, c) => ({ n: '\n', r: '\r', u2028: '\u2028', u2029: '\u2029' })[c] || c) : undefined; }
-  return attrOf(open, prop);
+  const v = attrOf(open, prop);
+  if (v == null || !v.trim()) return null;
+  return v.trimStart().startsWith('$') ? undefined : v;
 }
 // A component's markup with props written into its static content (strip: drop the $modify hookups too).
 function writeProps(html, wired, props, strip) {
@@ -2231,9 +2235,16 @@ function deleteComponent(p, manifest) {
   if ((body.match(/\$modify\(/g) || []).length !== sinks || seen.size !== sinks || /<slot\b|x-slot/.test(body)) return { status: 'error', reason: ASK };
   const files = new Map(); let copies = 0;
   const others = new Set([...projectHtmlFiles(manifest).map(canonical), ...textEditFiles('/', manifest)]); others.delete(canonical(cf));
+  // Copies the delete can't rewrite (other kinds of files) would be left pointing at nothing.
+  const tagRe = new RegExp('<x-' + name + '(?![\\w-])', 'i');
+  for (const f of projectFiles(manifest, /\.(htm|md|markdown|json|js|mjs|ts|yaml|yml|csv|txt|svelte|vue|jsx|tsx)$/i)) {
+    let t = ''; try { t = readFileSync(f, 'utf8'); } catch { continue; }
+    if (tagRe.test(t)) return { status: 'error', reason: `${relKey(relative(root, f))} also uses this component, and it can't be updated here. Ask your AI to delete the component.` };
+  }
   for (const file of others) {
-    if (writeRefusal(file, 'html')) continue;
     const html = readFileSync(file, 'utf8');
+    if (!tagRe.test(html)) continue;
+    if (writeRefusal(file, 'html')) return { status: 'error', reason: `${relKey(relative(root, file))} also uses this component, and it can't be updated here. Ask your AI to delete the component.` };
     const tags = allElements(parseHTML(html)).filter(n => !n.implied && n.name === 'x-' + name).sort((a, b) => b.tagStart - a.tagStart);
     if (!tags.length) continue;
     let out = html;
@@ -2243,7 +2254,7 @@ function deleteComponent(p, manifest) {
       const open = openOf(html, n), props = {}, rootAttrs = [];
       for (const a of scanTag(open).attrs) {
         const bare = a.lower.replace(/^:/, '');
-        if (wired.has(bare)) { const v = propOf(open, bare); if (typeof v !== 'string') return { status: 'error', reason: ASK }; props[bare] = v; }
+        if (wired.has(bare)) { const v = propOf(open, bare); if (v === undefined) return { status: 'error', reason: ASK }; if (v != null) props[bare] = v; }
         else if (/^(:|@|x-)/.test(a.lower)) return { status: 'error', reason: ASK };
         else rootAttrs.push(a);
       }
@@ -2271,10 +2282,15 @@ function deleteComponent(p, manifest) {
   const mf = join(root, 'manifest.json');
   if (isFile(mf)) {
     const text = readFileSync(mf, 'utf8'); let next = text;
-    const rel = relKey(relative(root, cf)), esc = rel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    next = next.replace(new RegExp('(,\\s*)?"/?' + esc + '"(\\s*,)?', 'g'), (m, before, after) => before && after ? ',' : '');
+    const isCf = (r) => { const f = resolveRel(String(r).replace(/^\/+/, '')); return !!f && canonical(f) === canonical(cf); };
+    let listed = [];
+    try { const a = JSON.parse(text); listed = [...(a.components || []), ...(a.preloadedComponents || [])].filter(r => typeof r === 'string' && isCf(r)); } catch { }
+    for (const r of new Set(listed)) {
+      const lit = JSON.stringify(r).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      next = next.replace(new RegExp('(,\\s*)?' + lit + '(\\s*,)?', 'g'), (m, before, after) => before && after ? ',' : '');
+    }
     try {
-      const a = JSON.parse(text), b = JSON.parse(next), drop = (l) => (l || []).filter(r => relKey(String(r).replace(/^\/+/, '')) !== rel);
+      const a = JSON.parse(text), b = JSON.parse(next), drop = (l) => (l || []).filter(r => !(typeof r === 'string' && isCf(r)));
       if (JSON.stringify({ ...a, components: drop(a.components), preloadedComponents: drop(a.preloadedComponents) }) === JSON.stringify({ ...b, components: b.components || [], preloadedComponents: b.preloadedComponents || [] }) && next !== text) files.set(mf, next);
       else if (next !== text) return { status: 'error', reason: 'manifest.json couldn\'t be updated cleanly. Ask your AI to delete the component.' };
     } catch { if (next !== text) return { status: 'error', reason: 'manifest.json couldn\'t be updated cleanly. Ask your AI to delete the component.' }; }

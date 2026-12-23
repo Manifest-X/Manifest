@@ -357,6 +357,17 @@ it('deletes a component: copies become plain markup with their own content, the 
         writeFileSync(path.join(at, 'index.html'), '<html><body><x-card :heading="item.name"></x-card></body></html>')
         expect((await post('component', { op: 'delete', name: 'card' })).status).toBe('error')
         expect(existsSync(path.join(at, 'components/card.html'))).toBe(true)
+        writeFileSync(path.join(at, 'index.html'), '<html><body><x-card heading="$x.content.title"></x-card></body></html>')
+        expect((await post('component', { op: 'delete', name: 'card' })).status).toBe('error')
+        writeFileSync(path.join(at, 'index.html'), '<html><body><x-card></x-card></body></html>')
+        writeFileSync(path.join(at, 'notes.md'), 'Use <x-card></x-card> here.')
+        expect((await post('component', { op: 'delete', name: 'card' })).reason).toMatch(/notes\.md/)
+        rmSync(path.join(at, 'notes.md'))
+        writeFileSync(path.join(at, 'index.html'), '<html><body><x-card heading=""></x-card></body></html>')
+        writeFileSync(path.join(at, 'manifest.json'), '{"components":["./components/card.html","components/other.html"]}')
+        expect((await post('component', { op: 'delete', name: 'card' })).status).toBe('written')
+        expect(read('index.html')).toContain('<h3>Title</h3>')
+        expect(JSON.parse(read('manifest.json')).components).toEqual(['components/other.html'])
     }
     finally { s.proc.kill(); rmSync(at, { recursive: true, force: true }) }
 }, 30000)
