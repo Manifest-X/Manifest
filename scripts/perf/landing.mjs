@@ -11,6 +11,7 @@
 // and adds a menu-open scenario. --hover-ms N rests the pointer on the trigger
 // N ms before the click (the realistic mouse path; P8.1b resumes on hover).
 // --menu-first opens the menu before the reload scenario (its relayout slows the next open in either mode).
+// --open mouse|touch|script picks the open input (touch tap, or el.click() from script; P8.1c).
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve as resolvePath } from 'node:path';
@@ -34,6 +35,7 @@ function parseArgs(argv) {
     else if (a === '--verbose') out.verbose = true;
     else if (a === '--menu-first') out.menuFirst = true;
     else if (a === '--hover-ms') out.hoverMs = parseInt(argv[++i], 10) || 0;
+    else if (a === '--open') out.open = argv[++i];
   }
   if (out.closedMenus) out.params += `&menus=${out.menus || 48}&rows=${out.rows || 100}&menuSource=x&landAfter=warm`;
   if (!out.suspend && out.closedMenus) out.suspend = 'both';
@@ -98,10 +100,16 @@ function installProbeSource() {
       s.menuOpen = new Promise((resolve) => {
         let t0 = null;
         document.addEventListener('pointerdown', (e) => { t0 = e.timeStamp; }, { capture: true, once: true });
+        s.scriptOpen = (trigger) => { t0 = performance.now(); document.querySelector(trigger).click(); };
         menu.addEventListener('toggle', (e) => {
           if (e.newState !== 'open') return;
           const toggled = performance.now();
-          requestAnimationFrame(() => resolve({ t0, toggled, paint: performance.now(), rowsAtPaint: menu.querySelectorAll('li').length }));
+          requestAnimationFrame(() => {
+            const lis = menu.querySelectorAll('li');
+            let shownAtPaint = 0;
+            for (const li of lis) if (li.getClientRects().length && li.textContent.trim()) shownAtPaint++;
+            resolve({ t0, toggled, paint: performance.now(), rowsAtPaint: lis.length, shownAtPaint });
+          });
         }, { once: true });
       });
       return snap();
@@ -133,7 +141,7 @@ function blockedBetween(longtasks, from, to) {
   };
 }
 
-async function sample(page, url, upsertWindowMs, menuOpen, hoverMs, menuFirst) {
+async function sample(page, url, upsertWindowMs, menuOpen, hoverMs, menuFirst, openWith) {
   await page.goto(url, { waitUntil: 'load', timeout: 30000 });
   await page.waitForFunction(
     () => window.__landingProbe?.marks?.ready != null, { timeout: 60000 }
@@ -154,17 +162,17 @@ async function sample(page, url, upsertWindowMs, menuOpen, hoverMs, menuFirst) {
     landing: { mutations: ready.mutations - firstPage.mutations, ...landing, wallMs: ready.t - firstPage.t },
     upserts: { mutations: raw.end.mutations - ready.mutations, ...upserts, count: raw.upserts }
   };
-  if (menuOpen && menuFirst) out.menuOpen = await sampleMenuOpen(page, hoverMs);
+  if (menuOpen && menuFirst) out.menuOpen = await sampleMenuOpen(page, hoverMs, openWith);
   if (await page.$('#perf-reload')) out.reload = await sampleReload(page);
   out.defer = defer;
-  if (menuOpen && !menuFirst) out.menuOpen = await sampleMenuOpen(page, hoverMs);
+  if (menuOpen && !menuFirst) out.menuOpen = await sampleMenuOpen(page, hoverMs, openWith);
   out.perLanding = Number(await page.evaluate(() => document.getElementById('perf-status')?.getAttribute('data-pages') || 1)) - 1;
   return out;
 }
 
 // Opens #perf-open-menu (menu 0) with upserts paused; window = pointerdown → settle.
 // With hoverMs the pointer rests on the trigger first; hover = longtasks in that rest.
-async function sampleMenuOpen(page, hoverMs) {
+async function sampleMenuOpen(page, hoverMs, openWith) {
   await page.evaluate(() => { window.__perfPause.upserts = true; });
   await page.mouse.move(0, 0);
   await page.evaluate(() => window.__landingProbe.waitSettle(300, 5000));
@@ -177,12 +185,16 @@ async function sampleMenuOpen(page, hoverMs) {
     hover = blockedBetween(mid.longtasks, start.t, mid.t);
     hover.suspendedAtClick = await page.evaluate(() => !!window.ManifestDefer?.isSuspended?.(document.querySelector('#perf-menu-0')));
   }
-  await page.click('#perf-open-menu');
+  if (openWith === 'touch') {
+    const box = await (await page.$('#perf-open-menu')).boundingBox();
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+  } else if (openWith === 'script') await page.evaluate(() => window.__landingProbe.scriptOpen('#perf-open-menu'));
+  else await page.click('#perf-open-menu');
   const open = await page.evaluate(() => window.__landingProbe.menuOpen);
   const settleEnd = await page.evaluate(() => window.__landingProbe.waitSettle(300, 5000));
   const raw = await page.evaluate(() => ({ end: window.__landingProbe.snap(), longtasks: window.__landingProbe.longtasks, rows: document.querySelectorAll('#perf-menu-0 li').length }));
   return {
-    openMs: open.paint - open.t0, toggleMs: open.toggled - open.t0, rowsAtPaint: open.rowsAtPaint, rows: raw.rows,
+    openMs: open.paint - open.t0, toggleMs: open.toggled - open.t0, rowsAtPaint: open.rowsAtPaint, shownAtPaint: open.shownAtPaint, rows: raw.rows, settleMs: settleEnd - open.t0,
     mutations: raw.end.mutations - start.mutations, ...blockedBetween(raw.longtasks, open.t0, settleEnd),
     hoverBlockedMs: hover ? hover.blockedMs : null, suspendedAtClick: hover ? hover.suspendedAtClick : null
   };
@@ -250,7 +262,7 @@ async function runMode(browser, url, args, mode) {
   await page.evaluateOnNewDocument(`window.ManifestDeferConfig = Object.assign(window.ManifestDeferConfig || {}, ${JSON.stringify(cfg)});`);
   await page.evaluateOnNewDocument(installProbeSource());
   const samples = [];
-  for (let i = 0; i < args.samples; i++) samples.push(await sample(page, url, args.upsertWindowMs, args.closedMenus, args.hoverMs, args.menuFirst));
+  for (let i = 0; i < args.samples; i++) samples.push(await sample(page, url, args.upsertWindowMs, args.closedMenus, args.hoverMs, args.menuFirst, args.open));
   const tag = mode ? { suspend: mode } : {};
   for (const scenario of ['landing', 'upserts', 'reload', 'menuOpen']) {
     if (!samples.every((s) => s[scenario])) continue;
@@ -273,7 +285,7 @@ async function runMode(browser, url, args, mode) {
       const open = all.map((m) => m.openMs).sort((a, b) => a - b);
       const long = all.map((m) => m.longestTaskMs);
       const tog = all.map((m) => m.toggleMs).sort((a, b) => a - b);
-      Object.assign(out, { toggleMs: pick('toggleMs'), toggleP90Ms: tog[Math.min(tog.length - 1, Math.ceil(tog.length * 0.9) - 1)], openMs: pick('openMs'), openP90Ms: open[Math.min(open.length - 1, Math.ceil(open.length * 0.9) - 1)], openAllMs: open.map((n) => Math.round(n)), longTasksMs: long, rowsAtPaint: pick('rowsAtPaint'), rows: pick('rows') });
+      Object.assign(out, { toggleMs: pick('toggleMs'), toggleP90Ms: tog[Math.min(tog.length - 1, Math.ceil(tog.length * 0.9) - 1)], openMs: pick('openMs'), openP90Ms: open[Math.min(open.length - 1, Math.ceil(open.length * 0.9) - 1)], openAllMs: open.map((n) => Math.round(n)), longTasksMs: long, rowsAtPaint: pick('rowsAtPaint'), shownAtPaint: pick('shownAtPaint'), rows: pick('rows'), open: args.open || 'mouse' });
       if (args.hoverMs) Object.assign(out, { hoverMs: args.hoverMs, hoverBlockedMs: pick('hoverBlockedMs'), suspendedAtClick: all.filter((m) => m.suspendedAtClick).length });
       if (args.verbose) out.samples = all;
     }

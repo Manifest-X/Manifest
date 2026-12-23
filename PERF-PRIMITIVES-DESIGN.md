@@ -1726,6 +1726,26 @@ open. On touch there is no hover, so `pointerdown` moves the flush only a
 few ms earlier. A chunked first paint would cover that, and it is filed
 separately.
 
+### Chunked first paint (P8.1c, 2026-12-23)
+
+A resume at open (`render()` on a suspended record) or on a trigger's
+`pointerdown` opens a paint window for that container until the next task.
+In the window, the defer interceptor lets the first 40 top-level x-for rows
+created under the container initialize; later ones are held: `_x_ignore`
+(Alpine runs none of their directives and skips their subtree) and an inline
+`display: none !important`. x-for still refreshes a held row's scope, moves it
+and removes it. Held rows drain in 5 ms slices after the open's first frame,
+only while the container is open; a closed container keeps them held at no
+cost and the next open drains them. Any keydown paints every open container's
+held rows first, so arrow keys reach every row. Teardown, eviction and removal
+put held rows back to plain markup. Hover and focus resumes stay whole.
+Measured (243 rows, headless shell): the resume flush drops from ~13 ms to
+~5 ms at pointerdown and the click task from ~11 ms to ~5 ms. The rest of the
+touch open on /perf is not row work: the first unseen class tokens in the rows
+(`menu-row`, `flex-1`) make the Tailwind browser engine rewrite its sheet, a
+~33 ms full-document restyle. With those tokens already seen, touch open is
+~31 ms (master ~40 ms).
+
 ### Combobox (P8.2, option (a), built on the primitive)
 
 Not in P8.1: the combobox holds `src` for its whole lifetime there, so
