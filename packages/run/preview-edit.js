@@ -177,6 +177,7 @@
   // What the server needs to find the element in the source: taken before any live change.
   function identity(el) {
     el = sourceOf(el);
+    if (coding && el === coding.el) return Object.assign({}, coding.ident);
     var s = sig(el), same = [];
     document.querySelectorAll(el.tagName).forEach(function (n) { if (sig(n) === s) same.push(n); });
     return withScope({ page: location.pathname, tag: el.tagName.toLowerCase(), match: attrsOf(el), before: texts(el), nth: same.indexOf(el), count: same.length }, el, same);
@@ -2169,7 +2170,7 @@
   function typingIn(t) { return t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)); }
 
   document.addEventListener('keydown', function (e) {
-    if (coding) {
+    if (coding && coding.el.contains(e.composedPath()[0])) {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); var c = coding.el; endCode(true); select(c); }
       else if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); e.stopPropagation(); document.execCommand('insertText', false, '\n'); }
       else if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); document.execCommand('insertText', false, '  '); }

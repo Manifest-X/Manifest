@@ -1199,7 +1199,7 @@ function attrRefusal(name, value, tag, bar) {
   if (TIP_NAME.test(n)) return value != null && !plainTip(value) ? 'tooltips hold plain text here' : null;
   if (n === 'text' || n === 'srcdoc' || n === 'action' || n === 'formaction' || n.startsWith('on') || n.startsWith('x-') || n.startsWith('data-edit-')) return 'refused name';
   // In the preview bar, an embedded page may show a web address or one of the site's pages, never script.
-  if (bar && t === 'iframe' && n === 'src' && (value == null || /^(https?:\/\/[^\s"'<>]+|\/(?!\/)[^\s"'<>]*)$/i.test(String(value).trim()))) return null;
+  if (bar && t === 'iframe' && n === 'src' && (value == null || /^(https?:\/\/[^\s"'<>\\]+|\/(?![\/\\])[^\s"'<>\\]*)$/i.test(String(value).trim()))) return null;
   if (LOADS[t] && LOADS[t].includes(n)) return 'loads or runs content';
   if (SVG_ANIM.has(t) && ['attributename', 'to', 'values', 'from', 'by'].includes(n)) return 'SVG animation target';
   if (value == null) return null;
@@ -2003,9 +2003,14 @@ function malformedAttr(p, needSet) {
 }
 // Directives Manifest swaps for others as the page starts: tabs become a click and a show condition.
 function rewritten(name, v, tag, match) {
-  const q = (x) => '\'' + String(x).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\'';
-  if (name === 'x-tab') return !!v && new RegExp('= ' + q(v) + '$').test(match['x-on:click'] || '');
-  if (name === 'x-tabpanel') { const idAttr = tag.attrs.find(x => x.lower === 'id'), id = v || (idAttr && idAttr.value); return !!id && new RegExp('=== ' + q(id) + '$').test(match['x-show'] || ''); }
+  const re = (x) => String(x).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), prop = '^tab(_[A-Za-z0-9_$]+)?';
+  if (name === 'x-tab') return !!v && new RegExp(prop + ' = \'' + re(v) + '\'$').test(match['x-on:click'] || '');
+  if (name === 'x-tabpanel') {
+    // The panel's id, else its first class; a value names the group.
+    const of = (n) => { const a = tag.attrs.find(x => x.lower === n); return a && a.value; };
+    const id = of('id') || String(of('class') || '').trim().split(/\s+/)[0], group = v ? '_' + v.replace(/[^a-zA-Z0-9_$]/g, '_') : '';
+    return !!id && new RegExp('^tab' + re(group) + ' === \'' + re(id) + '\'$').test(match['x-show'] || '');
+  }
   return false;
 }
 function attrsAgree(open, match, loose) {
@@ -2623,6 +2628,7 @@ function structureEdit(p, manifest) {
     if (n.name !== 'select' || !list.length || list.length > 500 || list.some(o => o.length > 500)) return { status: 'error', reason: 'malformed edit' };
     const kids = n.children.filter(k => !k.implied);
     if (kids.some(k => k.name !== 'option' || k.children.length || hasAttrNamed(openOf(html, k), DIRECTIVE))) return { status: 'error', reason: 'These options are filled in by the page. Ask your AI to change them.' };
+    if (/<!--/.test(html.slice(n.innerStart, n.innerEnd)) || n.content.some(c => c.text != null && c.text.trim())) return { status: 'error', reason: 'This list has notes in its source, so it can\'t be changed here. Ask your AI to change it.' };
     const escText = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'), escAttr = (t) => escText(t).replace(/"/g, '&quot;');
     const opens = kids.map(k => openOf(html, k)), words = kids.map(k => decodeEntities(html.slice(k.innerStart, k.innerEnd)).trim());
     // Same words keep their option; a renamed one keeps the place it had.
@@ -3169,6 +3175,8 @@ function removeFont(p) {
     if (/^(https?:)?\/\//.test(m[1]) || rest.includes(m[1])) continue;
     const file = m[1].startsWith('/') ? join(root, m[1]) : join(tdir, m[1]), rel = relative(root, file);
     if (outside(rel) || hiddenSegment(rel) || !isFile(file)) continue;
+    let real = ''; try { real = realpathSync(file); } catch { continue; }
+    if (outside(relative(realRoot(), real))) continue;
     gone.push(file);
   }
   const nl = /\r\n/.test(theme) ? '\r\n' : '\n';

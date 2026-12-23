@@ -29,6 +29,12 @@ const PAGE = `<!doctype html>
     <button x-tab="tab-b">Second</button>
   </div>
   <div id="tab-a" x-tabpanel>First content</div>
+  <div id="pane-x" x-tabpanel="settings-panel">Grouped content</div>
+  <div class="pane-y wide" x-tabpanel>Class content</div>
+  <select name="noted">
+    <!-- sizes -->
+    <option>One</option>
+  </select>
   <iframe title="Embedded page"></iframe>
   <span x-icon="lucide:star"></span>
   <span></span>
@@ -95,6 +101,7 @@ it('rewrites a select\'s options, keeping each option with its words', async () 
     writeFileSync(path.join(dir, 'index.html'), PAGE)
     expect((await structure({ op: 'options', ...size, options: ['Small', 'Medium', 'Large'] })).status).toBe('noop')
     expect((await structure({ op: 'options', ...size, options: [] })).reason).toBe('malformed edit')
+    expect((await structure({ op: 'options', tag: 'select', match: { name: 'noted' }, before: ['One'], options: ['Two'] })).reason).toMatch(/notes in its source/)
     expect((await structure({ op: 'options', tag: 'select', match: { name: 'loop' }, before: [], options: ['A'] })).reason).toMatch(/filled in by the page/)
     expect(src('index.html')).toBe(PAGE)
 })
@@ -106,6 +113,11 @@ it('finds tab buttons and panels after the tabs module has rewritten them', asyn
     const p = await attr({ tag: 'div', match: { id: 'tab-a', 'x-show': "tab === 'tab-a'", role: 'tabpanel' }, before: ['First content'], set: {}, classes: { add: ['p-4'], remove: [] } })
     expect(p.status).toBe('written')
     expect(src('index.html')).toContain('<div id="tab-a" x-tabpanel class="p-4">First content</div>')
+    const g = await attr({ tag: 'div', match: { id: 'pane-x', 'x-show': "tab_settings_panel === 'pane-x'" }, before: ['Grouped content'], set: {}, classes: { add: ['p-2'], remove: [] } })
+    expect(g.status).toBe('written')
+    const c = await attr({ tag: 'div', match: { class: 'pane-y wide', 'x-show': "tab === 'pane-y'" }, before: ['Class content'], set: {}, classes: { add: ['p-2'], remove: [] } })
+    expect(c.status).toBe('written')
+    expect(src('index.html')).toContain('<div class="pane-y wide p-2" x-tabpanel>Class content</div>')
     expect((await attr({ tag: 'button', match: { 'x-on:click': "tab = 'tab-z'" }, before: ['Second'], set: {}, classes: { add: ['ghost'], remove: [] } })).status).not.toBe('written')
 })
 
@@ -116,7 +128,7 @@ it('sets an embedded page\'s address to a web address or a site page, never scri
     writeFileSync(path.join(dir, 'index.html'), PAGE)
     expect((await attr({ ...frame, set: { src: '/about' } })).status).toBe('written')
     writeFileSync(path.join(dir, 'index.html'), PAGE)
-    for (const bad of ['javascript:alert(1)', 'data:text/html,<b>', '//evil.example/x'])
+    for (const bad of ['javascript:alert(1)', 'data:text/html,<b>', '//evil.example/x', '/\\evil.example/x', 'https://a\\b'])
         expect((await attr({ ...frame, set: { src: bad } })).status).toBe('error')
     expect((await attr({ ...frame, set: { srcdoc: '<b>' } })).status).toBe('error')
     expect(src('index.html')).toBe(PAGE)
