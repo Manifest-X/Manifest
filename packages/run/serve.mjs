@@ -2191,6 +2191,97 @@ function propOf(open, prop) {
   if (bound != null) { const m = bound.match(/^'((?:[^'\\]|\\.)*)'$/); return m ? m[1].replace(/\\(u2028|u2029|.)/g, (x, c) => ({ n: '\n', r: '\r', u2028: '\u2028', u2029: '\u2029' })[c] || c) : undefined; }
   return attrOf(open, prop);
 }
+// A component's markup with props written into its static content (strip: drop the $modify hookups too).
+function writeProps(html, wired, props, strip) {
+  const per = new Map();
+  for (const [k, w] of wired) {
+    const e = per.get(w.n) || { n: w.n, attrs: {}, inner: null, drop: [] };
+    if (strip) e.drop.push(w.sink);
+    if (typeof props[k] === 'string') {
+      const v = sinkValue(w.sink, props[k], false); if (v.why) return v;
+      if (w.sink === 'x-text') e.inner = escText(v.value); else if (w.sink === 'x-html') e.inner = v.value; else e.attrs[w.sink.slice(1)] = v.value;
+    }
+    per.set(w.n, e);
+  }
+  // Later elements first, from one parse; elements inside replaced content are skipped.
+  const inside = (n, a) => { for (let x = n.parent; x; x = x.parent) if (x === a) return true; return false; };
+  const all = [...per.values()], list = all.filter(e => !all.some(o => o !== e && o.inner != null && inside(e.n, o.n))).sort((a, b) => b.n.tagStart - a.n.tagStart);
+  let out = html;
+  for (const e of list) {
+    let open = Object.entries(e.attrs).reduce((o, [a, v]) => setAttr(o, a, v), openOf(html, e.n));
+    for (const d of e.drop) open = setAttr(open, d, null);
+    const keepInner = e.inner == null || e.n.void;
+    out = out.slice(0, e.n.tagStart) + open + (keepInner ? '' : e.inner) + out.slice(keepInner ? e.n.openEnd + 1 : e.n.innerEnd);
+  }
+  return { html: out };
+}
+function topLevel(doc) { const out = []; const walk = (n) => n.children.forEach(k => k.implied ? walk(k) : out.push(k)); walk(doc); return out; }
+// Delete a component: every copy becomes the component's markup with its own content and attributes, the file goes,
+// and manifest.json stops listing it.
+function deleteComponent(p, manifest) {
+  const name = String((p && p.name) || '').toLowerCase();
+  if (!NEW_COMPONENT.test(name)) return { status: 'error', reason: 'malformed edit' };
+  const cf = componentFile(name, manifest); if (!cf) return { status: 'error', reason: 'The component\'s file wasn\'t found.' };
+  for (const f of [cf]) { const why = writeRefusal(f, 'html'); if (why) return { status: 'error', reason: why }; }
+  const body = readFileSync(cf, 'utf8').trim(), wired = wiredProps(body);
+  const ASK = 'Some copies of this component are set up in ways that need care. Ask your AI to delete it.';
+  // Every $modify must be a whole text, link or image hookup (one element per prop), which deleting can write out.
+  let sinks = 0; const seen = new Set();
+  for (const n of allElements(parseHTML(body))) if (!n.implied) for (const a of scanTag(openOf(body, n)).attrs) { const m = ALL_SINKS.includes(a.lower) && (a.value || '').match(MODIFY_REF); if (m) { sinks++; seen.add(m[1].toLowerCase()); } }
+  if ((body.match(/\$modify\(/g) || []).length !== sinks || seen.size !== sinks || /<slot\b|x-slot/.test(body)) return { status: 'error', reason: ASK };
+  const files = new Map(); let copies = 0;
+  const others = new Set([...projectHtmlFiles(manifest).map(canonical), ...textEditFiles('/', manifest)]); others.delete(canonical(cf));
+  for (const file of others) {
+    if (writeRefusal(file, 'html')) continue;
+    const html = readFileSync(file, 'utf8');
+    const tags = allElements(parseHTML(html)).filter(n => !n.implied && n.name === 'x-' + name).sort((a, b) => b.tagStart - a.tagStart);
+    if (!tags.length) continue;
+    let out = html;
+    for (const n of tags) {
+      if (tags.some(o => o !== n && o.tagStart < n.tagStart && o.closeEnd >= n.closeEnd)) return { status: 'error', reason: ASK };
+      if (html.slice(n.openEnd + 1, n.innerEnd).trim()) return { status: 'error', reason: ASK };
+      const open = openOf(html, n), props = {}, rootAttrs = [];
+      for (const a of scanTag(open).attrs) {
+        const bare = a.lower.replace(/^:/, '');
+        if (wired.has(bare)) { const v = propOf(open, bare); if (typeof v !== 'string') return { status: 'error', reason: ASK }; props[bare] = v; }
+        else if (/^(:|@|x-)/.test(a.lower)) return { status: 'error', reason: ASK };
+        else rootAttrs.push(a);
+      }
+      const made = writeProps(body, wired, props, true); if (made.why) return { status: 'error', reason: made.why };
+      let markup = made.html;
+      if (rootAttrs.length) {
+        const r = topLevel(parseHTML(markup));
+        if (r.length !== 1) return { status: 'error', reason: ASK };
+        let ro = openOf(markup, r[0]);
+        for (const a of rootAttrs) {
+          const v = a.value == null ? '' : decodeEntities(a.value, true);
+          if (a.lower === 'class') { const have = (attrOf(ro, 'class') || '').split(/\s+/).filter(Boolean); for (const c of v.split(/\s+/)) if (c && !have.includes(c)) have.push(c); ro = setAttr(ro, 'class', have.join(' ')); }
+          else ro = setAttr(ro, a.lower, v);
+        }
+        markup = markup.slice(0, r[0].tagStart) + ro + markup.slice(r[0].openEnd + 1);
+      }
+      const nl = out.lastIndexOf('\n', n.tagStart - 1), lead = out.slice(nl + 1, n.tagStart), indent = /^[ \t]*$/.test(lead) ? lead : '';
+      out = out.slice(0, n.tagStart) + reindent(markup, '', indent) + out.slice(n.closeEnd);
+      copies++;
+    }
+    files.set(file, out);
+  }
+  files.set(cf, null);
+  // manifest.json: drop the listing, keeping the file's own formatting.
+  const mf = join(root, 'manifest.json');
+  if (isFile(mf)) {
+    const text = readFileSync(mf, 'utf8'); let next = text;
+    const rel = relKey(relative(root, cf)), esc = rel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    next = next.replace(new RegExp('(,\\s*)?"/?' + esc + '"(\\s*,)?', 'g'), (m, before, after) => before && after ? ',' : '');
+    try {
+      const a = JSON.parse(text), b = JSON.parse(next), drop = (l) => (l || []).filter(r => relKey(String(r).replace(/^\/+/, '')) !== rel);
+      if (JSON.stringify({ ...a, components: drop(a.components), preloadedComponents: drop(a.preloadedComponents) }) === JSON.stringify({ ...b, components: b.components || [], preloadedComponents: b.preloadedComponents || [] }) && next !== text) files.set(mf, next);
+      else if (next !== text) return { status: 'error', reason: 'manifest.json couldn\'t be updated cleanly. Ask your AI to delete the component.' };
+    } catch { if (next !== text) return { status: 'error', reason: 'manifest.json couldn\'t be updated cleanly. Ask your AI to delete the component.' }; }
+  }
+  const id = snapshot(files); writeAll(files);
+  return { status: 'written', files: [...files.keys()].map(f => relKey(relative(root, f))), undo: id, copies, component: name };
+}
 const DATA_PROP = 'This copy\'s content comes from data, so change it there, or ask your AI.';
 function copyEdit(p, manifest) {
   if (!p || !p.instance || !['set', 'apply', 'reset', 'prop'].includes(p.op)) return { status: 'error', reason: 'malformed edit' };
@@ -2223,24 +2314,9 @@ function copyEdit(p, manifest) {
     if (!mine.length) return { status: 'noop', file: irel, reason: 'This copy has no content of its own.' };
     let html = null;
     if (p.op === 'apply') {
-      // One replacement per element, later elements first; elements inside replaced content are skipped.
-      const per = new Map();
-      for (const k of mine) {
-        const w = wired.get(k), v = sinkValue(w.sink, props[k], false);
-        if (v.why) return { status: 'error', reason: v.why };
-        const e = per.get(w.n) || { n: w.n, attrs: {}, inner: null };
-        if (w.sink === 'x-text') e.inner = escText(v.value); else if (w.sink === 'x-html') e.inner = v.value; else e.attrs[w.sink.slice(1)] = v.value;
-        per.set(w.n, e);
-      }
-      const inside = (n, a) => { for (let x = n.parent; x; x = x.parent) if (x === a) return true; return false; };
-      const list = [...per.values()].filter(e => ![...per.values()].some(o => o !== e && o.inner != null && inside(e.n, o.n))).sort((a, b) => b.n.tagStart - a.n.tagStart);
-      html = comp.html;
-      for (const e of list) {
-        const open = Object.entries(e.attrs).reduce((o, [a, v]) => setAttr(o, a, v), openOf(comp.html, e.n));
-        const keepInner = e.inner == null || e.n.void;
-        const end = keepInner ? e.n.openEnd + 1 : e.n.innerEnd;
-        html = html.slice(0, e.n.tagStart) + open + (keepInner ? '' : e.inner) + html.slice(end);
-      }
+      const w = writeProps(comp.html, wired, props, false);
+      if (w.why) return { status: 'error', reason: w.why };
+      html = w.html;
     }
     return writeInst(mine.reduce((o, k) => propAttr(o, k, null), inst.open), html, { props });
   }
@@ -2524,6 +2600,9 @@ function structureEdit(p, manifest) {
     else if (p.kind === 'image') { const src = String(p.src || ''); if (!/^\/?[\w%][\w%./ -]*$/.test(src) || /\.\./.test(src)) return { status: 'error', reason: 'malformed edit' }; add = `<img src="${escAttr(src)}" alt="">`; }
     else {
       const c = catalogMarkup(p, html, null); add = c && c.markup;
+      // A caption inside a figure is the figure's own caption.
+      const into = where === 'inside' ? t : t.parent;
+      if (add && p.element === 'caption' && into && into.name === 'figure' && !into.children.some(k => k.name === 'figcaption')) add = add.replace(/^<p class="caption">([\s\S]*)<\/p>$/, '<figcaption>$1</figcaption>');
       if (c && c.linked && component) return { status: 'error', reason: 'This has parts that open each other, and every copy of a component would share them. Add it on the page, or ask your AI to add it here.' };
     }
     if (!add) return { status: 'error', reason: 'malformed edit' };
@@ -3452,7 +3531,7 @@ const server = createServer((req, res) => {
     return;
   }
 
-  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/restore' || urlPath === '/__edit/theme' || urlPath === '/__edit/reveal' || urlPath === '/__edit/fonts' || urlPath === '/__edit/font' || urlPath === '/__edit/copy') {
+  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/restore' || urlPath === '/__edit/theme' || urlPath === '/__edit/reveal' || urlPath === '/__edit/fonts' || urlPath === '/__edit/font' || urlPath === '/__edit/copy' || urlPath === '/__edit/component') {
     if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
@@ -3489,6 +3568,7 @@ const server = createServer((req, res) => {
         else if (urlPath === '/__edit/restore') out = restoreSnap(body);
         else if (urlPath === '/__edit/theme') out = body && body.op === 'set' ? themeSet(body) : themeList();
         else if (urlPath === '/__edit/copy') out = copyEdit(body, manifest);
+        else if (urlPath === '/__edit/component') out = body && body.op === 'delete' ? deleteComponent(body, manifest) : { status: 'error', reason: 'malformed edit' };
         else out = writeTextEdit(body, manifest);
       } catch (e) { out = { status: 'error', reason: String(e && e.message || e) }; }
       if (out.status === 'written') console.log(`[mnfst-run] edit saved to ${out.file}`);

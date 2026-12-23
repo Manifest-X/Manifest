@@ -4,7 +4,7 @@
  */
 import { it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'path'
 import { fileURLToPath } from 'url'
@@ -186,7 +186,7 @@ it('reports where the project is hosted, from the project record or .mcp.json, a
             const origin = `http://localhost:${s.port}`
             expect((await fetch(`${origin}/__edit/project`, { method: 'POST', headers: { Origin: origin }, body: '{}' })).status).toBe(403)
             const r = await fetch(`${origin}/__edit/project`, { method: 'POST', headers: { Origin: origin, 'X-Manifest-Edit': token }, body: '{}' }).then(r => r.json())
-            expect(r.elements.groups).toEqual(['Containers', 'Text', 'Media', 'Forms', 'Menus', 'Feedback'])
+            expect(r.elements.groups).toEqual(['Containers', 'Text', 'Media', 'Forms', 'Menus'])
             expect(r.elements.items.some(m => m.key === 'accordions' && m.group === 'Menus')).toBe(true)
             delete r.elements
             expect(typeof r.name).toBe('string')
@@ -323,6 +323,40 @@ it('keeps per-copy edits safe: apply, undo values, shared sinks and names', asyn
         writeFileSync(path.join(at, 'index.html'), `<html><body><x-card :label-2="item.name"></x-card><x-card label="x"></x-card></body></html>`)
         expect((await post({ ...first, op: 'set', kind: 'text', tag: 'button', tnth: 0, tcount: 1, value: 'Stop' })).status).toBe('error')
         expect((await post({ ...first, op: 'set', kind: 'text', tag: 'button', tnth: 0, tcount: 1, value: '  ' })).status).toBe('error')
+    }
+    finally { s.proc.kill(); rmSync(at, { recursive: true, force: true }) }
+}, 30000)
+
+it('deletes a component: copies become plain markup with their own content, the file and listing go, and undo restores', async () => {
+    const at = mkdtempSync(path.join(tmpdir(), 'mnfst-preview-edit-delcomp-'))
+    mkdirSync(path.join(at, 'components'))
+    const MAN = '{\n  "name": "p",\n  "components": [\n    "components/other.html",\n    "components/card.html"\n  ]\n}\n'
+    const PAGE = '<html><body>\n  <x-card></x-card>\n  <x-card heading="Mine" class="shadow"></x-card>\n</body></html>'
+    const CARD = '<article class="p-4">\n  <h3 x-text="$modify(\'heading\')">Title</h3>\n</article>'
+    writeFileSync(path.join(at, 'manifest.json'), MAN)
+    writeFileSync(path.join(at, 'index.html'), PAGE)
+    writeFileSync(path.join(at, 'about.html'), '<html><body><x-card></x-card></body></html>')
+    writeFileSync(path.join(at, 'components/card.html'), CARD)
+    writeFileSync(path.join(at, 'components/other.html'), '<p>Other</p>')
+    const s = await start(['--edit'], at)
+    try {
+        const origin = `http://localhost:${s.port}`
+        const token = (await fetch(`${origin}/`).then(r => r.text())).match(/data-token="(\w+)"/)[1]
+        const post = (route, b) => fetch(`${origin}/__edit/${route}`, { method: 'POST', headers: { Origin: origin, 'X-Manifest-Edit': token, 'Content-Type': 'application/json' }, body: JSON.stringify({ page: '/', ...b }) }).then(r => r.json())
+        const read = (f) => readFileSync(path.join(at, f), 'utf8')
+        const r = await post('component', { op: 'delete', name: 'card' })
+        expect(r).toMatchObject({ status: 'written', copies: 3 })
+        expect(read('index.html')).toBe('<html><body>\n  <article class="p-4">\n    <h3>Title</h3>\n  </article>\n  <article class="p-4 shadow">\n    <h3>Mine</h3>\n  </article>\n</body></html>')
+        expect(read('about.html')).toContain('<article class="p-4">')
+        expect(existsSync(path.join(at, 'components/card.html'))).toBe(false)
+        expect(JSON.parse(read('manifest.json')).components).toEqual(['components/other.html'])
+        expect(await post('restore', { id: r.undo, back: true })).toMatchObject({ status: 'written' })
+        expect(read('index.html')).toBe(PAGE)
+        expect(read('components/card.html')).toBe(CARD)
+        expect(read('manifest.json')).toBe(MAN)
+        writeFileSync(path.join(at, 'index.html'), '<html><body><x-card :heading="item.name"></x-card></body></html>')
+        expect((await post('component', { op: 'delete', name: 'card' })).status).toBe('error')
+        expect(existsSync(path.join(at, 'components/card.html'))).toBe(true)
     }
     finally { s.proc.kill(); rmSync(at, { recursive: true, force: true }) }
 }, 30000)

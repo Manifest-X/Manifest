@@ -4,8 +4,7 @@
 "Text",
 "Media",
 "Forms",
-"Menus",
-"Feedback"
+"Menus"
 ],
 "items": [
 {
@@ -37,7 +36,7 @@
 },
 {
 "key": "tables",
-"name": "Tables",
+"name": "Table",
 "group": "Containers",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><path d=\"M12 3v18\"/><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M3 9h18M3 15h18\"/></g>",
 "markup": "<table><thead><tr><th>Item</th><th>Quantity</th></tr></thead><tbody><tr><td>Item 1</td><td>1</td></tr><tr><td>Item 2</td><td>2</td></tr></tbody></table>",
@@ -86,24 +85,6 @@
 "group": "Containers",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M3 15h18\"/></g>",
 "markup": "<footer>{{text}}</footer>",
-"fill": "<p>Text</p>",
-"holds": "any"
-},
-{
-"key": "nav",
-"name": "Navigation",
-"group": "Containers",
-"icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"m16.24 7.76l-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z\"/></g>",
-"markup": "<nav>{{text}}</nav>",
-"fill": "<a href=\"/\">Link</a>",
-"holds": "any"
-},
-{
-"key": "aside",
-"name": "Aside",
-"group": "Containers",
-"icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><path d=\"M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z\"/></g>",
-"markup": "<aside>{{text}}</aside>",
 "fill": "<p>Text</p>",
 "holds": "any"
 },
@@ -184,13 +165,13 @@
 "name": "Caption",
 "group": "Text",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><rect width=\"18\" height=\"14\" x=\"3\" y=\"5\" rx=\"2\" ry=\"2\"/><path d=\"M7 15h4m4 0h2M7 11h2m4 0h4\"/></g>",
-"markup": "<figcaption>{{text}}</figcaption>",
+"markup": "<p class=\"caption\">{{text}}</p>",
 "fill": "Caption",
 "holds": "text"
 },
 {
 "key": "badges",
-"name": "Badges",
+"name": "Badge",
 "group": "Text",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M11.051 7.616a1 1 0 0 1 1.909.024l.737 1.452a1 1 0 0 0 .737.535l1.634.256a1 1 0 0 1 .588 1.806l-1.172 1.168a1 1 0 0 0-.282.866l.259 1.613a1 1 0 0 1-1.541 1.134l-1.465-.75a1 1 0 0 0-.912 0l-1.465.75a1 1 0 0 1-1.539-1.133l.258-1.613a1 1 0 0 0-.282-.867l-1.156-1.152a1 1 0 0 1 .572-1.822l1.633-.256a1 1 0 0 0 .737-.535z\"/></g>",
 "markup": "<span class=\"badge\">{{text}}</span>",
@@ -244,7 +225,7 @@
 },
 {
 "key": "dividers",
-"name": "Dividers",
+"name": "Divider",
 "group": "Text",
 "icon": "<path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M5 12h14\"/>",
 "markup": "<hr>",
@@ -262,7 +243,7 @@
 },
 {
 "key": "icons",
-"name": "Icons",
+"name": "Icon",
 "group": "Media",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M8 14s1.5 2 4 2s4-2 4-2M9 9h.01M15 9h.01\"/></g>",
 "markup": "<span x-icon=\"lucide:smile\"></span>",
@@ -271,7 +252,7 @@
 },
 {
 "key": "svgs",
-"name": "SVGs",
+"name": "SVG",
 "group": "Media",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><path d=\"M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z\"/><rect width=\"7\" height=\"7\" x=\"3\" y=\"14\" rx=\"1\"/><circle cx=\"17.5\" cy=\"17.5\" r=\"3.5\"/></g>",
 "markup": "<div class=\"size-10\" x-svg=\"'/assets/icon.svg'\"></div>",
@@ -280,7 +261,7 @@
 },
 {
 "key": "avatars",
-"name": "Avatars",
+"name": "Avatar",
 "group": "Media",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><path d=\"M17.925 20.056a6 6 0 0 0-11.851.001\"/><circle cx=\"12\" cy=\"11\" r=\"4\"/><circle cx=\"12\" cy=\"12\" r=\"10\"/></g>",
 "markup": "<div class=\"avatar\">{{text}}</div>",
@@ -325,7 +306,7 @@
 },
 {
 "key": "charts",
-"name": "Charts",
+"name": "Chart",
 "group": "Media",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><path d=\"M3 3v16a2 2 0 0 0 2 2h16\"/><path d=\"m19 9l-5 5l-4-4l-3 3\"/></g>",
 "markup": "<div x-chart=\"{ type: 'line', labels: ['Jan','Feb','Mar','Apr','May','Jun'], series: [{ name: 'Visitors', data: [30, 80, 45, 90, 60, 120] }], height: 200 }\"></div>",
@@ -334,16 +315,16 @@
 },
 {
 "key": "forms",
-"name": "Forms",
+"name": "Form",
 "group": "Forms",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M21 9H3m18 6H3\"/></g>",
-"markup": "<form><label>Label<input placeholder=\"Insert\"></label><label>Label<input placeholder=\"Insert\"></label></form>",
+"markup": "<form><label>Label<input placeholder=\"Insert\"></label><label>Label<input placeholder=\"Insert\"></label><button type=\"submit\" class=\"brand\">Submit</button></form>",
 "fill": null,
 "holds": "none"
 },
 {
 "key": "buttons",
-"name": "Buttons",
+"name": "Button",
 "group": "Forms",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><path d=\"M12.034 12.681a.498.498 0 0 1 .647-.647l9 3.5a.5.5 0 0 1-.033.943l-3.444 1.068a1 1 0 0 0-.66.66l-1.067 3.443a.5.5 0 0 1-.943.033z\"/><path d=\"M21 11V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h6\"/></g>",
 "markup": "<button>{{text}}</button>",
@@ -352,7 +333,7 @@
 },
 {
 "key": "inputs",
-"name": "Inputs",
+"name": "Input",
 "group": "Forms",
 "icon": "<path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M12 20h-1a2 2 0 0 1-2-2a2 2 0 0 1-2 2H6m7-12h7a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-7m-8 0H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h1m1-4h1a2 2 0 0 1 2 2a2 2 0 0 1 2-2h1M9 6v12\"/>",
 "markup": "<input placeholder=\"Type here\">",
@@ -361,7 +342,7 @@
 },
 {
 "key": "textareas",
-"name": "Textareas",
+"name": "Textarea",
 "group": "Forms",
 "icon": "<path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M17 22h-1a4 4 0 0 1-4-4V6a4 4 0 0 1 4-4h1M7 22h1a4 4 0 0 0 4-4M7 2h1a4 4 0 0 1 4 4\"/>",
 "markup": "<textarea placeholder=\"Type here\"></textarea>",
@@ -370,7 +351,7 @@
 },
 {
 "key": "selects",
-"name": "Selects",
+"name": "Select",
 "group": "Forms",
 "icon": "<path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M4 5h16M4 12h16M4 19h16\"/>",
 "markup": "<select><option value=\"1\">Option 1</option><option value=\"2\">Option 2</option><option value=\"3\">Option 3</option></select>",
@@ -382,7 +363,7 @@
 "name": "Checkboxes",
 "group": "Forms",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"m16 9l-5.5 5.5L8 12\"/></g>",
-"markup": "<input type=\"checkbox\">",
+"markup": "<fieldset><label><input type=\"checkbox\">Option 1</label><label><input type=\"checkbox\">Option 2</label><label><input type=\"checkbox\">Option 3</label></fieldset>",
 "fill": null,
 "holds": "none"
 },
@@ -391,13 +372,13 @@
 "name": "Radios",
 "group": "Forms",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><circle cx=\"12\" cy=\"12\" r=\"1\"/><circle cx=\"12\" cy=\"12\" r=\"10\"/></g>",
-"markup": "<input type=\"radio\" name=\"{{id}}\">",
+"markup": "<fieldset><label><input type=\"radio\" name=\"{{id}}\" checked>Option 1</label><label><input type=\"radio\" name=\"{{id}}\">Option 2</label><label><input type=\"radio\" name=\"{{id}}\">Option 3</label></fieldset>",
 "fill": null,
 "holds": "none"
 },
 {
 "key": "switches",
-"name": "Switches",
+"name": "Switch",
 "group": "Forms",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><circle cx=\"15\" cy=\"12\" r=\"3\"/><rect width=\"20\" height=\"14\" x=\"2\" y=\"5\" rx=\"7\"/></g>",
 "markup": "<input type=\"checkbox\" role=\"switch\">",
@@ -406,7 +387,7 @@
 },
 {
 "key": "ranges",
-"name": "Ranges",
+"name": "Range",
 "group": "Forms",
 "icon": "<path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M10 5H3m9 14H3M14 3v4m2 10v4m5-9h-9m9 7h-5m5-14h-7m-6 5v4m0-2H3\"/>",
 "markup": "<input type=\"range\" min=\"0\" max=\"100\" value=\"50\">",
@@ -415,7 +396,7 @@
 },
 {
 "key": "comboboxes",
-"name": "Comboboxes",
+"name": "Combobox",
 "group": "Forms",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><path d=\"M21 5H3m7 7H3m7 7H3\"/><circle cx=\"17\" cy=\"15\" r=\"3\"/><path d=\"m21 19l-1.9-1.9\"/></g>",
 "markup": "<input x-combobox.multiple.chips placeholder=\"Add emails\">",
@@ -424,7 +405,7 @@
 },
 {
 "key": "date-pickers",
-"name": "Date Pickers",
+"name": "Date picker",
 "group": "Forms",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><path d=\"M8 2v3m8-3v3\"/><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M3 9h18\"/></g>",
 "markup": "<input x-date placeholder=\"Select a date\">",
@@ -433,7 +414,7 @@
 },
 {
 "key": "color-pickers",
-"name": "Colour Pickers",
+"name": "Colour picker",
 "group": "Forms",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><path d=\"M12 22a1 1 0 0 1 0-20a10 9 0 0 1 10 9a5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z\"/><circle cx=\"13.5\" cy=\"6.5\" r=\".5\" fill=\"currentColor\"/><circle cx=\"17.5\" cy=\"10.5\" r=\".5\" fill=\"currentColor\"/><circle cx=\"6.5\" cy=\"12.5\" r=\".5\" fill=\"currentColor\"/><circle cx=\"8.5\" cy=\"7.5\" r=\".5\" fill=\"currentColor\"/></g>",
 "markup": "<button x-colorpicker.swatch aria-label=\"Choose color\"></button>",
@@ -450,26 +431,8 @@
 "holds": "text"
 },
 {
-"key": "fieldset",
-"name": "Field group",
-"group": "Forms",
-"icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><path d=\"M3 7V5c0-1.1.9-2 2-2h2m10 0h2c1.1 0 2 .9 2 2v2m0 10v2c0 1.1-.9 2-2 2h-2M7 21H5c-1.1 0-2-.9-2-2v-2\"/><rect width=\"7\" height=\"5\" x=\"7\" y=\"7\" rx=\"1\"/><rect width=\"7\" height=\"5\" x=\"10\" y=\"12\" rx=\"1\"/></g>",
-"markup": "<fieldset><legend>Legend</legend>{{text}}</fieldset>",
-"fill": "<label>Label<input></label>",
-"holds": "any"
-},
-{
-"key": "progress",
-"name": "Progress bar",
-"group": "Forms",
-"icon": "<path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M12 2v4m4.2 1.8l2.9-2.9M18 12h4m-5.8 4.2l2.9 2.9M12 18v4m-7.1-2.9l2.9-2.9M2 12h4M4.9 4.9l2.9 2.9\"/>",
-"markup": "<progress value=\"50\" max=\"100\"></progress>",
-"fill": null,
-"holds": "none"
-},
-{
 "key": "accordions",
-"name": "Accordions",
+"name": "Accordion",
 "group": "Menus",
 "icon": "<path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M10 5h11m-11 7h11m-11 7h11M3 10l3-3l-3-3m0 16l3-3l-3-3\"/>",
 "markup": "<details><summary>{{text}}</summary><p>Accordion content</p></details>",
@@ -479,17 +442,17 @@
 },
 {
 "key": "dialogs",
-"name": "Dialogs",
+"name": "Dialog",
 "group": "Menus",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M14 9h1m4 0h2M3 9h2m4 0h1\"/></g>",
-"markup": "<div><button popovertarget=\"{{id}}\">{{text}}</button><dialog popover id=\"{{id}}\"><header><h2>Title</h2><button popovertarget=\"{{id}}\" aria-label=\"Close\" x-icon=\"lucide:x\"></button></header><main><p>Content</p></main></dialog></div>",
+"markup": "<div><button popovertarget=\"{{id}}\">{{text}}</button><dialog popover id=\"{{id}}\"><header><span class=\"h3\">Title</span><button popovertarget=\"{{id}}\" aria-label=\"Close\" x-icon=\"lucide:x\"></button></header><main><p>Content</p></main><footer><button popovertarget=\"{{id}}\">Close</button></footer></dialog></div>",
 "fill": "Open Dialog",
 "holds": "text",
 "nested": true
 },
 {
 "key": "dropdowns",
-"name": "Dropdowns",
+"name": "Dropdown",
 "group": "Menus",
 "icon": "<path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"m6 9l6 6l6-6\"/>",
 "markup": "<div><button x-dropdown=\"{{id}}\">{{text}}</button><menu popover id=\"{{id}}\"><li>Item 1</li><li>Item 2</li><li>Item 3</li></menu></div>",
@@ -499,10 +462,10 @@
 },
 {
 "key": "sidebars",
-"name": "Sidebars",
+"name": "Sidebar",
 "group": "Menus",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M9 3v18\"/></g>",
-"markup": "<div><button popovertarget=\"{{id}}\">{{text}}</button><nav popover id=\"{{id}}\" class=\"col gap-4 p-4 border-s border-line\"><h4>Sidebar</h4><p>Content</p></nav></div>",
+"markup": "<div><button popovertarget=\"{{id}}\">{{text}}</button><nav popover id=\"{{id}}\" class=\"col gap-4 p-4 border-s border-line\"><span class=\"h4\">Sidebar</span><p>Content</p></nav></div>",
 "fill": "Open Sidebar",
 "holds": "text",
 "nested": true
@@ -512,16 +475,7 @@
 "name": "Tabs",
 "group": "Menus",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><rect width=\"20\" height=\"16\" x=\"2\" y=\"4\" rx=\"2\"/><path d=\"M6 8h.01M10 8h.01M14 8h.01\"/></g>",
-"markup": "<div><button x-tab=\"{{id}}-first\">First</button><button x-tab=\"{{id}}-second\">Second</button><div id=\"{{id}}-first\" x-tabpanel>First content</div><div id=\"{{id}}-second\" x-tabpanel>Second content</div></div>",
-"fill": null,
-"holds": "none"
-},
-{
-"key": "chats",
-"name": "Chats",
-"group": "Feedback",
-"icon": "<path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2zm4-1a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1\"/>",
-"markup": "<div class=\"chat-wrapper\"><div role=\"log\"><div><div>Hello</div><div class=\"own\">Hi there</div></div></div><form><textarea placeholder=\"Message\"></textarea><button type=\"submit\" x-icon=\"lucide:corner-down-left\" aria-label=\"Send\"></button></form></div>",
+"markup": "<div class=\"col gap-4\"><div class=\"row-wrap gap-2\"><button x-tab=\"{{id}}-first\">First</button><button x-tab=\"{{id}}-second\">Second</button></div><div id=\"{{id}}-first\" x-tabpanel>First content</div><div id=\"{{id}}-second\" x-tabpanel>Second content</div></div>",
 "fill": null,
 "holds": "none"
 }
