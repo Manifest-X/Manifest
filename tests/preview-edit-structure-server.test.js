@@ -108,7 +108,7 @@ it('refuses repeated, root and ambiguous elements', async () => {
     expect((await structure({ op: 'delete', tag: 'li', match: { class: 'item', 'x-text': 'i' }, before: [] })).reason).toMatch(/repeats for each item/)
     expect((await structure({ op: 'delete', tag: 'article', match: { class: 'card' }, before: ['Card'] })).reason).toMatch(/whole component/)
     expect((await structure({ op: 'delete', tag: 'p', match: { class: 'lead' }, before: ['Two'], nth: 1, count: 3 })).status).toBe('written')
-    expect((await structure({ op: 'explode', ...second })).reason).toBe('malformed edit')
+    expect((await structure({ op: 'explode', tag: 'p', match: { class: 'lead' }, before: ['One'] })).reason).toBe('malformed edit')
 })
 
 it('duplicates, deletes and detaches component copies by position', async () => {
@@ -240,11 +240,11 @@ it('adds plain elements and component copies, and only into elements that hold o
     expect(src('index.html')).toContain('<p class="lead">Two</p>\n    <h2>Heading 2</h2>\n  </section>')
     expect((await restore({ id: r.undo, back: true })).status).toBe('written')
     r = await structure({ op: 'insert', ...hero, where: 'inside', element: 'ul' })
-    expect(src('index.html')).toContain('<p class="lead">Two</p>\n    <ul><li>List item</li></ul>\n  </section>')
+    expect(src('index.html')).toContain('<p class="lead">Two</p>\n    <ul>\n      <li>List item</li>\n    </ul>\n  </section>')
     writeFileSync(path.join(dir, 'index.html'), PAGE)
     r = await structure({ op: 'insert', ...second, where: 'after', element: 'dropdowns' })
     const id = r.markup.match(/x-dropdown="(dropdown-[0-9a-f]{4})"/)[1]
-    expect(r.markup).toBe(`<div><button x-dropdown="${id}">Open Menu</button><menu popover id="${id}"><li>Item 1</li><li>Item 2</li><li>Item 3</li></menu></div>`)
+    expect(r.markup).toBe(`<div>\n  <button x-dropdown="${id}">Open Menu</button>\n  <menu popover id="${id}">\n    <li>Item 1</li>\n    <li>Item 2</li>\n    <li>Item 3</li>\n  </menu>\n</div>`)
     writeFileSync(path.join(dir, 'index.html'), PAGE)
     r = await structure({ op: 'insert', ...hero, where: 'before', component: 'card' })
     expect(src('index.html')).toContain('<body>\n  <x-card></x-card>\n  <section class="hero p-4">')

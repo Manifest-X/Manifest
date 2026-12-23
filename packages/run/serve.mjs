@@ -60,7 +60,7 @@ import { request as httpsRequest } from 'https';
 import { connect as tlsConnect } from 'tls';
 import {
   readFileSync, statSync, lstatSync, watch,
-  existsSync, writeFileSync, unlinkSync,
+  existsSync, writeFileSync, unlinkSync, rmdirSync,
   mkdirSync, readdirSync, renameSync, accessSync, chmodSync, realpathSync, constants as fsConstants,
 } from 'fs';
 import { join, extname, resolve, basename, sep, dirname, relative, isAbsolute, posix } from 'path';
@@ -707,6 +707,11 @@ const IGNORE = /node_modules|\.git|\.mnfst-edit-\d+-\d+\.tmp$/;
 const quietPaths = new Map();   // root-relative path → quiet until (ms)
 const relKey = (p) => String(p).replace(/\\/g, '/').replace(/^\/+/, '');
 const pendingChanges = new Set();
+// A folder the editor makes doesn't reload the page on its own.
+function makeDir(dir) {
+  for (let d = dir; d !== root && !existsSync(d) && !outside(relative(root, d)); d = dirname(d)) quietPaths.set(relKey(relative(root, d)), Date.now() + 3000);
+  mkdirSync(dir, { recursive: true });
+}
 function onFsChange(filename) {
   if (!filename || IGNORE.test(filename)) return;
   const until = quietPaths.get(relKey(filename));
@@ -1188,11 +1193,13 @@ const LOADS = { script: ['src', 'type'], iframe: ['src', 'srcdoc'], embed: ['src
 // Tooltip text is written as one quoted string, which the page shows and never runs.
 const TIP_NAME = /^x-tooltip(\.(top|bottom|start|end|center|corner))*$/;
 function plainTip(v) { v = String(v); return v.length < 1000 && /^'(?:[^'\\\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029])*'$/.test(v); }
-function attrRefusal(name, value, tag) {
+function attrRefusal(name, value, tag, bar) {
   const n = String(name || '').trim().toLowerCase(), t = String(tag || '').toLowerCase();
   if (!n || !/^[a-z_][\w:.-]*$/i.test(n)) return 'invalid name';
   if (TIP_NAME.test(n)) return value != null && !plainTip(value) ? 'tooltips hold plain text here' : null;
   if (n === 'text' || n === 'srcdoc' || n === 'action' || n === 'formaction' || n.startsWith('on') || n.startsWith('x-') || n.startsWith('data-edit-')) return 'refused name';
+  // In the preview bar, an embedded page may show a web address or one of the site's pages, never script.
+  if (bar && t === 'iframe' && n === 'src' && (value == null || /^(https?:\/\/[^\s"'<>]+|\/(?!\/)[^\s"'<>]*)$/i.test(String(value).trim()))) return null;
   if (LOADS[t] && LOADS[t].includes(n)) return 'loads or runs content';
   if (SVG_ANIM.has(t) && ['attributename', 'to', 'values', 'from', 'by'].includes(n)) return 'SVG animation target';
   if (value == null) return null;
@@ -1988,18 +1995,25 @@ function malformedAttr(p, needSet) {
     if ((!p.set || typeof p.set !== 'object' || !Object.keys(p.set).length) && !p.classes) return 'malformed edit';
     for (const [n, v] of Object.entries(p.set || {})) {
       if (v != null && typeof v !== 'string') return 'malformed edit';
-      const why = attrRefusal(n, v, p.tag);
+      const why = attrRefusal(n, v, p.tag, true);
       if (why) return `The ${n} attribute can't be set here (${why}).`;
     }
   }
   return null;
+}
+// Directives Manifest swaps for others as the page starts: tabs become a click and a show condition.
+function rewritten(name, v, tag, match) {
+  const q = (x) => '\'' + String(x).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\'';
+  if (name === 'x-tab') return !!v && new RegExp('= ' + q(v) + '$').test(match['x-on:click'] || '');
+  if (name === 'x-tabpanel') { const idAttr = tag.attrs.find(x => x.lower === 'id'), id = v || (idAttr && idAttr.value); return !!id && new RegExp('=== ' + q(id) + '$').test(match['x-show'] || ''); }
+  return false;
 }
 function attrsAgree(open, match, loose) {
   const t = scanTag(open); if (!t) return false;
   for (const a of t.attrs) {
     const v = a.value == null ? '' : decodeEntities(a.value, true), shown = match[a.lower];
     // Directives stay on the rendered element, so they must be there too (x-cloak is removed).
-    if (DIRECTIVE(a.lower)) { if (a.lower !== 'x-cloak' && shown !== v) return false; continue; }
+    if (DIRECTIVE(a.lower)) { if (a.lower !== 'x-cloak' && shown !== v && !(shown == null && rewritten(a.lower, v, t, match))) return false; continue; }
     if (a.lower === 'class') {
       if (loose) continue;
       const have = new Set(String(shown || '').split(/\s+/));
@@ -2007,6 +2021,13 @@ function attrsAgree(open, match, loose) {
     } else if (shown !== v) return false;
   }
   return true;
+}
+const wordsKey = (texts) => texts.join(' ').replace(/\s+/g, ' ').trim();
+// No directives, bindings, components or script-filled parts anywhere inside: what's written is what shows.
+function plainTree(html, n) {
+  if (n.implied || /-/.test(n.name) || /^(template|slot|script|style|textarea|noscript|svg|math|iframe|object)$/.test(n.name)) return false;
+  const t = scanTag(openOf(html, n)); if (!t || t.attrs.some(a => /^(x-|:|@)/.test(a.lower))) return false;
+  return n.children.every(k => plainTree(html, k));
 }
 function findElement(p, manifest) {
   const pass = (loose) => {
@@ -2023,8 +2044,13 @@ function findElement(p, manifest) {
   };
   let found = pass(false);
   if (!found.length) found = pass(true);
+  // Plain written markup shows exactly its own words, so a look-alike showing others (a wrapper a script made) isn't it.
+  if (Array.isArray(p.before) && (!p.before.length || strs(p.before))) {
+    const shown = wordsKey(p.before);
+    found = found.filter(m => !plainTree(m.html, m.n) || wordsKey(textRuns(m.html, m.n).map(r => decodeEntities(m.html.slice(r.start, r.end)))) === shown);
+  }
   // Prefer the elements that write the most of what's shown (others agree only by having less).
-  const score = (m) => scanTag(m.open).attrs.filter(a => !DIRECTIVE(a.lower) && a.lower in p.match).length;
+  const score = (m) => scanTag(m.open).attrs.filter(a => a.lower !== 'x-cloak' && a.lower in p.match).length;
   const best = Math.max(...found.map(score));
   found = found.filter(m => score(m) === best);
   if (found.length > 1 && Array.isArray(p.before) && strs(p.before)) {
@@ -2147,7 +2173,7 @@ function projectFiles(manifest, re) {
     if (depth > 8 || out.length > 4000) return;
     let names = []; try { names = readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const d of names) {
-      if (d.name.startsWith('.') || BUILD_DIRS.has(d.name)) continue;
+      if (d.name.startsWith('.') || d.name === 'node_modules' || (depth === 0 && BUILD_DIRS.has(d.name))) continue;
       const f = join(dir, d.name);
       if (d.isDirectory()) { if (!inRenderOutput(f, manifest)) walk(f, depth + 1); }
       else if (d.isFile() && re.test(d.name) && !inRenderOutput(f, manifest)) out.push(f);
@@ -2399,7 +2425,7 @@ function snapshot(files) {
 }
 function writeAll(files) {
   const keep = new Map([...files].filter(([, c]) => c != null));
-  for (const [f] of keep) mkdirSync(dirname(f), { recursive: true });
+  for (const [f] of keep) makeDir(dirname(f));
   if (keep.size) commitFiles(keep);
   for (const [f, c] of files) if (c == null && existsSync(f) && !writeRefusal(f, 'html')) { quietPaths.set(relKey(relative(root, f)), Date.now() + 2000); unlinkSync(f); }
 }
@@ -2452,16 +2478,17 @@ const NEW_COMPONENT = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 // The file's indentation step, for markup placed inside an element.
 const indentUnit = (html) => [...html.matchAll(/\n([ \t]+)\S/g)].map(m => m[1]).sort((a, b) => a.length - b.length)[0] || '  ';
 // Where and how markup goes before, after or inside (at the end of) an element.
-function placement(html, t, where, markup, fromIndent) {
+// flat: the same markup on one line, for when it goes inside a line of other markup.
+function placement(html, t, where, markup, fromIndent, flat = markup) {
   const tl = lineOf(html, t);
-  if (where === 'after') return { start: t.closeEnd, end: t.closeEnd, text: tl.alone ? '\n' + tl.indent + reindent(markup, fromIndent, tl.indent) : ' ' + markup };
-  if (where === 'before') return tl.alone ? { start: tl.start, end: tl.start, text: tl.indent + reindent(markup, fromIndent, tl.indent) + '\n' } : { start: t.tagStart, end: t.tagStart, text: markup + ' ' };
+  if (where === 'after') return { start: t.closeEnd, end: t.closeEnd, text: tl.alone ? '\n' + tl.indent + reindent(markup, fromIndent, tl.indent) : ' ' + flat };
+  if (where === 'before') return tl.alone ? { start: tl.start, end: tl.start, text: tl.indent + reindent(markup, fromIndent, tl.indent) + '\n' } : { start: t.tagStart, end: t.tagStart, text: flat + ' ' };
   if (where !== 'inside' || t.void) return null;
   const inner = html.slice(t.innerStart, t.innerEnd), base = tl.alone ? tl.indent : '', step = indentUnit(html);
-  if (!inner.trim()) return { start: t.innerStart, end: t.innerEnd, text: tl.alone ? '\n' + base + step + reindent(markup, fromIndent, base + step) + '\n' + base : markup };
+  if (!inner.trim()) return { start: t.innerStart, end: t.innerEnd, text: tl.alone ? '\n' + base + step + reindent(markup, fromIndent, base + step) + '\n' + base : flat };
   const last = t.children.filter(k => !k.implied).pop(), ll = last && lineOf(html, last);
   let at = t.innerEnd; while (at > t.innerStart && /\s/.test(html[at - 1])) at--;
-  if (!/\n/.test(inner)) return { start: at, end: at, text: ' ' + markup };
+  if (!/\n/.test(inner)) return { start: at, end: at, text: ' ' + flat };
   const ind = ll && ll.alone ? ll.indent : base + step;
   return { start: at, end: at, text: '\n' + ind + reindent(markup, fromIndent, ind) };
 }
@@ -2471,6 +2498,19 @@ function moveText(html, r, ins) {
   if (ins.start >= r[1]) return html.slice(0, r[0]) + html.slice(r[1], ins.start) + ins.text + html.slice(ins.end);
   if (ins.end <= r[0]) return html.slice(0, ins.start) + ins.text + html.slice(ins.end, r[0]) + html.slice(r[1]);
   return null;
+}
+// New markup laid out as it would be written: an element holding several elements, or any block, puts each on its own line.
+function layout(s, step) {
+  const raw = (n) => s.slice(n.tagStart, n.closeEnd);
+  const fmt = (n) => {
+    if (n.void || n.implied || /^(svg|math|pre|textarea|script|style|template)$/.test(n.name) || PHRASING.has(n.name) && !/^(select|datalist)$/.test(n.name)) return raw(n);
+    const kids = n.children;
+    if (!kids.length || kids.some(k => k.implied) || n.content.some(c => c.text != null && c.text.trim())) return raw(n);
+    if (kids.length < 2 && kids.every(k => PHRASING.has(k.name))) return raw(n);
+    return s.slice(n.tagStart, n.openEnd + 1) + '\n' + kids.map(k => fmt(k).split('\n').map(l => step + l).join('\n')).join('\n') + '\n' + s.slice(n.innerEnd, n.closeEnd);
+  };
+  const top = parseHTML(s).children;
+  return top.length === 1 && top[0].tagStart === 0 && top[0].closeEnd === s.length ? fmt(top[0]) : s;
 }
 // Elements the bar can add or swap to: Manifest's (as its docs write them) and every HTML element.
 let ELEMENT_CATALOG = null;
@@ -2577,6 +2617,37 @@ function structureEdit(p, manifest) {
   if (inLoop(html, n)) return { status: 'error', reason: 'This repeats for each item in a list of data, so it can\'t be changed here. Ask your AI to change it.' };
   const at = lineOf(html, n), markup = html.slice(n.tagStart, n.closeEnd), component = componentName(rel, manifest);
   const write = (files, extra) => { const id = snapshot(files); writeAll(files); return { status: 'written', file: rel, component, undo: id, ...(inTemplate(n) ? { templated: true } : {}), ...extra }; };
+  // A select's options: each keeps its value and attributes by position; new ones take their words as the value.
+  if (p.op === 'options') {
+    const list = Array.isArray(p.options) ? p.options.map(o => String(o).trim()).filter(Boolean) : [];
+    if (n.name !== 'select' || !list.length || list.length > 500 || list.some(o => o.length > 500)) return { status: 'error', reason: 'malformed edit' };
+    const kids = n.children.filter(k => !k.implied);
+    if (kids.some(k => k.name !== 'option' || k.children.length || hasAttrNamed(openOf(html, k), DIRECTIVE))) return { status: 'error', reason: 'These options are filled in by the page. Ask your AI to change them.' };
+    const escText = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'), escAttr = (t) => escText(t).replace(/"/g, '&quot;');
+    const opens = kids.map(k => openOf(html, k)), words = kids.map(k => decodeEntities(html.slice(k.innerStart, k.innerEnd)).trim());
+    // Same words keep their option; a renamed one keeps the place it had.
+    const items = list.map((t, i) => {
+      let j = words.indexOf(t);
+      if (j < 0 && i < kids.length && words[i] != null && !list.includes(words[i])) j = i;
+      if (j >= 0) words[j] = null;
+      return (j >= 0 ? opens[j] : '<option value="' + escAttr(t) + '">') + escText(t) + '</option>';
+    });
+    const inner = html.slice(n.innerStart, n.innerEnd), lined = /\n/.test(inner);
+    const ind = lineOf(html, n).indent, unit = indentUnit(html);
+    const next = lined || items.length > 1 ? '\n' + items.map(x => ind + unit + x).join('\n') + '\n' + ind : items.join('');
+    if (next === inner) return { status: 'noop', file: rel };
+    return write(new Map([[file, html.slice(0, n.innerStart) + next + html.slice(n.innerEnd)]]));
+  }
+  // A code block's words, as plain text (in its <code> when it has one).
+  if (p.op === 'code') {
+    if (typeof p.text !== 'string' || p.text.length > 2e5) return { status: 'error', reason: 'malformed edit' };
+    if (!hasAttrNamed(found.match.open, (a) => /^x-code(\.|$)/.test(a))) return { status: 'error', reason: 'This isn\'t a code block.' };
+    const kids = n.children.filter(k => !k.implied), one = kids.length === 1 && kids[0].name === 'code' && !html.slice(n.innerStart, kids[0].tagStart).trim() && !html.slice(kids[0].closeEnd, n.innerEnd).trim() ? kids[0] : null;
+    if (kids.length && !one || one && one.children.length) return { status: 'error', reason: 'This code block has parts the page adds, so it can\'t be changed here. Ask your AI to change it.' };
+    const box = one || n, next = p.text.replace(/\r\n?/g, '\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    if (next === html.slice(box.innerStart, box.innerEnd)) return { status: 'noop', file: rel };
+    return write(new Map([[file, html.slice(0, box.innerStart) + next + html.slice(box.innerEnd)]]));
+  }
   if (p.op === 'inner') {
     if (NOT_COPY.test(n.name)) return { status: 'error', reason: 'This can\'t be changed here. Ask your AI to change it.' };
     const clean = cleanInner(p.inner); if (clean.why) return { status: 'error', reason: clean.why };
@@ -2613,7 +2684,15 @@ function structureEdit(p, manifest) {
     }
     let add = null;
     if (typeof p.component === 'string') { if (!NEW_COMPONENT.test(p.component) || !componentFile(p.component, manifest)) return { status: 'error', reason: 'That component wasn\'t found.' }; add = `<x-${p.component}></x-${p.component}>`; }
-    else if (p.kind === 'image') { const src = String(p.src || ''); if (!/^\/?[\w%][\w%./ -]*$/.test(src) || /\.\./.test(src)) return { status: 'error', reason: 'malformed edit' }; add = `<img src="${escAttr(src)}" alt="">`; }
+    else if (p.kind === 'image' || p.kind === 'media') {
+      const src = String(p.src || ''), key = p.kind === 'image' ? 'img' : p.element;
+      if (!/^\/?[\w%][\w%./ -]*$/.test(src) || /\.\./.test(src)) return { status: 'error', reason: 'malformed edit' };
+      const kinds = { img: IMAGE_EXT, figure: IMAGE_EXT, svgs: new Set(['.svg']), video: VIDEO_EXT, audio: AUDIO_EXT }, fits = Object.hasOwn(kinds, key) ? kinds[key] : null;
+      if (!fits) return { status: 'error', reason: 'malformed edit' };
+      if (!fits.has(extname(src).toLowerCase())) return { status: 'error', reason: 'That kind of file can\'t go in this element.' };
+      const a = escAttr(src);
+      add = { img: `<img src="${a}" alt="">`, figure: `<figure><img src="${a}" alt=""><figcaption>Caption</figcaption></figure>`, svgs: `<div class="size-10" x-svg="'${a}'"></div>`, video: `<video controls src="${a}"></video>`, audio: `<audio controls src="${a}"></audio>` }[key];
+    }
     else {
       const c = catalogMarkup(p, html, null); add = c && c.markup;
       // A caption inside a figure is the figure's own caption.
@@ -2623,9 +2702,11 @@ function structureEdit(p, manifest) {
     }
     if (!add) return { status: 'error', reason: 'malformed edit' };
     const why = placeRefusal(where === 'inside' ? t : t.parent, add.match(/^<([a-z][a-z0-9-]*)/)[1]); if (why) return { status: 'error', reason: why };
-    const ins = placement(html, t, where, add, '');
+    const laid = layout(add, indentUnit(html)), ins = placement(html, t, where, laid, '', add);
     if (!ins) return { status: 'error', reason: 'It can\'t go inside there.' };
-    return write(new Map([[file, html.slice(0, ins.start) + ins.text + html.slice(ins.end)]]), { markup: add, created: null });
+    // The page gets what the file got, so the new element's text still matches it.
+    const out = ins.text.trim() === add ? add : laid;
+    return write(new Map([[file, html.slice(0, ins.start) + ins.text + html.slice(ins.end)]]), { markup: out, created: null });
   }
   if (!p.instance && component && n.parent && n.parent.name === '#root' && ['delete', 'cut', 'duplicate', 'component', 'up', 'down', 'move', 'retag'].includes(p.op)) return { status: 'error', reason: 'This is the whole component. Select its copy on the page instead.' };
   const done = (files, extra) => { const id = snapshot(files); writeAll(files); return { status: 'written', file: rel, component, undo: id, ...(inTemplate(n) ? { templated: true } : {}), ...extra }; };
@@ -2694,16 +2775,19 @@ function structureEdit(p, manifest) {
   return { status: 'error', reason: 'malformed edit' };
 }
 // Images the bar uploads: a project folder (made if new) that isn't hidden, node_modules or render output.
-const UPLOAD_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.svg', '.ico']);
+const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.svg', '.ico']);
+const VIDEO_EXT = new Set(['.mp4', '.webm', '.ogv', '.mov']);
+const AUDIO_EXT = new Set(['.mp3', '.wav', '.ogg', '.oga', '.m4a', '.aac', '.opus', '.flac', '.weba']);
+const UPLOAD_EXT = new Set([...IMAGE_EXT, ...VIDEO_EXT, ...AUDIO_EXT]);
 const folderRefusal = (folder) => typeof folder !== 'string' || folder.length > 200 || !folder.split('/').every(s => /^[\w][\w .-]*$/.test(s) && !/[. ]$/.test(s) && s.toLowerCase() !== 'node_modules');
 function saveUpload(name, folder, data, manifest) {
   const ext = extname(String(name || '')).toLowerCase();
-  if (!UPLOAD_EXT.has(ext)) return { status: 'error', reason: 'Only images can be added here (PNG, JPEG, GIF, WebP, AVIF, SVG or ICO).' };
+  if (!UPLOAD_EXT.has(ext)) return { status: 'error', reason: 'Only images, videos and audio can be added here (like PNG, JPEG, SVG, MP4 or MP3).' };
   folder = String(folder || '').replace(/^\/+|\/+$/g, '');
   if (folderRefusal(folder)) return { status: 'error', reason: 'That folder name can\'t be used.' };
   const dir = join(root, folder);
   if (inRenderOutput(dir, manifest)) return { status: 'error', reason: 'That folder is generated by the render, so files there would be lost.' };
-  mkdirSync(dir, { recursive: true });
+  makeDir(dir);
   const rdir = relative(realRoot(), realpathSync.native(dir));
   if (outside(rdir) || hiddenSegment(rdir)) return { status: 'error', reason: 'That folder resolves outside the project.' };
   const base = basename(String(name), extname(String(name))).toLowerCase().normalize('NFKD').replace(/[^\w.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 80) || 'image';
@@ -2719,7 +2803,7 @@ function saveUpload(name, folder, data, manifest) {
     quietPaths.set(rel, Date.now() + 3000);
     const tmp = file + `.mnfst-edit-${process.pid}-${Date.now()}.tmp`;
     writeFileSync(tmp, data); renameSync(tmp, file);
-    console.log(`[mnfst-run] image added at ${rel}`);
+    console.log(`[mnfst-run] file added at ${rel}`);
   }
   return { status: 'ok', path: rel };
 }
@@ -2734,7 +2818,7 @@ function imageFolders(manifest) {
     for (const e of entries) {
       if (e.name.startsWith('.') || e.name === 'node_modules') continue;
       if (e.isDirectory()) { const d = join(dir, e.name); if (!inRenderOutput(d, manifest)) walk(d, depth + 1); }
-      else if (UPLOAD_EXT.has(extname(e.name).toLowerCase())) images++;
+      else if (IMAGE_EXT.has(extname(e.name).toLowerCase())) images++;
     }
     const rel = relKey(relative(root, dir));
     if (images && rel) out.push({ path: rel, images });
@@ -3007,6 +3091,7 @@ async function googleFonts() {
 const FONT_FALLBACK = { 'Serif': 'ui-serif, Georgia, serif', 'Monospace': 'ui-monospace, SFMono-Regular, Menlo, monospace', 'Handwriting': 'cursive' };
 let fontBusy = false;
 async function installFont(p, manifest) {
+  if (p && p.op === 'remove') return removeFont(p);
   if (fontBusy) return { status: 'error', reason: 'Another font is still being added. Try again in a moment.' };
   fontBusy = true;
   try { return await installFontNow(p, manifest); } finally { fontBusy = false; }
@@ -3032,6 +3117,8 @@ async function installFontNow(p, manifest) {
   if (!use.length) return { status: 'error', reason: 'Google Fonts didn\'t send that font.' };
   // Folder: where the theme already loads fonts from, else assets/fonts (or fonts/ without an assets folder).
   const theme = readFileSync(t.file, 'utf8'), tdir = dirname(t.file);
+  const faceOf = (fam) => new RegExp('\\n*@font-face\\s*{[^}]*font-family:\\s*[\'"]?' + fam.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[\'"]?\\s*;[^}]*}', 'g');
+  const fresh = !faceOf(meta.f).test(theme);
   const seen = (theme.match(/url\(\s*['"]?([^'")]+\.(?:woff2?|ttf|otf))/i) || [])[1];
   let dir = seen && !/^(https?:)?\/\//.test(seen) ? (seen.startsWith('/') ? join(root, dirname(seen)) : join(tdir, dirname(seen))) : join(root, existsSync(join(root, 'assets')) && statSync(join(root, 'assets')).isDirectory() ? 'assets/fonts' : 'fonts');
   const rdir = relative(root, dir); if (outside(rdir) || folderRefusal(relKey(rdir)) || inRenderOutput(dir, manifest)) dir = join(root, 'assets/fonts');
@@ -3047,11 +3134,10 @@ async function installFontNow(p, manifest) {
     const href = relKey(relative(tdir, join(dir, name)));
     rules.push('@font-face {\n' + indent + 'font-family: \'' + meta.f + '\';\n' + indent + 'src: url(\'' + href + '\') format(\'woff2\');\n' + indent + 'font-weight: ' + face.weight + ';\n' + indent + 'font-display: swap;' + (face.range && use.length > 1 ? '\n' + indent + 'unicode-range: ' + face.range + ';' : '') + '\n}');
   }
-  const esc = meta.f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   let probe = dir; while (!existsSync(probe)) probe = dirname(probe);
   const preal = relative(realRoot(), realpathSync.native(probe));
   if ((preal && outside(preal)) || hiddenSegment(preal)) return { status: 'error', reason: 'That folder resolves outside the project.' };
-  mkdirSync(dir, { recursive: true });
+  makeDir(dir);
   const rreal = relative(realRoot(), realpathSync.native(dir));
   if (outside(rreal) || hiddenSegment(rreal)) return { status: 'error', reason: 'That folder resolves outside the project.' };
   for (const [file, data] of files) {
@@ -3060,12 +3146,36 @@ async function installFontNow(p, manifest) {
     writeFileSync(tmp, data); renameSync(tmp, file);
   }
   // The theme as it is now (it may have changed during the downloads), without this family's old rules.
-  const now = readFileSync(t.file, 'utf8').replace(new RegExp('\\n*@font-face\\s*{[^}]*font-family:\\s*[\'"]?' + esc + '[\'"]?\\s*;[^}]*}', 'g'), '');
+  const now = readFileSync(t.file, 'utf8').replace(faceOf(meta.f), '');
   const nl = /\r\n/.test(now) ? '\r\n' : '\n';
   commitFiles(new Map([[t.file, now.replace(/\s*$/, '') + nl + nl + rules.join(nl + nl).replace(/\n/g, nl) + nl]]));
   console.log(`[mnfst-run] font ${meta.f} added to ${relKey(relative(root, dir))}`);
   const stack = (/\s/.test(meta.f) ? '\'' + meta.f + '\'' : meta.f) + ', ' + (FONT_FALLBACK[meta.c] || 'ui-sans-serif, system-ui, sans-serif');
-  return { status: 'written', file: t.rel, family: meta.f, stack, folder: relKey(relative(root, dir)) };
+  return { status: 'written', file: t.rel, family: meta.f, stack, folder: relKey(relative(root, dir)), ...(fresh ? { fresh: true } : {}) };
+}
+// Undoing a newly added font: its rules and files go, unless the theme still uses it.
+function removeFont(p) {
+  const fam = p && p.family;
+  if (typeof fam !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9 ]{0,60}$/.test(fam)) return { status: 'error', reason: 'malformed request' };
+  const t = themeFileOf(); if (t.error) return { status: 'error', reason: t.error };
+  const refused = writeRefusal(t.file, 'css'); if (refused) return { status: 'error', reason: refused };
+  const theme = readFileSync(t.file, 'utf8'), esc = fam.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const faces = new RegExp('\\n*@font-face\\s*{[^}]*font-family:\\s*[\'"]?' + esc + '[\'"]?\\s*;[^}]*}', 'g');
+  const rules = theme.match(faces) || []; if (!rules.length) return { status: 'noop' };
+  const rest = theme.replace(faces, '');
+  if (new RegExp('(^|[\\s,:\'"])' + esc + '([\'"]|\\s*[,;])').test(rest)) return { status: 'noop' };
+  const tdir = dirname(t.file), gone = [];
+  for (const r of rules) for (const m of r.matchAll(/url\(\s*['"]?([^'")]+\.woff2)['"]?\s*\)/g)) {
+    if (/^(https?:)?\/\//.test(m[1]) || rest.includes(m[1])) continue;
+    const file = m[1].startsWith('/') ? join(root, m[1]) : join(tdir, m[1]), rel = relative(root, file);
+    if (outside(rel) || hiddenSegment(rel) || !isFile(file)) continue;
+    gone.push(file);
+  }
+  const nl = /\r\n/.test(theme) ? '\r\n' : '\n';
+  commitFiles(new Map([[t.file, rest.replace(/\s*$/, '') + nl]]));
+  for (const f of gone) { quietPaths.set(relKey(relative(root, f)), Date.now() + 3000); try { unlinkSync(f); } catch { } }
+  for (const d of new Set(gone.map(f => dirname(f)))) try { if (d !== root && !readdirSync(d).length) { quietPaths.set(relKey(relative(root, d)), Date.now() + 3000); rmdirSync(d); } } catch { }
+  return { status: 'written', file: t.rel, removed: gone.length };
 }
 function themeFileOf() {
   const rel = defaultThemeFile(), file = safeResolve('/' + rel);
@@ -3532,13 +3642,13 @@ const server = createServer((req, res) => {
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
     const chunks = []; let size = 0, over = false;
-    req.on('data', c => { size += c.length; if (size > 25e6) { over = true; req.destroy(); } else chunks.push(c); });
+    req.on('data', c => { size += c.length; if (size > 100e6) { over = true; req.destroy(); } else chunks.push(c); });
     req.on('end', () => {
       let out;
       try {
         let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch { }
         if (urlPath === '/__edit/folders') out = { status: 'ok', folders: imageFolders(manifest) };
-        else if (over) out = { status: 'error', reason: 'That file is over 25 MB.' };
+        else if (over) out = { status: 'error', reason: 'That file is over 100 MB.' };
         else out = saveUpload(decodeURIComponent(req.headers['x-file-name'] || ''), decodeURIComponent(req.headers['x-folder'] || ''), Buffer.concat(chunks), manifest);
       } catch (e) { out = { status: 'error', reason: String(e && e.message || e) }; }
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
