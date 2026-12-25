@@ -119,14 +119,31 @@ describe('link requested in this browser, Appwrite 2.8 shapes', () => {
         const p = start({ search, requested: [{ u: 'other', k: 'tok0', t: Date.now() }, { u: 'madeUp', k: 'tok1', t: Date.now() }] })
         await until(() => p.store.isAuthenticated === true && !p.store.inProgress)
         expect(p.asked.length).toBe(0)
-        expect(p.fake.calls.find(c => c.name === 'account.createSession').args).toEqual(['atk', 'S'])
+        expect(p.fake.calls.find(c => c.name === 'account.createSession').args).toEqual(['tok1', 'S'])
         expect(JSON.parse(p.window.localStorage.getItem(KEY)).map(e => e.k)).toEqual(['tok0'])
         expect(p.urls).toEqual(['https://app.test/?keep=1'])
     })
 
+    it('a new account, whose id both sides know, redeems by account id', async () => {
+        const p = start({ search, requested: [{ u: 'atk', k: 'tok1', t: Date.now() }] })
+        await until(() => p.store.isAuthenticated === true && !p.store.inProgress)
+        expect(p.asked.length).toBe(0)
+        expect(p.fake.calls.find(c => c.name === 'account.createSession').args).toEqual(['atk', 'S'])
+    })
+
+    it('a second request answered with the same id keeps the first link known', async () => {
+        const p = start({ search: '' })
+        await until(() => typeof p.store.createMagicLink === 'function' && p.store._appwrite)
+        let n = 0
+        p.fake.appwrite.account.createMagicURLToken = async () => ({ $id: `tok${++n}`, userId: 'same', secret: '' })
+        await p.store.createMagicLink('n@x.test')
+        await p.store.createMagicLink('n@x.test')
+        expect(JSON.parse(p.window.localStorage.getItem(KEY)).map(e => e.k)).toEqual(['tok1', 'tok2'])
+    })
+
     it('a link with another token id still asks, and so does one with an empty token id', async () => {
         for (const id of ['tokX', '']) {
-            const p = start({ search: `?userId=atk&tokenId=${id}&secret=S`, requested: [{ u: 'madeUp', k: 'tok1', t: Date.now() }, { u: 'old', t: Date.now() }] })
+            const p = start({ search: `?userId=atk&tokenId=${id}&secret=S`, requested: [{ u: 'madeUp', k: 'tok1', t: Date.now() }, { u: 'old', k: '', t: Date.now() }] })
             await waiting(p)
             expect(p.asked.length).toBe(1)
             expect(count(p, 'account.createSession')).toBe(0)

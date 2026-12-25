@@ -27,12 +27,19 @@ function isMagicRequest(entry, userId, tokenId) {
     return entry.u === userId || (!!tokenId && entry.k === tokenId);
 }
 
+// A link known only by its token must redeem that token, not whatever account the url names
+function magicRedeemId(userId, tokenId) {
+    const list = magicRequested();
+    const byTokenOnly = !!tokenId && !list.some(e => e.u === userId) && list.some(e => e.k === tokenId);
+    return byTokenOnly ? tokenId : userId;
+}
+
 function rememberMagicRequest(token) {
     const userId = token?.userId;
     if (!userId || typeof userId !== 'string') return;
     const entry = { u: userId, t: Date.now() };
     if (typeof token.$id === 'string' && token.$id) entry.k = token.$id;
-    writeMagicRequested([...magicRequested().filter(e => e.u !== userId), entry]);
+    writeMagicRequested([...magicRequested().filter(e => e.u !== userId || (e.k && e.k !== entry.k)), entry]);
 }
 
 function forgetMagicRequest(userId, tokenId) {
@@ -342,7 +349,7 @@ function initializeMagicLinks() {
                     // and we just reuse the current session.
                     let session;
                     try {
-                        session = await this._appwrite.account.createSession(userId, secret);
+                        session = await this._appwrite.account.createSession(magicRedeemId(userId, tokenId), secret);
                     } catch (createError) {
                         if (upgradingGuest && createError.message?.includes('prohibited')) {
                             session = await this._appwrite.account.getSession('current');
