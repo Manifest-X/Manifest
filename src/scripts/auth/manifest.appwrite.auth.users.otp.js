@@ -110,6 +110,7 @@ function initializeEmailOTP() {
 
                     // Stash the userId Appwrite assigned; verifyOTP needs it to complete login.
                     this._otpUserId = token.userId;
+                    this._otpRecipient = String(email).trim().toLowerCase();
                     this.otpPhrase = token.phrase || null;
                     this.otpSent = true;
                     this.otpExpired = false;
@@ -191,11 +192,13 @@ function initializeEmailOTP() {
                     if (wasGuest && appwriteConfig?.guestMigrationFunctionId && this._callGuestMigration) {
                         const prep = await this._callGuestMigration('/prepare', {});
                         if (prep?.ok && prep.ticket) {
-                            this._otpMigrationTicket = { ticket: prep.ticket, userId: this._otpUserId };
+                            this._otpMigrationTicket = { ticket: prep.ticket, userId: this._otpUserId, recipient: this._otpRecipient };
                         }
                     }
                     const kept = this._otpMigrationTicket;
-                    const migrationTicket = kept?.userId === this._otpUserId ? kept.ticket : null;
+                    // Appwrite 2.8+ gives every code its own id, so a resend is matched by its recipient
+                    const sameAccount = kept && (kept.userId === this._otpUserId || (!!kept.recipient && kept.recipient === this._otpRecipient));
+                    const migrationTicket = sameAccount ? kept.ticket : null;
 
                     // Appwrite refuses createSession while any session is active, before it
                     // checks the code, so the guest session must go first.
@@ -219,6 +222,7 @@ function initializeEmailOTP() {
                     this.otpExpired = false;
                     this.otpPhrase = null;
                     this._otpUserId = null;
+                    this._otpRecipient = null;
                     this.error = null;
 
                     // Clear the guest's team state before loading the new user's teams,

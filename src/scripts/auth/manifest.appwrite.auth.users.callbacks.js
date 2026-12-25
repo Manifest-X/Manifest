@@ -15,6 +15,7 @@ function initializeCallbacks() {
         const urlParams = new URLSearchParams(window.location.search);
         const userId = urlParams.get('userId');
         const secret = urlParams.get('secret');
+        const tokenId = urlParams.get('tokenId');
         const expire = urlParams.get('expire');
 
         // Eagerly clear any stale magic-link credentials left in sessionStorage
@@ -39,6 +40,7 @@ function initializeCallbacks() {
         const callbackInfo = {
             userId: userId,
             secret: secret,
+            tokenId: tokenId,
             expire: expire,
             teamId: teamId,
             membershipId: membershipId,
@@ -54,7 +56,7 @@ function initializeCallbacks() {
     // Clean up URL parameters
     function cleanupUrl() {
         const url = new URL(window.location.href);
-        const paramsToRemove = ['userId', 'secret', 'expire', 'project', 'teamId', 'membershipId'];
+        const paramsToRemove = ['userId', 'secret', 'tokenId', 'expire', 'project', 'teamId', 'membershipId'];
         paramsToRemove.forEach(param => {
             while (url.searchParams.has(param)) {
                 url.searchParams.delete(param);
