@@ -134,6 +134,7 @@ function feedTailwindEngine(tokens, done) {
         if (finished) return;
         finished = true;
         o.disconnect();
+        engineSheetListeners.delete(finish);
         t.remove();
         done();
     };
@@ -144,6 +145,7 @@ function feedTailwindEngine(tokens, done) {
         }
     });
     o.observe(document.head, { childList: true, subtree: true, characterData: true });
+    engineSheetListeners.add(finish);
     document.head.appendChild(t);
     beforeNextFrame(finish);
 }
@@ -551,6 +553,7 @@ function recordTailwindEngine(state, seedTokens) {
         }
     });
     headObserver.observe(document.head, { childList: true, subtree: true, characterData: true });
+    engineSheetListeners.add(schedule);
 
     // Leaving: what the engine has compiled is the fed tokens plus what is on the page now
     const flush = () => {
@@ -566,6 +569,7 @@ function recordTailwindEngine(state, seedTokens) {
         stopped = true;
         tokenObserver.disconnect();
         headObserver.disconnect();
+        engineSheetListeners.delete(schedule);
         blockObservers.forEach(o => o.disconnect());
         clearTimeout(saveTimer);
         clearTimeout(feedTimer);

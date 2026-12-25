@@ -59,6 +59,7 @@ const compiler = (existingCompiler && existingCompiler.styleElement && existingC
 window.ManifestUtilities = compiler;
 
 armTailwindCache();
+watchEngineSheet();
 
 if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
