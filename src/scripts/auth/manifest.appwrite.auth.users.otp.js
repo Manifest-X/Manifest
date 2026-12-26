@@ -4,7 +4,7 @@
 // a userId, verifyOTP(code) creates the session. verifyOTP/submitOTP are shared
 // with phone OTP (users.phone.js).
 // Gotcha: Appwrite can't convert an anonymous guest via OTP — a guest verifying an OTP
-// gets a fresh account (guest teams lost). Use magic links for guest upgrade.
+// gets a fresh account; auth.guestMigration carries the guest's teams over.
 
 function initializeEmailOTP() {
     if (typeof Alpine === 'undefined') {
@@ -89,8 +89,8 @@ function initializeEmailOTP() {
                 }
 
                 // OTP can't convert a guest — warn so lost guest teams aren't a surprise.
-                if (this.isAnonymous && appwriteConfig?.guestUpgrade) {
-                    console.warn('[Manifest Appwrite Auth] Email OTP cannot upgrade a guest account (Appwrite limitation); the guest session and any guest-created teams will be replaced. Use magic links for guest upgrade.');
+                if (this.isAnonymous && appwriteConfig?.guestUpgrade && !appwriteConfig.guestMigrationFunctionId) {
+                    console.warn('[Manifest Appwrite Auth] Email OTP cannot upgrade a guest account (Appwrite limitation); the guest session and any guest-created teams will be replaced. Set auth.guestMigration to carry guest teams over.');
                 }
 
                 const account = this._appwrite.account;
