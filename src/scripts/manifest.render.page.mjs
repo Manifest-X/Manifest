@@ -958,27 +958,199 @@ function injectBeforeHeadClose(html, snippet) {
   return out.replace(/<\/head>/i, `${snippet}\n</head>`);
 }
 
-function mergeUtilityCssBlocks(allBlocks) {
-  const critical = [];
-  const main = [];
-  const seenC = new Set();
-  const seenM = new Set();
-  for (const b of allBlocks) {
-    if (b.kind === 'critical') {
-      if (!seenC.has(b.css)) {
-        seenC.add(b.css);
-        critical.push(b.css);
-      }
-    } else {
-      if (!seenM.has(b.css)) {
-        seenM.add(b.css);
-        main.push(b.css);
+// Top-level CSS statements (rules, at-rule blocks, `@x ...;`); comments between statements dropped
+function splitCssStatements(css) {
+  const out = [];
+  const s = String(css || '');
+  let depth = 0, start = -1, i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === '/' && s[i + 1] === '*') {
+      const end = s.indexOf('*/', i + 2);
+      i = end === -1 ? s.length : end + 2;
+      continue;
+    }
+    if (start === -1) {
+      if (/\s/.test(ch)) { i++; continue; }
+      start = i;
+    }
+    if (ch === '\\') { i += 2; continue; }
+    if (ch === '"' || ch === "'") {
+      i++;
+      while (i < s.length && s[i] !== ch) i += s[i] === '\\' ? 2 : 1;
+      i++;
+      continue;
+    }
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth <= 0) { out.push(s.slice(start, i + 1).trim()); start = -1; depth = 0; }
+    } else if (ch === ';' && depth === 0) { out.push(s.slice(start, i + 1).trim()); start = -1; }
+    i++;
+  }
+  if (start !== -1) { const rest = s.slice(start).trim(); if (rest) out.push(rest); }
+  return out;
+}
+
+// One page's block as [{ ctx, rule }]: `@layer name { … }` unwrapped; a repeated rule keeps its last (winning) place
+function utilityBlockRules(css) {
+  const flat = [];
+  for (const stmt of splitCssStatements(css)) {
+    const layer = stmt.match(/^@layer\s+([\w.-]+)\s*\{([\s\S]*)\}$/);
+    if (layer) for (const rule of splitCssStatements(layer[2])) flat.push({ ctx: layer[1], rule });
+    else flat.push({ ctx: '', rule: stmt });
+  }
+  const last = new Map();
+  flat.forEach((r, i) => last.set(r.ctx + '\u0000' + r.rule, i));
+  return flat.filter((r, i) => last.get(r.ctx + '\u0000' + r.rule) === i);
+}
+
+// Unrelated rules: plain rules before at-rules, then by text
+function compareUtilityRules(a, b) {
+  const aa = a.charCodeAt(0) === 64 ? 1 : 0, ba = b.charCodeAt(0) === 64 ? 1 : 0;
+  if (aa !== ba) return aa - ba;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// Property families a rule sets (shorthands and their longhands share one), at any nesting depth
+const PROPERTY_FAMILY = { top: 'inset', right: 'inset', bottom: 'inset', left: 'inset', row: 'gap', column: 'gap', place: 'align', justify: 'align', line: 'font', all: '*' };
+function propertyFamilies(rule) {
+  const out = new Set();
+  for (const m of rule.matchAll(/(?:^|[{;])\s*(--[\w-]+|-?[a-zA-Z][\w-]*)\s*:(?![^{};]*\{)/g)) {
+    const p = m[1].toLowerCase();
+    if (p.startsWith('--')) { out.add(p); continue; }
+    const head = p.replace(/^-(?:webkit|moz|ms|o)-/, '').split('-')[0];
+    out.add(PROPERTY_FAMILY[head] || head);
+  }
+  return out;
+}
+
+// Majority order of every related pair across weighted sequences: Map a → Map b → margin
+function majorityEdges(sequences, related, stats) {
+  const tally = new Map();
+  const add = (a, b, w) => {
+    if (!tally.has(a)) tally.set(a, new Map());
+    tally.get(a).set(b, (tally.get(a).get(b) || 0) + w);
+  };
+  for (const { seq, weight } of sequences) {
+    for (let i = 0; i < seq.length; i++) for (let j = i + 1; j < seq.length; j++) {
+      if (related(seq[i], seq[j])) add(seq[i], seq[j], weight);
+    }
+  }
+  const edges = new Map();
+  for (const [a, row] of tally) {
+    for (const [b, w] of row) {
+      const back = tally.get(b)?.get(a) || 0;
+      if (back && stats && a < b) stats.conflicts = (stats.conflicts || 0) + 1;
+      if (w > back) {
+        if (!edges.has(a)) edges.set(a, new Map());
+        edges.get(a).set(b, w - back);
       }
     }
   }
+  return edges;
+}
+
+// Topological order of items under weighted edges; ties by compare; a cycle breaks at the least open incoming weight
+function orderItems(items, edges, compare) {
+  const indeg = new Map(), win = new Map();
+  for (const k of items) { indeg.set(k, 0); win.set(k, 0); }
+  for (const row of edges.values()) for (const [b, w] of row) { indeg.set(b, indeg.get(b) + 1); win.set(b, win.get(b) + w); }
+  const heap = [];
+  const push = (k) => {
+    heap.push(k);
+    let j = heap.length - 1;
+    while (j > 0) { const p = (j - 1) >> 1; if (compare(heap[j], heap[p]) >= 0) break; [heap[j], heap[p]] = [heap[p], heap[j]]; j = p; }
+  };
+  const pop = () => {
+    const top = heap[0], end = heap.pop();
+    if (heap.length) {
+      heap[0] = end;
+      for (let j = 0; ;) {
+        const l = 2 * j + 1, r = l + 1;
+        let m = j;
+        if (l < heap.length && compare(heap[l], heap[m]) < 0) m = l;
+        if (r < heap.length && compare(heap[r], heap[m]) < 0) m = r;
+        if (m === j) break;
+        [heap[j], heap[m]] = [heap[m], heap[j]];
+        j = m;
+      }
+    }
+    return top;
+  };
+  for (const [k, d] of indeg) if (d === 0) push(k);
+  const out = [], done = new Set();
+  while (out.length < items.size) {
+    let k;
+    if (heap.length) k = pop();
+    else {
+      for (const [c, w] of win) {
+        if (done.has(c)) continue;
+        if (k === undefined || w < win.get(k) || (w === win.get(k) && compare(c, k) < 0)) k = c;
+      }
+    }
+    if (done.has(k)) continue;
+    done.add(k);
+    out.push(k);
+    for (const [n, w] of edges.get(k) || []) {
+      if (done.has(n)) continue;
+      win.set(n, win.get(n) - w);
+      const d = indeg.get(n) - 1;
+      indeg.set(n, d);
+      if (d === 0) push(n);
+    }
+  }
+  return out;
+}
+
+// Per-page blocks → one sheet, the same bytes for any block order.
+// Rules that set a common property keep the order most pages give them; the rest go plain rules first, then by text.
+function mergeUtilityKind(blocks, stats) {
+  const pages = new Map();
+  for (const css of blocks) pages.set(css, (pages.get(css) || 0) + 1);
+  const seqs = [], ctxSeqs = [], families = new Map(), items = new Set(), ctxs = new Set();
+  for (const [css, weight] of pages) {
+    const rules = utilityBlockRules(css);
+    if (!rules.length) continue;
+    const seq = rules.map((r) => r.ctx + '\u0000' + r.rule);
+    for (const [i, key] of seq.entries()) {
+      items.add(key);
+      if (!families.has(key)) families.set(key, propertyFamilies(rules[i].rule));
+    }
+    seqs.push({ seq, weight });
+    const ctxSeq = [...new Set(rules.map((r) => r.ctx))];
+    for (const c of ctxSeq) ctxs.add(c);
+    ctxSeqs.push({ seq: ctxSeq, weight });
+  }
+  if (!items.size) return '';
+  const ctxOf = (key) => key.slice(0, key.indexOf('\u0000'));
+  const ruleOf = (key) => key.slice(key.indexOf('\u0000') + 1);
+  const related = (a, b) => {
+    if (ctxOf(a) !== ctxOf(b)) return false;
+    const fa = families.get(a), fb = families.get(b);
+    if (fa.has('*') || fb.has('*')) return true;
+    for (const f of fa) if (fb.has(f)) return true;
+    return false;
+  };
+  const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const order = orderItems(items, majorityEdges(seqs, related, stats), (a, b) => compareUtilityRules(ruleOf(a), ruleOf(b)) || byText(a, b));
+  const byCtx = new Map();
+  for (const key of order) {
+    if (!byCtx.has(ctxOf(key))) byCtx.set(ctxOf(key), []);
+    byCtx.get(ctxOf(key)).push(ruleOf(key));
+  }
+  return orderItems(ctxs, majorityEdges(ctxSeqs, () => true), byText).map((ctx) => {
+    const body = byCtx.get(ctx).join('\n\n');
+    return ctx ? `@layer ${ctx} {\n${body}\n}` : body;
+  }).join('\n\n');
+}
+
+function mergeUtilityCssBlocks(allBlocks, stats) {
+  const critical = mergeUtilityKind(allBlocks.filter((b) => b.kind === 'critical').map((b) => b.css), stats);
+  const main = mergeUtilityKind(allBlocks.filter((b) => b.kind !== 'critical').map((b) => b.css), stats);
   const parts = [];
-  if (critical.length) parts.push('/* manifest utilities: critical */\n', critical.join('\n\n'));
-  if (main.length) parts.push('/* manifest utilities */\n', main.join('\n\n'));
+  if (critical) parts.push('/* manifest utilities: critical */\n', critical);
+  if (main) parts.push('/* manifest utilities */\n', main);
   return parts.join('\n');
 }
 

@@ -19,7 +19,7 @@
  *  - Hydration contract parse/apply errors
  */
 import { spawn } from 'node:child_process';
-import { cp, rm, mkdtemp, readFile, readdir, writeFile, appendFile, copyFile } from 'node:fs/promises';
+import { cp, rm, mkdtemp, mkdir, symlink, readFile, readdir, writeFile, appendFile, copyFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -1103,6 +1103,61 @@ async function runDeterminismTests() {
     'generated combobox menu ids are renumbered in DOM order', input);
 }
 
+// ---- merged utility sheet ---------------------------------------------------------
+// A Tailwind site whose routes carry different custom-utility variants: the per-page
+// blocks merged into prerender.tailwind.css must come out byte-identical every render.
+async function runUtilitySheetTests() {
+  log.head('Merged utility sheet (prerender.tailwind.css)');
+  const site = join(WORK_DIR, 'utility-site');
+  const pages = {
+    '/': 'hover:outlined md:raised text-brand',
+    a: 'focus-within:outlined hover:brand md:outlined bg-brand',
+    b: 'hover:outlined focus-within:outlined lg:raised text-brand',
+    c: 'md:raised hover:raised focus:outlined border-brand',
+    d: 'focus-within:outlined md:outlined lg:brand text-brand',
+    e: 'hover:brand md:raised focus-within:raised bg-brand',
+    f: 'lg:outlined hover:outlined active:brand text-brand',
+  };
+  const article = (r) => `/articles/${r === '/' ? 'home' : r}.md`;
+  await mkdir(join(site, 'articles'), { recursive: true });
+  await cp(join(FIXTURE_DIR, 'scripts'), join(site, 'scripts'), { recursive: true });
+  await symlink(join(REPO_SRC_DIR, '..', 'node_modules'), join(site, 'node_modules'), 'dir');
+  await writeFile(join(site, 'site.css'), `:root { --color-brand: #3355ff; --color-line: #999; }
+.outlined { outline: 1px solid var(--color-line); }
+.raised { box-shadow: 0 1px 3px #0003; }
+.brand { color: var(--color-brand); }
+`);
+  for (const [r, cls] of Object.entries(pages)) {
+    await writeFile(join(site, article(r)), `# ${r}\n\n${cls.split(' ').map((c) => `<p class="${c}">${c}</p>`).join('\n')}\n`);
+  }
+  const ready = `(window.__manifestReady ? Promise.resolve() : new Promise(r => addEventListener('manifest:ready', r, { once: true })))`;
+  const sections = Object.keys(pages).map((r) =>
+    `<section x-route="=${r}" x-data="{ doc: '' }" x-init="${ready}.then(() => doc = '${article(r)}')"><article x-markdown="doc"></article></section>`).join('\n');
+  await writeFile(join(site, 'index.html'), `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>Utility sheet</title>
+<link rel="stylesheet" href="/site.css">
+<script src="/scripts/manifest.min.js" data-plugins="router,markdown,utilities" data-plugin-base="/scripts" data-alpine="/scripts/alpine.cdn.js" data-tailwind></script>
+</head><body>
+${sections}
+</body></html>`);
+  await writeFile(join(site, 'manifest.json'), JSON.stringify({
+    name: 'Utility sheet',
+    render: { output: '.out', liveUrl: 'https://utility-sheet.test', concurrency: 4, paths: Object.keys(pages).filter((r) => r !== '/') },
+  }));
+  const sheet = join(site, '.out', 'prerender.tailwind.css');
+  const render = async () => {
+    await runNode([join(REPO_SRC_DIR, 'scripts', 'manifest.render.mjs'), '--root', site, '--no-incremental']);
+    return readFile(sheet, 'utf8');
+  };
+  const first = await render();
+  const second = await render();
+  assert(first.includes('/* Manifest custom utilities */') && /\.hover\\:outlined:hover/.test(first),
+    'prerender.tailwind.css carries the merged custom utilities');
+  const custom = first.slice(first.indexOf('/* Manifest custom utilities */'));
+  assert((custom.match(/@layer utilities \{/g) || []).length === 1, 'merged custom utilities form one utilities layer');
+  assert(first === second, 'two renders give an identical prerender.tailwind.css',
+    `${first.length} vs ${second.length} bytes`);
+}
+
 // ---- recording policy & request blocking --------------------------------------
 async function runPolicyAndBlockingTests(total) {
   log.head('Recording policy & request blocking');
@@ -1488,6 +1543,7 @@ async function main() {
     await runRunCacheTests();
     await runCausesTests();
     await runDeterminismTests();
+    await runUtilitySheetTests();
   } finally {
     externalServer.close();
     telemetryServer.close();
