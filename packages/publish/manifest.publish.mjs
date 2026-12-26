@@ -13,6 +13,8 @@ import { readFileSync, existsSync, statSync, readdirSync } from 'node:fs';
 import { join, dirname, relative, sep } from 'node:path';
 
 const DEFAULT_MCP = 'https://mcp.manifestx.dev/mcp';
+// The mnfst-render a publish downloads when the project has none of its own.
+export const RENDER_VERSION = '0.5.76';
 
 // --json: progress goes to stderr, the final result is one JSON object on stdout.
 let jsonMode = false;
@@ -1119,7 +1121,8 @@ export async function main() {
   if (rendering) {
     log('Rendering the site…');
     // Async, so the renewal timer runs during the render.
-    const code = await runCommand('npx', ['mnfst-render'], { cwd: root, stdio: childStdio(jsonMode), shell: process.platform === 'win32' });
+    const own = existsSync(join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'mnfst-render.cmd' : 'mnfst-render'));
+    const code = await runCommand('npx', [own ? 'mnfst-render' : `mnfst-render@${RENDER_VERSION}`], { cwd: root, stdio: childStdio(jsonMode), shell: process.platform === 'win32' });
     if (code !== 0) fail('render failed — fix the errors above and try again.');
   }
 
