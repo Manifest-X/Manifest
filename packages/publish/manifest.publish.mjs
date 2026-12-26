@@ -15,6 +15,14 @@ import { join, dirname, relative, sep } from 'node:path';
 const DEFAULT_MCP = 'https://mcp.manifestx.dev/mcp';
 // The mnfst-render a publish downloads when the project has none of its own.
 export const RENDER_VERSION = '0.5.76';
+// An mnfst-render installed in the project or a folder above it (as npx finds it).
+export function hasOwnRender(root) {
+  const bins = process.platform === 'win32' ? ['mnfst-render.cmd', 'mnfst-render.exe', 'mnfst-render.ps1'] : ['mnfst-render'];
+  for (let dir = root, up; ; dir = up) {
+    if (bins.some((b) => existsSync(join(dir, 'node_modules', '.bin', b)))) return true;
+    up = dirname(dir); if (up === dir) return false;
+  }
+}
 
 // --json: progress goes to stderr, the final result is one JSON object on stdout.
 let jsonMode = false;
@@ -1121,7 +1129,7 @@ export async function main() {
   if (rendering) {
     log('Rendering the site…');
     // Async, so the renewal timer runs during the render.
-    const own = existsSync(join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'mnfst-render.cmd' : 'mnfst-render'));
+    const own = hasOwnRender(root);
     const code = await runCommand('npx', [own ? 'mnfst-render' : `mnfst-render@${RENDER_VERSION}`], { cwd: root, stdio: childStdio(jsonMode), shell: process.platform === 'win32' });
     if (code !== 0) fail('render failed — fix the errors above and try again.');
   }
@@ -1137,8 +1145,8 @@ export async function main() {
       fail(
         `the "${outDir}" folder doesn't have a built site yet (no index.html). ` +
           (opts.render === false
-            ? 'Remove --no-render so it builds first, or run `npx mnfst-render`, then publish again.'
-            : 'Run `npx mnfst-render` first, then publish again.'),
+            ? `Remove --no-render so it builds first, or run \`npx mnfst-render@${RENDER_VERSION}\`, then publish again.`
+            : `Run \`npx mnfst-render@${RENDER_VERSION}\` first, then publish again.`),
       );
     }
   }
