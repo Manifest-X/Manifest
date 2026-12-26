@@ -182,6 +182,19 @@ describe.skipIf(!hasCli)('runTailwindCliForPrerender (real CLI)', () => {
         expect(rule(css, '.touch\\:px-4')).not.toContain('author-touch');
     }, 30000);
 
+    it('never scans the previous render output beside staging', () => {
+        const site = join(tmp, 'rerender');
+        const staging = join(site, 'website.mnfst-staging');
+        mkdirSync(join(site, 'website'), { recursive: true });
+        mkdirSync(staging, { recursive: true });
+        writeFileSync(join(site, 'index.html'), shell());
+        writeFileSync(join(site, 'website', 'index.html'), '<p>Frosted glass: blur the backdrop</p>');
+        expect(runTailwindCliForPrerender(site, staging, {}, [repoModules])).toBe(true);
+        const css = readFileSync(join(staging, 'prerender.tailwind.css'), 'utf8');
+        expect(css).toContain('.dark\\:bg-black');
+        expect(css).not.toMatch(/\.blur\s*\{/);
+    }, 30000);
+
     it('keeps @source globs intact next to comments', () => {
         const site = join(tmp, 'source');
         const out = join(site, 'dist');
