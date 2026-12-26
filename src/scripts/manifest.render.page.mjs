@@ -958,9 +958,11 @@ function injectBeforeHeadClose(html, snippet) {
   return out.replace(/<\/head>/i, `${snippet}\n</head>`);
 }
 
-// Top-level CSS statements (rules, at-rule blocks, `@x ...;`); comments between statements dropped
+// Top-level CSS statements, comments between them dropped; an unfinished tail comes back as `rest`,
+// a statement ended by an unmatched `}` is dropped and counted
 function splitCssStatements(css) {
-  const out = [];
+  const statements = [];
+  let dropped = 0;
   const s = String(css || '');
   let depth = 0, start = -1, i = 0;
   while (i < s.length) {
@@ -983,40 +985,63 @@ function splitCssStatements(css) {
     }
     if (ch === '{') depth++;
     else if (ch === '}') {
-      depth--;
-      if (depth <= 0) { out.push(s.slice(start, i + 1).trim()); start = -1; depth = 0; }
-    } else if (ch === ';' && depth === 0) { out.push(s.slice(start, i + 1).trim()); start = -1; }
+      if (depth === 0) dropped++;
+      else if (--depth === 0) statements.push(s.slice(start, i + 1).trim());
+      if (depth === 0) start = -1;
+    } else if (ch === ';' && depth === 0) { statements.push(s.slice(start, i + 1).trim()); start = -1; }
     i++;
   }
-  if (start !== -1) { const rest = s.slice(start).trim(); if (rest) out.push(rest); }
-  return out;
+  const rest = start === -1 ? '' : s.slice(start).trim();
+  return { statements, rest, dropped };
 }
 
-// One page's block as [{ ctx, rule }]: `@layer name { … }` unwrapped; a repeated rule keeps its last (winning) place
-function utilityBlockRules(css) {
+const LAYER_OPEN = /^@layer\s+([\w.-]+)\s*\{/;
+
+// One page's block as [{ ctx, rule }]: `@layer name { … }` unwrapped, unfinished rules dropped, a repeated rule kept at its last (winning) place
+function utilityBlockRules(css, stats) {
   const flat = [];
-  for (const stmt of splitCssStatements(css)) {
-    const layer = stmt.match(/^@layer\s+([\w.-]+)\s*\{([\s\S]*)\}$/);
-    if (layer) for (const rule of splitCssStatements(layer[2])) flat.push({ ctx: layer[1], rule });
+  const truncated = (n = 1) => { if (stats && n) stats.truncated = (stats.truncated || 0) + n; };
+  const layer = (ctx, body) => {
+    const { statements, rest, dropped } = splitCssStatements(body);
+    for (const rule of statements) flat.push({ ctx, rule });
+    truncated(dropped + (rest ? 1 : 0));
+  };
+  const { statements, rest, dropped } = splitCssStatements(css);
+  truncated(dropped);
+  for (const stmt of statements) {
+    const open = stmt.match(LAYER_OPEN);
+    if (open && stmt.endsWith('}')) layer(open[1], stmt.slice(open[0].length, -1));
     else flat.push({ ctx: '', rule: stmt });
+  }
+  if (rest) {
+    const open = rest.match(LAYER_OPEN);
+    if (open) layer(open[1], rest.slice(open[0].length));
+    else truncated();
   }
   const last = new Map();
   flat.forEach((r, i) => last.set(r.ctx + '\u0000' + r.rule, i));
   return flat.filter((r, i) => last.get(r.ctx + '\u0000' + r.rule) === i);
 }
 
-// Unrelated rules: plain rules before at-rules, then by text
+// Statements (`@layer a, b;`) first, then plain rules, then at-rule blocks; then by text
 function compareUtilityRules(a, b) {
-  const aa = a.charCodeAt(0) === 64 ? 1 : 0, ba = b.charCodeAt(0) === 64 ? 1 : 0;
-  if (aa !== ba) return aa - ba;
+  const rank = (r) => (r.charCodeAt(0) !== 64 ? 1 : r.endsWith(';') ? 0 : 2);
+  const d = rank(a) - rank(b);
+  if (d) return d;
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-// Property families a rule sets (shorthands and their longhands share one), at any nesting depth
-const PROPERTY_FAMILY = { top: 'inset', right: 'inset', bottom: 'inset', left: 'inset', row: 'gap', column: 'gap', place: 'align', justify: 'align', line: 'font', all: '*' };
+// Property families a rule sets, at any depth; a shorthand, its longhands, aliases and logical forms share one (over-grouping is harmless)
+const PROPERTY_FAMILY = {
+  top: 'inset', right: 'inset', bottom: 'inset', left: 'inset', inline: 'width', block: 'height',
+  row: 'grid', column: 'grid', columns: 'grid', gap: 'grid', place: 'align', justify: 'align',
+  line: 'font', white: 'text', word: 'overflow', page: 'break', all: '*',
+};
 function propertyFamilies(rule) {
+  const flat = rule.replace(/\/\*[\s\S]*?\*\/|\\[\s\S]|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'/g,
+    (m) => (m[0] === '/' ? ' ' : m[0] === '\\' ? '_' : '""'));
   const out = new Set();
-  for (const m of rule.matchAll(/(?:^|[{;])\s*(--[\w-]+|-?[a-zA-Z][\w-]*)\s*:(?![^{};]*\{)/g)) {
+  for (const m of flat.matchAll(/(?:^|[{};])\s*(--[\w-]+|-?[a-zA-Z][\w-]*)\s*:(?![^{};]*\{)/g)) {
     const p = m[1].toLowerCase();
     if (p.startsWith('--')) { out.add(p); continue; }
     const head = p.replace(/^-(?:webkit|moz|ms|o)-/, '').split('-')[0];
@@ -1025,37 +1050,52 @@ function propertyFamilies(rule) {
   return out;
 }
 
-// Majority order of every related pair across weighted sequences: Map a → Map b → margin
-function majorityEdges(sequences, related, stats) {
+// Order ids 0..n-1 so related pairs follow the order most sequences give them; ties by compare.
+// pairsOf(seq, emit) emits each related pair (earlier, later) once. Cycles break inside their own
+// strongly connected component, at the item whose open predecessors carry the least weight.
+// stats.conflicts counts pairs whose order some sequence gives the other way.
+function majorityOrder(n, sequences, pairsOf, compare, stats) {
   const tally = new Map();
-  const add = (a, b, w) => {
-    if (!tally.has(a)) tally.set(a, new Map());
-    tally.get(a).set(b, (tally.get(a).get(b) || 0) + w);
-  };
   for (const { seq, weight } of sequences) {
-    for (let i = 0; i < seq.length; i++) for (let j = i + 1; j < seq.length; j++) {
-      if (related(seq[i], seq[j])) add(seq[i], seq[j], weight);
-    }
+    pairsOf(seq, (a, b) => { const k = a * n + b; tally.set(k, (tally.get(k) || 0) + weight); });
   }
-  const edges = new Map();
-  for (const [a, row] of tally) {
-    for (const [b, w] of row) {
-      const back = tally.get(b)?.get(a) || 0;
-      if (back && stats && a < b) stats.conflicts = (stats.conflicts || 0) + 1;
-      if (w > back) {
-        if (!edges.has(a)) edges.set(a, new Map());
-        edges.get(a).set(b, w - back);
+  const succ = Array.from({ length: n }, () => []);
+  const indeg = new Int32Array(n), win = new Float64Array(n);
+  for (const [k, w] of tally) {
+    const a = Math.floor(k / n), b = k - a * n;
+    const margin = w - (tally.get(b * n + a) || 0);
+    if (margin > 0) { succ[a].push([b, margin]); indeg[b]++; win[b] += margin; }
+  }
+  // Tarjan, iterative
+  const scc = new Int32Array(n).fill(-1), low = new Int32Array(n), idx = new Int32Array(n).fill(-1), onStack = new Uint8Array(n);
+  const stack = [];
+  let counter = 0, comps = 0;
+  for (let root = 0; root < n; root++) {
+    if (idx[root] !== -1) continue;
+    const work = [[root, 0]];
+    idx[root] = low[root] = counter++; stack.push(root); onStack[root] = 1;
+    while (work.length) {
+      const top = work[work.length - 1];
+      const [v, e] = top;
+      if (e < succ[v].length) {
+        top[1]++;
+        const w = succ[v][e][0];
+        if (idx[w] === -1) { idx[w] = low[w] = counter++; stack.push(w); onStack[w] = 1; work.push([w, 0]); }
+        else if (onStack[w]) low[v] = Math.min(low[v], idx[w]);
+      } else {
+        work.pop();
+        if (work.length) { const p = work[work.length - 1][0]; low[p] = Math.min(low[p], low[v]); }
+        if (low[v] === idx[v]) {
+          let w;
+          do { w = stack.pop(); onStack[w] = 0; scc[w] = comps; } while (w !== v);
+          comps++;
+        }
       }
     }
   }
-  return edges;
-}
-
-// Topological order of items under weighted edges; ties by compare; a cycle breaks at the least open incoming weight
-function orderItems(items, edges, compare) {
-  const indeg = new Map(), win = new Map();
-  for (const k of items) { indeg.set(k, 0); win.set(k, 0); }
-  for (const row of edges.values()) for (const [b, w] of row) { indeg.set(b, indeg.get(b) + 1); win.set(b, win.get(b) + w); }
+  // Open edges into each component from other components: a cycle breaks only in a component with none
+  const outside = new Int32Array(comps);
+  for (let a = 0; a < n; a++) for (const [b] of succ[a]) if (scc[a] !== scc[b]) outside[scc[b]]++;
   const heap = [];
   const push = (k) => {
     heap.push(k);
@@ -1078,70 +1118,96 @@ function orderItems(items, edges, compare) {
     }
     return top;
   };
-  for (const [k, d] of indeg) if (d === 0) push(k);
-  const out = [], done = new Set();
-  while (out.length < items.size) {
-    let k;
+  for (let k = 0; k < n; k++) if (indeg[k] === 0) push(k);
+  const out = [], done = new Uint8Array(n);
+  while (out.length < n) {
+    let k = -1;
     if (heap.length) k = pop();
     else {
-      for (const [c, w] of win) {
-        if (done.has(c)) continue;
-        if (k === undefined || w < win.get(k) || (w === win.get(k) && compare(c, k) < 0)) k = c;
+      for (let c = 0; c < n; c++) {
+        if (done[c] || outside[scc[c]]) continue;
+        if (k === -1 || win[c] < win[k] || (win[c] === win[k] && compare(c, k) < 0)) k = c;
       }
     }
-    if (done.has(k)) continue;
-    done.add(k);
+    if (done[k]) continue;
+    done[k] = 1;
     out.push(k);
-    for (const [n, w] of edges.get(k) || []) {
-      if (done.has(n)) continue;
-      win.set(n, win.get(n) - w);
-      const d = indeg.get(n) - 1;
-      indeg.set(n, d);
-      if (d === 0) push(n);
+    for (const [b, w] of succ[k]) {
+      if (done[b]) continue;
+      win[b] -= w;
+      if (scc[k] !== scc[b]) outside[scc[b]]--;
+      if (--indeg[b] === 0) push(b);
     }
+  }
+  if (stats) {
+    const pos = new Int32Array(n);
+    out.forEach((k, i) => { pos[k] = i; });
+    let broken = 0;
+    for (const k of tally.keys()) { const a = Math.floor(k / n); if (pos[a] > pos[k - a * n]) broken++; }
+    if (broken) stats.conflicts = (stats.conflicts || 0) + broken;
   }
   return out;
 }
 
 // Per-page blocks → one sheet, the same bytes for any block order.
-// Rules that set a common property keep the order most pages give them; the rest go plain rules first, then by text.
+// Rules that set a common property keep the order most pages give them; the rest follow compareUtilityRules.
 function mergeUtilityKind(blocks, stats) {
   const pages = new Map();
   for (const css of blocks) pages.set(css, (pages.get(css) || 0) + 1);
-  const seqs = [], ctxSeqs = [], families = new Map(), items = new Set(), ctxs = new Set();
+  const keys = [], ctxOf = [], ruleOf = [], buckets = [], idOf = new Map();
+  const seqs = [], ctxSeqs = [], ctxNames = [], ctxId = new Map();
   for (const [css, weight] of pages) {
-    const rules = utilityBlockRules(css);
+    const rules = utilityBlockRules(css, stats);
     if (!rules.length) continue;
-    const seq = rules.map((r) => r.ctx + '\u0000' + r.rule);
-    for (const [i, key] of seq.entries()) {
-      items.add(key);
-      if (!families.has(key)) families.set(key, propertyFamilies(rules[i].rule));
-    }
+    const seq = rules.map(({ ctx, rule }) => {
+      const key = ctx + '\u0000' + rule;
+      let id = idOf.get(key);
+      if (id === undefined) {
+        id = keys.length;
+        idOf.set(key, id);
+        keys.push(key); ctxOf.push(ctx); ruleOf.push(rule);
+        buckets.push([...propertyFamilies(rule)].map((f) => ctx + '\u0000' + f));
+      }
+      return id;
+    });
     seqs.push({ seq, weight });
-    const ctxSeq = [...new Set(rules.map((r) => r.ctx))];
-    for (const c of ctxSeq) ctxs.add(c);
+    const ctxSeq = [];
+    for (const { ctx } of rules) {
+      if (!ctxId.has(ctx)) { ctxId.set(ctx, ctxNames.length); ctxNames.push(ctx); }
+      if (!ctxSeq.includes(ctxId.get(ctx))) ctxSeq.push(ctxId.get(ctx));
+    }
     ctxSeqs.push({ seq: ctxSeq, weight });
   }
-  if (!items.size) return '';
-  const ctxOf = (key) => key.slice(0, key.indexOf('\u0000'));
-  const ruleOf = (key) => key.slice(key.indexOf('\u0000') + 1);
-  const related = (a, b) => {
-    if (ctxOf(a) !== ctxOf(b)) return false;
-    const fa = families.get(a), fb = families.get(b);
-    if (fa.has('*') || fb.has('*')) return true;
-    for (const f of fa) if (fb.has(f)) return true;
-    return false;
+  if (!keys.length) return '';
+  // Related pairs of one page: rules sharing a property family in one context (`all` relates to every rule there)
+  const relatedPairs = (seq, emit) => {
+    const groups = new Map(), wild = [], seen = new Set();
+    seq.forEach((id, i) => {
+      for (const b of buckets[id]) {
+        if (b.endsWith('\u0000*')) wild.push(i);
+        else { if (!groups.has(b)) groups.set(b, []); groups.get(b).push(i); }
+      }
+    });
+    const pair = (i, j) => {
+      if (i > j) [i, j] = [j, i];
+      const k = i * seq.length + j;
+      if (!seen.has(k)) { seen.add(k); emit(seq[i], seq[j]); }
+    };
+    for (const list of groups.values()) for (let x = 0; x < list.length; x++) for (let y = x + 1; y < list.length; y++) pair(list[x], list[y]);
+    for (const w of wild) for (let j = 0; j < seq.length; j++) if (j !== w && ctxOf[seq[j]] === ctxOf[seq[w]]) pair(w, j);
   };
   const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-  const order = orderItems(items, majorityEdges(seqs, related, stats), (a, b) => compareUtilityRules(ruleOf(a), ruleOf(b)) || byText(a, b));
+  const order = majorityOrder(keys.length, seqs, relatedPairs,
+    (a, b) => compareUtilityRules(ruleOf[a], ruleOf[b]) || byText(keys[a], keys[b]), stats);
   const byCtx = new Map();
-  for (const key of order) {
-    if (!byCtx.has(ctxOf(key))) byCtx.set(ctxOf(key), []);
-    byCtx.get(ctxOf(key)).push(ruleOf(key));
+  for (const id of order) {
+    if (!byCtx.has(ctxOf[id])) byCtx.set(ctxOf[id], []);
+    byCtx.get(ctxOf[id]).push(ruleOf[id]);
   }
-  return orderItems(ctxs, majorityEdges(ctxSeqs, () => true), byText).map((ctx) => {
-    const body = byCtx.get(ctx).join('\n\n');
-    return ctx ? `@layer ${ctx} {\n${body}\n}` : body;
+  const allPairs = (seq, emit) => { for (let i = 0; i < seq.length; i++) for (let j = i + 1; j < seq.length; j++) emit(seq[i], seq[j]); };
+  return majorityOrder(ctxNames.length, ctxSeqs, allPairs, (a, b) => byText(ctxNames[a], ctxNames[b])).map((c) => {
+    const body = byCtx.get(ctxNames[c]).join('\n\n');
+    return ctxNames[c] ? `@layer ${ctxNames[c]} {\n${body}\n}` : body;
   }).join('\n\n');
 }
 

@@ -3658,7 +3658,10 @@ async function runPrerender(config) {
     const mergeStats = {};
     const utilMerged = mergeUtilityCssBlocks(utilityBlocks, mergeStats);
     if (mergeStats.conflicts) {
-      process.stderr.write(`prerender: pages order ${mergeStats.conflicts} utility rule pair${mergeStats.conflicts === 1 ? '' : 's'} differently; kept the order most pages use\n`);
+      process.stderr.write(`prerender: ${mergeStats.conflicts} utility rule pair${mergeStats.conflicts === 1 ? '' : 's'} could not keep every page's order; kept the order most pages use\n`);
+    }
+    if (mergeStats.truncated) {
+      process.stderr.write(`prerender: dropped ${mergeStats.truncated} unclosed utility rule${mergeStats.truncated === 1 ? '' : 's'}\n`);
     }
     if (utilMerged.trim()) {
       // Append to prerender.tailwind.css when it exists — one render-blocking

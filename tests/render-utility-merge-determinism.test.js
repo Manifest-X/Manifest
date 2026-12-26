@@ -5,6 +5,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { mergeUtilityCssBlocks } from '../src/scripts/manifest.render.page.mjs'
+import { budget } from './helpers/time-budget.js'
 
 const layered = (rules) => `@layer utilities {\n${rules.join('\n\n')}\n}`
 
@@ -120,4 +121,100 @@ describe('mergeUtilityCssBlocks', () => {
     ])
     expect(out).toBe('/* manifest utilities */\n\n@layer utilities {\n.c\\{ { content: "}" }\n\n.d { color: red /* x */ }\n}')
   })
+
+  it('breaks a cycle inside it, never on a rule only downstream of it', () => {
+    const a = '.a { color: red }', b = '.b { color: blue }', c = '.c { color: green }', d = '.zd { color: pink }'
+    const pages = (rules, n) => Array.from({ length: n }, () => ({ kind: 'main', css: layered(rules) }))
+    const stats = {}
+    const out = mergeUtilityCssBlocks([...pages([a, b], 3), ...pages([b, c], 3), ...pages([c, a], 3), ...pages([c, d], 1)], stats)
+    expect(out.indexOf(c)).toBeLessThan(out.indexOf(d))
+    expect(stats.conflicts).toBe(1)
+  })
+
+  it('reports a cycle no single pair shows', () => {
+    const a = '.a { color: red }', b = '.b { color: blue }', c = '.c { color: green }'
+    const stats = {}
+    mergeUtilityCssBlocks([[a, b], [b, c], [c, a]].map((r) => ({ kind: 'main', css: layered(r) })), stats)
+    expect(stats.conflicts).toBe(1)
+  })
+
+  it('relates shorthands, aliases and logical forms, and declarations hidden by comments, strings or nesting', () => {
+    const pairs = [
+      ['width: 1rem', 'inline-size: 2rem'], ['height: 1rem', 'block-size: 2rem'],
+      ['white-space: nowrap', 'text-wrap: balance'], ['word-wrap: break-word', 'overflow-wrap: normal'],
+      ['gap: 1rem', 'grid-gap: 2rem'], ['columns: 2', 'column-count: 3'], ['page-break-before: always', 'break-before: auto'],
+      ['padding: 1rem', 'padding-inline-start: 0'], ['inset: 0', 'top: 1px'], ['all: unset', 'color: red'],
+    ]
+    for (const [x, y] of pairs) {
+      const first = `.zz { ${x} }`, second = `.aa { ${y} }`
+      const out = mergeUtilityCssBlocks([{ kind: 'main', css: layered([first, second]) }])
+      expect(out.indexOf(first), `${x} / ${y}`).toBeLessThan(out.indexOf(second))
+    }
+    for (const [first, second] of [
+      ['.zz { @supports (x: y) { .k { margin: 0 } } color: red }', '.aa { color: blue }'],
+      ['.zz { /* c */ color: red }', '.aa { color: blue }'],
+      ['.zz { content: \'{\'; color: red }', '.aa { color: blue }'],
+    ]) {
+      const out = mergeUtilityCssBlocks([{ kind: 'main', css: layered([first, second]) }])
+      expect(out.indexOf(first), first).toBeLessThan(out.indexOf(second))
+    }
+  })
+
+  it('drops an unclosed rule without swallowing the rules after it', () => {
+    const stats = {}
+    const out = mergeUtilityCssBlocks([
+      { kind: 'main', css: '@layer utilities {\n.a { color: red }\n\n.b { margin: 0 }\n\n.x { padding: 0' },
+      { kind: 'main', css: layered(['.c { color: blue }']) },
+    ], stats)
+    expect(out).toContain('.a { color: red }')
+    expect(out).toContain('.b { margin: 0 }')
+    expect(out).toContain('.c { color: blue }')
+    expect(out).not.toContain('.x {')
+    expect(stats.truncated).toBe(1)
+  })
+
+  it('drops a rule cut before its brace and a stray closing brace', () => {
+    const stats = {}
+    const out = mergeUtilityCssBlocks([
+      { kind: 'main', css: '@layer utilities {\n.a { color: red }\n\n.b' },
+      { kind: 'main', css: layered(['.c { color: blue }']) },
+      { kind: 'critical', css: '.k { margin: 0 } .q' },
+      { kind: 'critical', css: '.m { padding: 0 }}' },
+    ], stats)
+    expect(out).toContain('@layer utilities {\n.a { color: red }\n\n.c { color: blue }\n}')
+    expect(out).not.toMatch(/\.b\b|\.q\b/)
+    expect(out).not.toMatch(/\}\s*\}\s*\n\n/)
+    expect(stats.truncated).toBe(3)
+  })
+
+  it('breaks an upstream cycle before a downstream one', () => {
+    const r = (n) => `.${n} { color: ${n} }`
+    const pages = (x, y, n) => Array.from({ length: n }, () => ({ kind: 'main', css: layered([r(x), r(y)]) }))
+    const out = mergeUtilityCssBlocks([
+      ...pages('e', 'f', 10), ...pages('f', 'g', 10), ...pages('g', 'e', 10), ...pages('g', 'a', 1),
+      ...pages('a', 'b', 5), ...pages('b', 'c', 5), ...pages('c', 'a', 1),
+    ])
+    const at = (n) => out.indexOf(r(n))
+    expect(at('a')).toBeLessThan(at('b'))
+    expect(at('b')).toBeLessThan(at('c'))
+  })
+
+  it('keeps @layer statements ahead of rules', () => {
+    const out = mergeUtilityCssBlocks([{ kind: 'main', css: layered(['@media (x) { .m { color: red } }', '.p { color: blue }', '@layer x, y;']) }])
+    expect(out.indexOf('@layer x, y;')).toBeLessThan(out.indexOf('.p {'))
+  })
+
+  it('stays fast on large sites', () => {
+    let seed = 5
+    const rand = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32
+    const pool = Array.from({ length: 3000 }, (_, i) => `.u${i} { prop${i % 40}: ${i}px }`)
+    const blocks = Array.from({ length: 100 }, () => {
+      const pick = new Set()
+      while (pick.size < 1000) pick.add(pool[Math.floor(rand() * pool.length)])
+      return { kind: 'main', css: layered([...pick]) }
+    })
+    const t = Date.now()
+    mergeUtilityCssBlocks(blocks)
+    expect(Date.now() - t).toBeLessThan(budget(5000))
+  }, budget(20000))
 })
