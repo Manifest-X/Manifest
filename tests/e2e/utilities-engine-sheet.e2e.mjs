@@ -192,15 +192,24 @@ try {
     check('the rows are styled', await tpl.evaluate(() => { const s = getComputedStyle(document.querySelector('#late p')); return s.paddingTop === '21px' && s.boxShadow !== 'none' }))
     await tpl.close()
 
-    const card = await open(server, '/component')
-    await card.waitForSelector('#open')
-    // Past the load's own restyles
-    await wait(2000)
-    check('component template classes compile once it is in the page', await card.evaluate(() => __engine().textContent.includes('.bg-lime-400')))
-    const c = await restyled(card, () => card.evaluate(() => document.getElementById('open').click()))
-    check("a component's first x-if classes don't restyle the document", c < 100, `${c} elements`)
-    check('its content is styled', await card.evaluate(() => getComputedStyle(document.getElementById('card')).paddingTop === '21px'))
-    await card.close()
+    // The second visit replays cached utilities
+    for (const visit of ['first', 'second']) {
+        const card = await open(server, '/component')
+        await card.waitForSelector('#open')
+        await card.waitForFunction(() => __engine().textContent.includes('.bg-lime-400'), { timeout: 5000 }).catch(() => { })
+        check(`${visit} visit: component template classes compile once it is in the page`, await card.evaluate(() => __engine().textContent.includes('.bg-lime-400')))
+        // Counts engine rewrites, not restyles: Manifest's own first full compile can land here too
+        const rewrites = await card.evaluate(async () => {
+            let n = 0
+            new MutationObserver(() => n++).observe(__engine(), { childList: true, characterData: true, subtree: true })
+            document.getElementById('open').click()
+            await new Promise((r) => setTimeout(r, 600))
+            return n
+        })
+        check(`${visit} visit: a component's first x-if classes don't rewrite the engine's sheet`, rewrites === 0, `${rewrites} rewrites`)
+        check(`${visit} visit: its content is styled`, await card.evaluate(() => getComputedStyle(document.getElementById('card')).paddingTop === '21px'))
+        await card.close()
+    }
 } finally {
     await browser.close()
     await server.close()

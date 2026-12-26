@@ -3553,6 +3553,13 @@ TailwindCompiler.prototype.entriesMatchSheet = function (entries) {
     return true;
 };
 
+// Replacing a sheet's text restyles the document, so the same rules aren't written twice
+// (a returning visit replays them from cache). Inserted rules don't show in the text: check the sheet too
+TailwindCompiler.prototype.writeUtilities = function (css, entries) {
+    if (this.styleElement.textContent === css && this.entriesMatchSheet(entries)) return;
+    this.styleElement.textContent = css;
+};
+
 // After a full write: remember its rules so later compiles can insert beside them
 TailwindCompiler.prototype.recordAppliedUtilities = function (entries, themeCss, compiledClasses) {
     this._applied = null;
@@ -3833,7 +3840,7 @@ TailwindCompiler.prototype.compile = async function () {
                     const finalCss = `@layer utilities {\n${allUtilities}\n}`;
 
                     this._applied = null; // a move below must not write the previous delta state back
-                    this.styleElement.textContent = finalCss;
+                    this.writeUtilities(finalCss, staticEntries);
                     this.ensureUtilityStylesLast();
                     this.scheduleEnsureUtilityStylesLast();
 
@@ -3925,7 +3932,7 @@ TailwindCompiler.prototype.compile = async function () {
                     const finalCss = `@layer utilities {\n${allUtilities}\n}`;
 
                     this._applied = null; // a move below must not write the previous delta state back
-                    this.styleElement.textContent = finalCss;
+                    this.writeUtilities(finalCss, entries);
                     this.ensureUtilityStylesLast();
                     this.scheduleEnsureUtilityStylesLast();
 

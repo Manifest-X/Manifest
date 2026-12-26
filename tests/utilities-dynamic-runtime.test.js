@@ -58,4 +58,20 @@ describe('utilities runtime discovery', () => {
             compiler.fetchThemeContent = orig
         }
     })
+
+    it('rewrites the sheet only when its text or its live rules differ', () => {
+        let writes = 0
+        let live = 1
+        const write = (css) => compiler.writeUtilities.call({
+            styleElement: { get textContent() { return 'same' }, set textContent(v) { writes++ } },
+            entriesMatchSheet: (entries) => live === entries.length
+        }, css, [{}])
+        write('same')
+        expect(writes).toBe(0)
+        write('other')
+        expect(writes).toBe(1)
+        live = 2 // a rule inserted since: not in the text
+        write('same')
+        expect(writes).toBe(2)
+    })
 })
