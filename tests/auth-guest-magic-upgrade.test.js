@@ -10,7 +10,7 @@ const KEY = 'manifest:magic-link:requested'
 const asGuest = { isAuthenticated: true, isAnonymous: true, user: { $id: 'guest1' } }
 const fail = (message, code, type) => Object.assign(new Error(message), { code, type })
 
-function server(version) {
+function server(version, { prepare, commit } = {}) {
     const users = { guest1: { $id: 'guest1' }, old1: { $id: 'old1', email: 'old@x.test' } }
     const teams = { t1: 'guest1' }
     const tokens = {}
@@ -55,6 +55,9 @@ function server(version) {
     const migrate = async (id, body, async_, path) => {
         log.push([path])
         const me = session?.userId
+        const broken = path === '/prepare' ? prepare : commit
+        if (broken instanceof Error) throw broken
+        if (broken) return { responseBody: JSON.stringify(broken) }
         let out = { ok: false }
         if (path === '/prepare' && me && !users[me].email) out = { ok: true, ticket: `T:${me}` }
         if (path === '/commit' && me) {
@@ -124,6 +127,45 @@ describe.each(['2.7.5', '2.8.2'])('guest signs in by magic link, Appwrite %s', v
         expect(srv.steps()).toEqual(['deleteSession', 'createSession'])
     })
 
+    it('guestMigration alone (guestUpgrade off) carries the teams too', async () => {
+        const srv = server(version)
+        const cfg = { guestUpgrade: false }
+        const { p, local } = await request(srv, 'new@x.test', { cfg })
+        const back = page(srv, { search: p.link, local, cfg })
+        await until(() => back.events.some(e => e.type === 'login'))
+        expect(srv.steps()).toEqual(['/prepare', 'deleteSession', 'createSession', '/commit'])
+        expect(srv.teams.t1).toBe(back.store.user.$id)
+    })
+
+    it.each([
+        ['throws', new Error('function timed out')],
+        ['is refused', { ok: false, error: 'caller is not a guest account' }],
+        ['has no ticket (guest without teams)', { ok: true, ticket: null, teams: [] }],
+    ])('/prepare %s: signs in, commits nothing', async (what, prepare) => {
+        const srv = server(version, { prepare })
+        const { p, local } = await request(srv, 'new@x.test')
+        const back = page(srv, { search: p.link, local })
+        await until(() => back.events.some(e => e.type === 'login'))
+        expect(back.store.user.email).toBe('new@x.test')
+        expect(srv.steps()).toEqual(['/prepare', 'deleteSession', 'createSession'])
+        expect(srv.teams.t1).toBe('guest1')
+    })
+
+    it.each([
+        ['throws', new Error('function timed out')],
+        ['is refused', { ok: false, error: 'invalid or expired ticket' }],
+    ])('/commit %s: still signed in, no error shown', async (what, commit) => {
+        const srv = server(version, { commit })
+        const { p, local } = await request(srv, 'new@x.test')
+        const back = page(srv, { search: p.link, local })
+        await until(() => back.events.some(e => e.type === 'login'))
+        expect(back.store.isAuthenticated).toBe(true)
+        expect(back.store.isAnonymous).toBe(false)
+        expect(back.store.user.email).toBe('new@x.test')
+        expect(back.store.error).toBe(null)
+        expect(srv.steps()).toEqual(['/prepare', 'deleteSession', 'createSession', '/commit'])
+    })
+
     it('a link not requested here never collects the guest teams, even when confirmed', async () => {
         const srv = server(version)
         const { search } = srv.requestLink('unique()', 'stranger@x.test')
@@ -141,5 +183,19 @@ describe.each(['2.7.5', '2.8.2'])('guest signs in by magic link, Appwrite %s', v
         await until(() => back.store.magicLinkExpired === true)
         expect(srv.steps()).toEqual(['/prepare', 'deleteSession', 'createSession'])
         expect(srv.teams.t1).toBe('guest1')
+    })
+})
+
+describe('OTP requested by a guest', () => {
+    const send = {
+        email: async s => { s._appwrite.account.createEmailToken = async () => ({ $id: 't', userId: 'u' }); return s.createEmailOTP('a@x.test') },
+        phone: async s => { s._appwrite.account.createPhoneToken = async () => ({ $id: 't', userId: 'u' }); return s.createPhoneOTP('+14155550123') },
+    }
+    it.each([['email', null, 1], ['email', 'fn', 0], ['phone', null, 1], ['phone', 'fn', 0]])('%s, guestMigration %s: %i warning(s)', async (kind, guestMigrationFunctionId, count) => {
+        const p = page(server('2.8.2'), { cfg: { otp: true, phone: true, guestMigrationFunctionId } })
+        await ready(p)
+        await until(() => p.store.createEmailOTP && p.store.createPhoneOTP)
+        expect((await send[kind](p.store)).success).toBe(true)
+        expect(p.warnings.filter(w => /Set auth\.guestMigration/.test(w)).length).toBe(count)
     })
 })

@@ -89,7 +89,7 @@ function initializeEmailOTP() {
                 }
 
                 // OTP can't convert a guest — warn so lost guest teams aren't a surprise.
-                if (this.isAnonymous && appwriteConfig?.guestUpgrade) {
+                if (this.isAnonymous && appwriteConfig?.guestUpgrade && !appwriteConfig.guestMigrationFunctionId) {
                     console.warn('[Manifest Appwrite Auth] Email OTP cannot upgrade a guest account (Appwrite limitation); the guest session and any guest-created teams will be replaced. Set auth.guestMigration to carry guest teams over.');
                 }
 

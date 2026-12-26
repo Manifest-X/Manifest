@@ -7003,7 +7003,7 @@ function initializeMagicLinks() {
                         this._resetTeamsState();
                     }
 
-                    // Redeemed as the new account; best-effort, never blocks the sign-in
+                    // Redeemed as the new account. A failure doesn't fail the sign-in, but a slow function delays it
                     if (migrationTicket) {
                         await this._callGuestMigration('/commit', { ticket: migrationTicket });
                     }
@@ -7304,7 +7304,7 @@ function initializeEmailOTP() {
                 }
 
                 // OTP can't convert a guest — warn so lost guest teams aren't a surprise.
-                if (this.isAnonymous && appwriteConfig?.guestUpgrade) {
+                if (this.isAnonymous && appwriteConfig?.guestUpgrade && !appwriteConfig.guestMigrationFunctionId) {
                     console.warn('[Manifest Appwrite Auth] Email OTP cannot upgrade a guest account (Appwrite limitation); the guest session and any guest-created teams will be replaced. Set auth.guestMigration to carry guest teams over.');
                 }
 
@@ -7658,7 +7658,7 @@ function initializePhoneOTP() {
                 }
 
                 // Phone OTP can't convert a guest — warn so lost guest teams aren't a surprise.
-                if (this.isAnonymous && appwriteConfig?.guestUpgrade) {
+                if (this.isAnonymous && appwriteConfig?.guestUpgrade && !appwriteConfig.guestMigrationFunctionId) {
                     console.warn('[Manifest Appwrite Auth] Phone OTP cannot upgrade a guest account (Appwrite limitation); the guest session and any guest-created teams will be replaced. Set auth.guestMigration to carry guest teams over.');
                 }
 

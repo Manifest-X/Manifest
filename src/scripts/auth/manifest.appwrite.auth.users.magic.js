@@ -386,7 +386,7 @@ function initializeMagicLinks() {
                         this._resetTeamsState();
                     }
 
-                    // Redeemed as the new account; best-effort, never blocks the sign-in
+                    // Redeemed as the new account. A failure doesn't fail the sign-in, but a slow function delays it
                     if (migrationTicket) {
                         await this._callGuestMigration('/commit', { ticket: migrationTicket });
                     }
