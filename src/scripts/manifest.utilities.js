@@ -4739,9 +4739,9 @@ function literalClassTokens(expr, into) {
 }
 
 // Class tokens a later visit may need beyond what the observers saw: <template> contents,
-// x-transition values and literal :class strings
+// x-transition values and literal :class strings. Templates in seen are skipped, the rest added to it
 const TAILWIND_TRANSITION_XPATH = ".//*[@*[starts-with(name(), 'x-transition:')]]";
-function staticClassTokens(into) {
+function staticClassTokens(into, seen) {
     const scan = (root) => {
         for (const el of root.querySelectorAll('[\\:class], [x-bind\\:class]')) {
             literalClassTokens(el.getAttribute(':class') || el.getAttribute('x-bind:class') || '', into);
@@ -4757,7 +4757,8 @@ function staticClassTokens(into) {
             for (const a of el.attributes) if (a.name.startsWith('x-transition:')) addClassTokens(a.value, into);
         }
         for (const t of root.querySelectorAll('template')) {
-            if (!t.content || t.hasAttribute('data-tailwind-seed')) continue;
+            if (!t.content || t.hasAttribute('data-tailwind-seed') || seen?.has(t)) continue;
+            seen?.add(t);
             for (const el of t.content.querySelectorAll('[class]')) addClassTokens(el.getAttribute('class'), into);
             scan(t.content);
         }
@@ -5371,12 +5372,13 @@ function adoptEngineSheet(style) {
 // Classes waiting in <template>s, x-transition values and :class literals, shown to the engine ahead of
 // use: a first theme variable or @property restyles the document wherever it is added, so it goes in at load
 const primedEngineTokens = new Set();
+const primedTemplates = new WeakSet();
 function primeEngineTokens() {
     if (window.__manifestRender === true) return;
     // Already shown: what is on the page, and a cache handoff's seed
     const shown = documentClassTokens(new Set(window.__tailwindCache?.record?.tokens));
     const fresh = [];
-    for (const t of staticClassTokens(new Set())) {
+    for (const t of staticClassTokens(new Set(), primedTemplates)) {
         if (primedEngineTokens.has(t)) continue;
         primedEngineTokens.add(t);
         if (!shown.has(t)) fresh.push(t);
@@ -5393,7 +5395,7 @@ function watchEngineSheet() {
             clearTimeout(timer);
             timer = setTimeout(primeEngineTokens, 50);
         };
-        for (const type of ['manifest:component-loaded', 'manifest:components-processed', 'manifest:components-ready']) document.addEventListener(type, later);
+        for (const type of ['manifest:components-processed', 'manifest:components-ready']) window.addEventListener(type, later);
     };
     const found = findTailwindEngineStyle();
     if (found) return adopt(found);

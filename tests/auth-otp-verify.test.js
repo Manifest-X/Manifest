@@ -152,7 +152,7 @@ describe('verifyOTP: failed code from a guest', () => {
         const first = await auth.verifyOTP('000000')
         expect(first.success).toBe(false)
         expect(migration).toHaveBeenCalledWith('/prepare', {})
-        expect(auth._otpMigrationTicket).toEqual({ ticket: 'T1', userId: 'u-new' })
+        expect(auth._otpMigrationTicket).toMatchObject({ ticket: 'T1', userId: 'u-new' })
 
         // Signed out now: no guest session to prepare from, the kept ticket is redeemed
         const second = await auth.verifyOTP('123456')
@@ -272,6 +272,57 @@ describe('verifyOTP: failed code from a guest', () => {
         })
         await a2.logout()
         expect(a2._otpMigrationTicket).toBe(null)
+    })
+})
+
+// Appwrite 2.8+ returns the token's own id as `userId`, so every code has a different one
+describe('guest migration ticket across a resent code (per-code ids)', () => {
+    function flow() {
+        let n = 0
+        const sent = {}
+        const account = {
+            createEmailToken: vi.fn(async (id, email) => { const t = `tok${++n}`; sent[t] = email; return { $id: t, userId: t } }),
+            createPhoneToken: vi.fn(async (id, phone) => { const t = `tok${++n}`; sent[t] = phone; return { $id: t, userId: t } }),
+            deleteSession: vi.fn(async () => ({})),
+            createSession: vi.fn(async (id, code) => {
+                if (code === '000000') throw appwriteError('Invalid token passed in the request.', 401, 'user_invalid_token')
+                return { $id: 'new-session', provider: 'email' }
+            }),
+            get: async () => ({ $id: 'u-real' }),
+        }
+        const migration = vi.fn(async (p) => (p === '/prepare' ? { ok: true, ticket: 'T1' } : { ok: true }))
+        const page = load({ account, store: { ...GUEST, otpSent: false, _otpUserId: null }, appwriteConfig: { otp: true, guestMigrationFunctionId: 'fn' }, migration })
+        const commits = () => migration.mock.calls.filter(c => c[0] === '/commit').map(c => c[1])
+        return { ...page, account, commits }
+    }
+
+    it('wrong code, new code for the same email: the guest teams still carry over', async () => {
+        const { auth, commits } = flow()
+        await auth.createEmailOTP('A@b.co')
+        expect((await auth.verifyOTP('000000')).success).toBe(false)
+        await auth.createEmailOTP('a@b.co ')
+        expect(auth._otpUserId).toBe('tok2')
+        expect((await auth.verifyOTP('123456')).success).toBe(true)
+        expect(commits()).toEqual([{ ticket: 'T1' }])
+    })
+
+    it('new code for a different email: the ticket is not redeemed', async () => {
+        const { auth, commits } = flow()
+        await auth.createEmailOTP('a@b.co')
+        await auth.verifyOTP('000000')
+        await auth.createEmailOTP('other@b.co')
+        expect((await auth.verifyOTP('123456')).success).toBe(true)
+        expect(commits()).toEqual([])
+    })
+
+    it('a code taken over from another tab does not inherit this tab\'s recipient', async () => {
+        const { auth, commits, fromOtherTab } = flow()
+        await auth.createEmailOTP('a@b.co')
+        await auth.verifyOTP('000000')
+        fromOtherTab({ isAuthenticated: false, isAnonymous: false, otpSent: true, otpUserId: 'tok9' })
+        expect(auth._otpUserId).toBe('tok9')
+        expect((await auth.verifyOTP('123456')).success).toBe(true)
+        expect(commits()).toEqual([])
     })
 })
 

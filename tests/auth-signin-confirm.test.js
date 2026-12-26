@@ -102,6 +102,55 @@ describe('link requested in this browser', () => {
     })
 })
 
+// Appwrite 2.8+: the requester gets a made-up `userId` for an email that already has an account;
+// the emailed link carries the real one, plus the token's id
+describe('link requested in this browser, Appwrite 2.8 shapes', () => {
+    const search = '?userId=atk&tokenId=tok1&secret=S&project=p&keep=1'
+
+    it('createMagicLink records the token id', async () => {
+        const p = start({ search: '' })
+        await until(() => typeof p.store.createMagicLink === 'function' && p.store._appwrite)
+        p.fake.appwrite.account.createMagicURLToken = async () => ({ $id: 'tok1', userId: 'madeUp', secret: '' })
+        expect((await p.store.createMagicLink('n@x.test')).success).toBe(true)
+        expect(JSON.parse(p.window.localStorage.getItem(KEY))).toMatchObject([{ u: 'madeUp', k: 'tok1' }])
+    })
+
+    it('an existing account signs in at once, its record goes and the url is clean', async () => {
+        const p = start({ search, requested: [{ u: 'other', k: 'tok0', t: Date.now() }, { u: 'madeUp', k: 'tok1', t: Date.now() }] })
+        await until(() => p.store.isAuthenticated === true && !p.store.inProgress)
+        expect(p.asked.length).toBe(0)
+        expect(p.fake.calls.find(c => c.name === 'account.createSession').args).toEqual(['tok1', 'S'])
+        expect(JSON.parse(p.window.localStorage.getItem(KEY)).map(e => e.k)).toEqual(['tok0'])
+        expect(p.urls).toEqual(['https://app.test/?keep=1'])
+    })
+
+    it('a new account, whose id both sides know, redeems by account id', async () => {
+        const p = start({ search, requested: [{ u: 'atk', k: 'tok1', t: Date.now() }] })
+        await until(() => p.store.isAuthenticated === true && !p.store.inProgress)
+        expect(p.asked.length).toBe(0)
+        expect(p.fake.calls.find(c => c.name === 'account.createSession').args).toEqual(['atk', 'S'])
+    })
+
+    it('a second request answered with the same id keeps the first link known', async () => {
+        const p = start({ search: '' })
+        await until(() => typeof p.store.createMagicLink === 'function' && p.store._appwrite)
+        let n = 0
+        p.fake.appwrite.account.createMagicURLToken = async () => ({ $id: `tok${++n}`, userId: 'same', secret: '' })
+        await p.store.createMagicLink('n@x.test')
+        await p.store.createMagicLink('n@x.test')
+        expect(JSON.parse(p.window.localStorage.getItem(KEY)).map(e => e.k)).toEqual(['tok1', 'tok2'])
+    })
+
+    it('a link with another token id still asks, and so does one with an empty token id', async () => {
+        for (const id of ['tokX', '']) {
+            const p = start({ search: `?userId=atk&tokenId=${id}&secret=S`, requested: [{ u: 'madeUp', k: 'tok1', t: Date.now() }, { u: 'old', k: '', t: Date.now() }] })
+            await waiting(p)
+            expect(p.asked.length).toBe(1)
+            expect(count(p, 'account.createSession')).toBe(0)
+        }
+    })
+})
+
 describe('default confirmation', () => {
     function withDom(p) {
         const made = []

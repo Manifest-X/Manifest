@@ -4,7 +4,8 @@
  *    computed styles of a full rewrite, and the rules of a page that had every class at load;
  * 2. a new class doesn't restyle the document, nor does a class no utility matches;
  * 3. classes waiting in templates are compiled at load, theme variables and @property included;
- * 4. inserted rules survive the engine's style being moved.
+ * 4. so are classes in a component's templates, once it is in the page;
+ * 5. inserted rules survive the engine's style being moved.
  *
  * Run: npm run build && node tests/e2e/utilities-engine-sheet.e2e.mjs [--master <lib dir>]
  * --master also compares computed styles with another build's.
@@ -54,11 +55,17 @@ const PLAIN_ROWS = Array.from({ length: 1200 }, () => '<div class="row"><span>a<
 const TEMPLATE = `<div x-data="{ rows: [], on: false }" id="late"><button id="go" @click="rows = [1, 2, 3]">go</button>
 <template x-for="r in rows" :key="r"><p class="bg-lime-400 shadow-xl pt-[21px]" :class="r > 1 ? 'text-pink-600' : 'text-teal-700'">x</p></template></div>`
 
+const CARD = `<section x-data="{ on: false }"><button id="open" @click="on = true">open</button>
+<template x-if="on"><p id="card" class="bg-lime-400 shadow-xl pt-[21px]">x</p></template></section>`
+
 const PAGES = {
     '/runtime': sitePage({ before: AUTHOR, cache: false, body: '<main id="host"></main>' }),
     '/loaded': sitePage({ before: AUTHOR, cache: false, body: `<main id="host">${markup(SETS)}</main>` }),
     // @property in the sheet makes Chrome restyle everything when its text is replaced
     '/restyle': sitePage({ cache: false, body: `<main id="host"><div class="shadow-md"></div>${PLAIN_ROWS}</main>` }),
+    '/manifest.json': JSON.stringify({ name: 'x', components: ['components/card.html'] }),
+    '/components/card.html': CARD,
+    '/component': sitePage({ cache: false, plugins: 'components,utilities', body: `<main id="host">${PLAIN_ROWS}</main><x-card></x-card>` }).replace('<head>', '<head><link rel="manifest" href="/manifest.json">'),
     '/template': sitePage({ cache: false, body: `<main id="host">${PLAIN_ROWS}</main>${TEMPLATE}` })
 }
 
@@ -184,6 +191,16 @@ try {
     check("x-for rows' first classes don't restyle the document", n < 100, `${n} elements`)
     check('the rows are styled', await tpl.evaluate(() => { const s = getComputedStyle(document.querySelector('#late p')); return s.paddingTop === '21px' && s.boxShadow !== 'none' }))
     await tpl.close()
+
+    const card = await open(server, '/component')
+    await card.waitForSelector('#open')
+    // Past the load's own restyles
+    await wait(2000)
+    check('component template classes compile once it is in the page', await card.evaluate(() => __engine().textContent.includes('.bg-lime-400')))
+    const c = await restyled(card, () => card.evaluate(() => document.getElementById('open').click()))
+    check("a component's first x-if classes don't restyle the document", c < 100, `${c} elements`)
+    check('its content is styled', await card.evaluate(() => getComputedStyle(document.getElementById('card')).paddingTop === '21px'))
+    await card.close()
 } finally {
     await browser.close()
     await server.close()

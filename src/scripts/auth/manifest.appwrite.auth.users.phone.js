@@ -115,6 +115,7 @@ function initializePhoneOTP() {
 
                     // Stash the userId Appwrite assigned; verifyOTP needs it to complete login.
                     this._otpUserId = token.userId;
+                    this._otpRecipient = normalized;
                     this.otpPhrase = null; // phone tokens have no security phrase
                     this.otpSent = true;
                     this.otpExpired = false;
