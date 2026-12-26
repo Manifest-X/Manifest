@@ -380,8 +380,8 @@ async function getAppwriteConfig() {
         ? true
         : toBool(appwriteConfig.auth.teams.authenticated);
 
-    // Guest upgrade: preserve the anonymous account + teams on sign-in (magic/oauth;
-    // email/phone OTP can't convert anonymous accounts). Defaults to guestTeams.
+    // Guest upgrade: preserve the anonymous account + teams on sign-in (oauth only;
+    // magic links and OTP can't convert anonymous accounts). Defaults to guestTeams.
     const guestUpgrade = appwriteConfig.auth?.guestUpgrade !== undefined
         ? toBool(appwriteConfig.auth.guestUpgrade)
         : guestTeams;

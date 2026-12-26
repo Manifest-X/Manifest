@@ -384,8 +384,8 @@ async function getAppwriteConfig() {
         ? true
         : toBool(appwriteConfig.auth.teams.authenticated);
 
-    // Guest upgrade: preserve the anonymous account + teams on sign-in (magic/oauth;
-    // email/phone OTP can't convert anonymous accounts). Defaults to guestTeams.
+    // Guest upgrade: preserve the anonymous account + teams on sign-in (oauth only;
+    // magic links and OTP can't convert anonymous accounts). Defaults to guestTeams.
     const guestUpgrade = appwriteConfig.auth?.guestUpgrade !== undefined
         ? toBool(appwriteConfig.auth.guestUpgrade)
         : guestTeams;
@@ -6724,6 +6724,11 @@ function initializeMagicLinks() {
                     return { success: false, error: 'Magic link authentication is not enabled' };
                 }
 
+                // A link can't convert a guest — warn so lost guest teams aren't a surprise.
+                if (this.isAnonymous && appwriteConfig?.guestUpgrade && !appwriteConfig.guestMigrationFunctionId) {
+                    console.warn('[Manifest Appwrite Auth] Magic links cannot upgrade a guest account (Appwrite limitation); the guest session and any guest-created teams will be replaced. Set auth.guestMigration to carry guest teams over.');
+                }
+
                 // Use origin + pathname for redirect URL to avoid query params
                 // This prevents Appwrite from adding parameters to URLs that already have query strings
                 const currentUrl = new URL(window.location.href);
@@ -6744,13 +6749,8 @@ function initializeMagicLinks() {
 
                     const account = this._appwrite.account;
 
-                    // Guest upgrade: when enabled and we're currently a guest, pass the
-                    // anonymous user's own id so Appwrite links the email to that same
-                    // account (preserving its teams) rather than minting a fresh user.
-                    // Otherwise generate a unique id for a brand-new account.
-                    const magicUserId = (appwriteConfig?.guestUpgrade && this.isAnonymous && this.user?.$id)
-                        ? this.user.$id
-                        : ((window.Appwrite?.ID?.unique) ? window.Appwrite.ID.unique() : 'unique()');
+                    // Never the guest's own id: Appwrite creates an account with the id it is given (409)
+                    const magicUserId = (window.Appwrite?.ID?.unique) ? window.Appwrite.ID.unique() : 'unique()';
 
                     // Try createMagicURLSession first (standard method)
                     if (typeof account.createMagicURLSession === 'function') {
@@ -6938,7 +6938,7 @@ function initializeMagicLinks() {
 
                 try {
                     const appwriteConfig = await config.getAppwriteConfig();
-                    // An upgrade link is made for the guest's own id; any other account replaces the guest
+                    // The guest's own account (its email already set); any other account replaces the guest
                     const upgradingGuest = !!(appwriteConfig?.guestUpgrade && this.isAnonymous && this.user?.$id === userId);
                     // A guest being replaced (not upgraded) by a different account — its
                     // team state must be cleared before loading the new user's teams.
@@ -6946,11 +6946,16 @@ function initializeMagicLinks() {
                     // A session this callback does not end keeps its identity if sign-in fails
                     keepIdentity = this.isAuthenticated && !replacingGuest;
 
-                    // Delete the existing anonymous session first — UNLESS we're upgrading
-                    // the guest in place. For an upgrade the magic token was created against
-                    // the anonymous user's own id, so createSession converts that same
-                    // account (keeping its teams); deleting it first would orphan the teams
-                    // and force a brand-new user.
+                    // Guest team carryover, as for OTP. Only for a link requested here: a
+                    // stranger's link must not collect the guest's teams.
+                    let migrationTicket = null;
+                    if (this.session && replacingGuest && appwriteConfig?.guestMigrationFunctionId && this._callGuestMigration
+                        && magicRequested().some(e => isMagicRequest(e, userId, tokenId))) {
+                        const prep = await this._callGuestMigration('/prepare', {});
+                        if (prep?.ok && prep.ticket) migrationTicket = prep.ticket;
+                    }
+
+                    // Appwrite refuses createSession while a session is active
                     if (this.session && this.isAnonymous && !upgradingGuest) {
                         try {
                             await this._beforeSessionEnd?.();
@@ -6996,6 +7001,11 @@ function initializeMagicLinks() {
                     // team state so listTeams doesn't query teams the new user can't access.
                     if (replacingGuest && this._resetTeamsState) {
                         this._resetTeamsState();
+                    }
+
+                    // Redeemed as the new account; best-effort, never blocks the sign-in
+                    if (migrationTicket) {
+                        await this._callGuestMigration('/commit', { ticket: migrationTicket });
                     }
 
                     // Sync state
@@ -7209,7 +7219,7 @@ window.ManifestAppwriteAuthMagicLinks = {
 // a userId, verifyOTP(code) creates the session. verifyOTP/submitOTP are shared
 // with phone OTP (users.phone.js).
 // Gotcha: Appwrite can't convert an anonymous guest via OTP — a guest verifying an OTP
-// gets a fresh account (guest teams lost). Use magic links for guest upgrade.
+// gets a fresh account; auth.guestMigration carries the guest's teams over.
 
 function initializeEmailOTP() {
     if (typeof Alpine === 'undefined') {
@@ -7295,7 +7305,7 @@ function initializeEmailOTP() {
 
                 // OTP can't convert a guest — warn so lost guest teams aren't a surprise.
                 if (this.isAnonymous && appwriteConfig?.guestUpgrade) {
-                    console.warn('[Manifest Appwrite Auth] Email OTP cannot upgrade a guest account (Appwrite limitation); the guest session and any guest-created teams will be replaced. Use magic links for guest upgrade.');
+                    console.warn('[Manifest Appwrite Auth] Email OTP cannot upgrade a guest account (Appwrite limitation); the guest session and any guest-created teams will be replaced. Set auth.guestMigration to carry guest teams over.');
                 }
 
                 const account = this._appwrite.account;
@@ -7557,7 +7567,7 @@ window.ManifestAppwriteAuthEmailOTP = {
 // a userId, then the shared verifyOTP(code)/submitOTP() (users.otp.js) creates the
 // session. Phone numbers must be E.164 (+ country code).
 // Gotcha: like email OTP, Appwrite can't convert an anonymous guest via phone OTP —
-// a guest verifying a code gets a fresh account. Use magic links for guest upgrade.
+// a guest verifying a code gets a fresh account; auth.guestMigration carries its teams over.
 
 function initializePhoneOTP() {
     if (typeof Alpine === 'undefined') {
@@ -7649,7 +7659,7 @@ function initializePhoneOTP() {
 
                 // Phone OTP can't convert a guest — warn so lost guest teams aren't a surprise.
                 if (this.isAnonymous && appwriteConfig?.guestUpgrade) {
-                    console.warn('[Manifest Appwrite Auth] Phone OTP cannot upgrade a guest account (Appwrite limitation); the guest session and any guest-created teams will be replaced. Use magic links for guest upgrade.');
+                    console.warn('[Manifest Appwrite Auth] Phone OTP cannot upgrade a guest account (Appwrite limitation); the guest session and any guest-created teams will be replaced. Set auth.guestMigration to carry guest teams over.');
                 }
 
                 const account = this._appwrite.account;

@@ -525,11 +525,11 @@
                         },
                         "guestUpgrade": {
                             "type": "boolean",
-                            "description": "Preserve a guest's account (and its teams) when they sign in, instead of replacing it. Works with magic links and OAuth; email OTP cannot convert anonymous accounts (Appwrite limitation). Defaults to the value of teams.guests."
+                            "description": "Preserve a guest's account (and its teams) when they sign in, instead of replacing it. Works with OAuth; magic links and OTP cannot convert anonymous accounts (Appwrite limitation), use guestMigration for those. Defaults to the value of teams.guests."
                         },
                         "guestMigration": {
                             "type": "object",
-                            "description": "Carry a guest's teams over to the account they sign into via email OTP (which cannot convert in place). Requires the deployed guest-migration Appwrite Function \u2014 see templates/guest-migration-function.",
+                            "description": "Carry a guest's teams over to the account they sign into via magic link, OTP or passkey (which cannot convert in place). Requires the deployed guest-migration Appwrite Function \u2014 see templates/guest-migration-function.",
                             "properties": {
                                 "functionId": {
                                     "type": "string",

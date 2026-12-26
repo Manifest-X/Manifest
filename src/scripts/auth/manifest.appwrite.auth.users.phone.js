@@ -4,7 +4,7 @@
 // a userId, then the shared verifyOTP(code)/submitOTP() (users.otp.js) creates the
 // session. Phone numbers must be E.164 (+ country code).
 // Gotcha: like email OTP, Appwrite can't convert an anonymous guest via phone OTP —
-// a guest verifying a code gets a fresh account. Use magic links for guest upgrade.
+// a guest verifying a code gets a fresh account; auth.guestMigration carries its teams over.
 
 function initializePhoneOTP() {
     if (typeof Alpine === 'undefined') {
@@ -96,7 +96,7 @@ function initializePhoneOTP() {
 
                 // Phone OTP can't convert a guest — warn so lost guest teams aren't a surprise.
                 if (this.isAnonymous && appwriteConfig?.guestUpgrade) {
-                    console.warn('[Manifest Appwrite Auth] Phone OTP cannot upgrade a guest account (Appwrite limitation); the guest session and any guest-created teams will be replaced. Use magic links for guest upgrade.');
+                    console.warn('[Manifest Appwrite Auth] Phone OTP cannot upgrade a guest account (Appwrite limitation); the guest session and any guest-created teams will be replaced. Set auth.guestMigration to carry guest teams over.');
                 }
 
                 const account = this._appwrite.account;
