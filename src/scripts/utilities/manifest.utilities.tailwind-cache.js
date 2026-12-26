@@ -73,9 +73,9 @@ function literalClassTokens(expr, into) {
 }
 
 // Class tokens a later visit may need beyond what the observers saw: <template> contents,
-// x-transition values and literal :class strings
+// x-transition values and literal :class strings. Templates in seen are skipped, the rest added to it
 const TAILWIND_TRANSITION_XPATH = ".//*[@*[starts-with(name(), 'x-transition:')]]";
-function staticClassTokens(into) {
+function staticClassTokens(into, seen) {
     const scan = (root) => {
         for (const el of root.querySelectorAll('[\\:class], [x-bind\\:class]')) {
             literalClassTokens(el.getAttribute(':class') || el.getAttribute('x-bind:class') || '', into);
@@ -91,7 +91,8 @@ function staticClassTokens(into) {
             for (const a of el.attributes) if (a.name.startsWith('x-transition:')) addClassTokens(a.value, into);
         }
         for (const t of root.querySelectorAll('template')) {
-            if (!t.content || t.hasAttribute('data-tailwind-seed')) continue;
+            if (!t.content || t.hasAttribute('data-tailwind-seed') || seen?.has(t)) continue;
+            seen?.add(t);
             for (const el of t.content.querySelectorAll('[class]')) addClassTokens(el.getAttribute('class'), into);
             scan(t.content);
         }
@@ -134,6 +135,7 @@ function feedTailwindEngine(tokens, done) {
         if (finished) return;
         finished = true;
         o.disconnect();
+        engineSheetListeners.delete(finish);
         t.remove();
         done();
     };
@@ -144,6 +146,7 @@ function feedTailwindEngine(tokens, done) {
         }
     });
     o.observe(document.head, { childList: true, subtree: true, characterData: true });
+    engineSheetListeners.add(finish);
     document.head.appendChild(t);
     beforeNextFrame(finish);
 }
@@ -551,6 +554,7 @@ function recordTailwindEngine(state, seedTokens) {
         }
     });
     headObserver.observe(document.head, { childList: true, subtree: true, characterData: true });
+    engineSheetListeners.add(schedule);
 
     // Leaving: what the engine has compiled is the fed tokens plus what is on the page now
     const flush = () => {
@@ -566,6 +570,7 @@ function recordTailwindEngine(state, seedTokens) {
         stopped = true;
         tokenObserver.disconnect();
         headObserver.disconnect();
+        engineSheetListeners.delete(schedule);
         blockObservers.forEach(o => o.disconnect());
         clearTimeout(saveTimer);
         clearTimeout(feedTimer);

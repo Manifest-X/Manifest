@@ -68,6 +68,7 @@ const CONFIG = {
         'manifest.utilities.observation.js',
         'manifest.utilities.device.js',
         'manifest.utilities.tailwind-cache.js',
+        'manifest.utilities.engine-sheet.js',
         'manifest.utilities.init.js'
     ],
 

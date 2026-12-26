@@ -791,9 +791,13 @@ function runTailwindCliForPrerender(rootDir, outputDir, pre, roots = globalModul
     if (!existsSync(userPath)) userPath = null;
   }
   const inputPath = join(rootDir, `.mnfst-prerender-tailwind-input.${process.pid}-${Math.random().toString(36).slice(2, 8)}.css`);
-  const outRel = relative(rootDir, outputDir).split(sep).join('/');
   const excludeSources = ['.mnfst-cache'];
-  if (outRel && !outRel.startsWith('..') && !isAbsolute(outRel) && !excludeSources.includes(outRel)) excludeSources.unshift(outRel);
+  // Staging and the previous render's output: scanning last render's HTML adds classes from its text
+  const outDirs = outputDir.endsWith('.mnfst-staging') ? [outputDir.slice(0, -'.mnfst-staging'.length), outputDir] : [outputDir];
+  for (const dir of outDirs.reverse()) {
+    const outRel = relative(rootDir, dir).split(sep).join('/');
+    if (outRel && !outRel.startsWith('..') && !isAbsolute(outRel) && !excludeSources.includes(outRel)) excludeSources.unshift(outRel);
+  }
   writeFileSync(inputPath, buildTailwindCliInput({
     excludeSources,
     importPath: userPath ? './' + relative(rootDir, userPath).split(sep).join('/') : 'tailwindcss',
@@ -3651,7 +3655,14 @@ async function runPrerender(config) {
   }
 
   if (bundleUtilities) {
-    const utilMerged = mergeUtilityCssBlocks(utilityBlocks);
+    const mergeStats = {};
+    const utilMerged = mergeUtilityCssBlocks(utilityBlocks, mergeStats);
+    if (mergeStats.conflicts) {
+      process.stderr.write(`prerender: ${mergeStats.conflicts} utility rule pair${mergeStats.conflicts === 1 ? '' : 's'} could not keep every page's order; kept the order most pages use\n`);
+    }
+    if (mergeStats.truncated) {
+      process.stderr.write(`prerender: dropped ${mergeStats.truncated} unclosed utility rule${mergeStats.truncated === 1 ? '' : 's'}\n`);
+    }
     if (utilMerged.trim()) {
       // Append to prerender.tailwind.css when it exists — one render-blocking
       // stylesheet instead of two, same cascade order (utilities last). The

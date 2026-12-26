@@ -134,7 +134,11 @@ function initializeAuthStore() {
                     store.otpSent = state.otpSent || false;
                     store.otpExpired = state.otpExpired || false;
                     // A code row shown here must be verifiable here
-                    if (state.otpSent && state.otpUserId) store._otpUserId = state.otpUserId;
+                    if (state.otpSent && state.otpUserId) {
+                        // The recipient is not mirrored: another tab's code may be for someone else
+                        if (store._otpUserId !== state.otpUserId) store._otpRecipient = null;
+                        store._otpUserId = state.otpUserId;
+                    }
                     store.error = state.error;
                     // Identity ended or changed in another tab: scoped data must drop this tab's rows
                     const nextId = state.isAuthenticated ? (state.user?.$id || null) : null;
@@ -192,8 +196,9 @@ function initializeAuthStore() {
         otpSent: false, // OTP (email/phone): a code has been sent and is awaiting entry
         otpExpired: false, // OTP (email/phone): the entered code was wrong/expired
         otpPhrase: null, // Email OTP: security phrase to display (when enabled; phone has none)
+        _otpRecipient: null, // OTP: email or phone the current code went to
         _otpUserId: null, // OTP: userId returned by createEmailToken/createPhoneToken, used by verifyOTP
-        _otpMigrationTicket: null, // OTP: { ticket, userId } guest-migration ticket, kept across failed verify attempts
+        _otpMigrationTicket: null, // OTP: { ticket, userId, recipient } guest-migration ticket, kept across failed verify attempts
         passkeys: [], // Passkeys of the signed-in user, loaded by listPasskeys()
         passkeySupported: false, // Browser has WebAuthn
         _passkeyMigrationTicket: null, // Passkey: { ticket, userId } guest-migration ticket, kept across a failed session exchange
@@ -1052,6 +1057,7 @@ function initializeAuthStore() {
                 this.otpExpired = false;
                 this.otpPhrase = null;
                 this._otpUserId = null;
+                this._otpRecipient = null;
 
                 // Clear teams (stops realtime/polling, discards in-flight lists)
                 this._resetTeamsState();

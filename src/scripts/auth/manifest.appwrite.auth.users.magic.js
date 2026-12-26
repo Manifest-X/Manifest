@@ -22,13 +22,28 @@ function writeMagicRequested(list) {
     } catch (e) {}
 }
 
-function rememberMagicRequest(userId) {
-    if (!userId || typeof userId !== 'string') return;
-    writeMagicRequested([...magicRequested().filter(e => e.u !== userId), { u: userId, t: Date.now() }]);
+// Appwrite 2.8+ hides an existing account's id from the requester; its link also carries the token's id
+function isMagicRequest(entry, userId, tokenId) {
+    return entry.u === userId || (!!tokenId && entry.k === tokenId);
 }
 
-function forgetMagicRequest(userId) {
-    writeMagicRequested(magicRequested().filter(e => e.u !== userId));
+// A link known only by its token must redeem that token, not whatever account the url names
+function magicRedeemId(userId, tokenId) {
+    const list = magicRequested();
+    const byTokenOnly = !!tokenId && !list.some(e => e.u === userId) && list.some(e => e.k === tokenId);
+    return byTokenOnly ? tokenId : userId;
+}
+
+function rememberMagicRequest(token) {
+    const userId = token?.userId;
+    if (!userId || typeof userId !== 'string') return;
+    const entry = { u: userId, t: Date.now() };
+    if (typeof token.$id === 'string' && token.$id) entry.k = token.$id;
+    writeMagicRequested([...magicRequested().filter(e => e.u !== userId || (e.k && e.k !== entry.k)), entry]);
+}
+
+function forgetMagicRequest(userId, tokenId) {
+    writeMagicRequested(magicRequested().filter(e => !isMagicRequest(e, userId, tokenId)));
 }
 
 // Default confirmation; a page with its own UI calls preventDefault() on manifest:auth:signin-confirm
@@ -123,7 +138,7 @@ function initializeMagicLinks() {
                     // Try createMagicURLSession first (standard method)
                     if (typeof account.createMagicURLSession === 'function') {
                         const token = await account.createMagicURLSession(magicUserId, email, cleanRedirectUrl);
-                        rememberMagicRequest(token?.userId);
+                        rememberMagicRequest(token);
                         this.magicLinkSent = true;
                         this.magicLinkExpired = false;
                         this.error = null;
@@ -136,7 +151,7 @@ function initializeMagicLinks() {
                     // Fallback: try createMagicURLToken (alternative method name)
                     if (typeof account.createMagicURLToken === 'function') {
                         const token = await account.createMagicURLToken(magicUserId, email, redirectUrl);
-                        rememberMagicRequest(token?.userId);
+                        rememberMagicRequest(token);
                         this.magicLinkSent = true;
                         this.magicLinkExpired = false;
                         this.error = null;
@@ -270,7 +285,7 @@ function initializeMagicLinks() {
                 pendingMagicSignIn = null;
                 this.signInPending = false;
                 if (!pending) return { success: false, error: 'No sign-in is waiting for confirmation' };
-                const result = await this.handleMagicLinkCallback(pending.userId, pending.secret);
+                const result = await this.handleMagicLinkCallback(pending.userId, pending.secret, pending.tokenId);
                 if (!result.success) this._guestAfterSignInAnswer();
                 return result;
             };
@@ -290,7 +305,7 @@ function initializeMagicLinks() {
             };
 
             // Handle magic link callback
-            store.handleMagicLinkCallback = async function (userId, secret) {
+            store.handleMagicLinkCallback = async function (userId, secret, tokenId) {
                 if (!this._appwrite) {
                     this._appwrite = await config.getAppwriteClient();
                 }
@@ -334,7 +349,7 @@ function initializeMagicLinks() {
                     // and we just reuse the current session.
                     let session;
                     try {
-                        session = await this._appwrite.account.createSession(userId, secret);
+                        session = await this._appwrite.account.createSession(magicRedeemId(userId, tokenId), secret);
                     } catch (createError) {
                         if (upgradingGuest && createError.message?.includes('prohibited')) {
                             session = await this._appwrite.account.getSession('current');
@@ -351,7 +366,7 @@ function initializeMagicLinks() {
                     this.magicLinkSent = false;
                     this.magicLinkExpired = false;
                     this.error = null;
-                    forgetMagicRequest(userId);
+                    forgetMagicRequest(userId, tokenId);
 
                     // Clear stored callback on success
                     try {
@@ -542,13 +557,13 @@ function handleMagicLinkCallbacks() {
         // that any same-origin XSS could read; UX of "refresh to retry on rate
         // limit" isn't worth the credential-exfil risk.
 
-        if (magicRequested().some(e => e.u === callbackInfo.userId)) {
-            await store.handleMagicLinkCallback(callbackInfo.userId, callbackInfo.secret);
+        if (magicRequested().some(e => isMagicRequest(e, callbackInfo.userId, callbackInfo.tokenId))) {
+            await store.handleMagicLinkCallback(callbackInfo.userId, callbackInfo.secret, callbackInfo.tokenId);
             return;
         }
 
         // Not requested here: nothing is consumed and no session ends until the visitor confirms
-        pendingMagicSignIn = { userId: callbackInfo.userId, secret: callbackInfo.secret };
+        pendingMagicSignIn = { userId: callbackInfo.userId, secret: callbackInfo.secret, tokenId: callbackInfo.tokenId };
         store.signInPending = true;
         const ask = new CustomEvent('manifest:auth:signin-confirm', { cancelable: true });
         if (window.dispatchEvent(ask)) showSignInConfirm(store);
