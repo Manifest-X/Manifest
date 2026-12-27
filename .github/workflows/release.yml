@@ -151,6 +151,10 @@ jobs:
         if: steps.gate.outputs.run == 'true' && matrix.root == true
         run: npm run build
 
+      - name: Check the mnfst-render pin (mnfst-publish only)
+        if: steps.gate.outputs.run == 'true' && matrix.pkg == 'mnfst-publish'
+        run: node scripts/render-pin-check.mjs publish
+
       - name: Publish (OIDC, with provenance)
         if: steps.gate.outputs.run == 'true'
         working-directory: ${{ matrix.dir }}
@@ -163,6 +167,11 @@ jobs:
             tail -n 15 /tmp/publish.log | while IFS= read -r line; do echo "::error title=npm publish (${{ matrix.pkg }})::${line}"; done
             exit 1
           fi
+
+      - name: Warn if mnfst-publish's render pin is now behind (mnfst-render only; never fails the release)
+        if: steps.gate.outputs.run == 'true' && matrix.pkg == 'mnfst-render'
+        run: node scripts/render-pin-check.mjs render
+        continue-on-error: true
 
       - name: Warm CDN (root mnfst only; best-effort, never fails the release)
         if: steps.gate.outputs.run == 'true' && matrix.root == true
