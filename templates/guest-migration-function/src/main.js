@@ -43,14 +43,14 @@ export default async ({ req, res, log, error }) => {
         return res.json({ ok: false, error: 'function not configured (APPWRITE_API_KEY / MIGRATION_TICKET_SECRET)' }, 500)
     }
 
-    const { users, teams } = appwrite(env)
+    const { users, teams, listPasskeys } = appwrite(env)
     const callerId = req.headers['x-appwrite-user-id'] || null
     const path = (req.path || '/').replace(/\/+$/, '') || '/'
 
     try {
         if (req.method === 'POST' && path.endsWith('/prepare')) {
             if (!callerId) return res.json({ ok: false, error: 'unauthenticated' }, 401)
-            const r = await prepare({ users, callerId, secret: env.ticketSecret, ttl: env.ttl })
+            const r = await prepare({ users, listPasskeys, callerId, secret: env.ticketSecret, ttl: env.ttl, log })
             return res.json(r, r.status || 200)
         }
 
@@ -67,7 +67,7 @@ export default async ({ req, res, log, error }) => {
             const bySchedule = req.headers['x-appwrite-trigger'] === 'schedule' && !callerId
             const byKey = env.gcKey && req.headers['x-guest-gc-key'] === env.gcKey
             if (!bySchedule && !byKey) return res.json({ ok: false, error: 'forbidden' }, 403)
-            const r = await gc({ users, teams, cooldownDays: env.cooldownDays, log })
+            const r = await gc({ users, teams, listPasskeys, cooldownDays: env.cooldownDays, log })
             return res.json({ ok: true, ...r })
         }
 

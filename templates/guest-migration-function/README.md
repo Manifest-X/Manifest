@@ -43,6 +43,14 @@ held the guest session. We use a short-lived **HMAC-signed ticket**:
 A ticket can't be forged (HMAC) or aimed at someone else's teams (bound to a guest
 id + team list) and expires fast (`MIGRATION_TICKET_TTL`, default 10 min).
 
+## What counts as a guest
+
+`prepare` and `gc` act only on a user with no email, phone or password, **and** no OAuth
+identity, no passkey, and at least one session, all of them anonymous. If any check fails
+(a missing scope, an API error) the user is kept and the function log says why. A guest
+with no session left (logged out, or expired) is therefore never collected. All checks
+need only `users.read`.
+
 ## Deploy
 
 1. Create the function (Node 18+ runtime). Entrypoint `src/main.js`, build command
