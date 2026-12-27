@@ -4,18 +4,16 @@
  * is auto-confirmed — no invite email / accept step), drop the guest's membership,
  * then delete the guest. Team documents, prefs, and roles are untouched, so any
  * team-scoped data carries over intact. */
+import { checkAnonymous } from './anonymous.js'
 import { signTicket, verifyTicket } from './ticket.js'
-
-function isGuestUser(user) {
-    // Anonymous accounts have no email, phone, or password set.
-    return !user.email && !user.phone && !user.passwordUpdate
-}
 
 // prepare: called WHILE the guest session is active. Returns a signed ticket
 // binding this guest + the teams it owns, for redemption after sign-in.
-export async function prepare({ users, callerId, secret, ttl }) {
+export async function prepare({ users, listPasskeys, callerId, secret, ttl, log = () => {} }) {
     const user = await users.get(callerId)
-    if (!isGuestUser(user)) {
+    const check = await checkAnonymous({ users, listPasskeys, user })
+    if (!check.anonymous) {
+        log(`prepare: refused: ${check.reason}`)
         return { ok: false, status: 400, error: 'caller is not a guest account' }
     }
     const memberships = (await users.listMemberships(callerId)).memberships || []
