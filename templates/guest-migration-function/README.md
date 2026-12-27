@@ -49,7 +49,9 @@ id + team list) and expires fast (`MIGRATION_TICKET_TTL`, default 10 min).
 identity, no passkey, and at least one session, all of them anonymous. If any check fails
 (a missing scope, an API error) the user is kept and the function log says why. A guest
 with no session left (logged out, or expired) is therefore never collected. All checks
-need only `users.read`.
+need only `users.read`. `commit` rechecks all but the sessions: a guest that has gained a
+sign-in of its own keeps its teams, and nothing moves; if the check itself fails, the new
+account joins the teams and the guest is left in place.
 
 ## Deploy
 
@@ -76,13 +78,17 @@ need only `users.read`.
    | `APPWRITE_API_KEY` | only if you chose the static-key path in step 2 |
    | `MIGRATION_TICKET_SECRET` | random secret for ticket HMAC (server-only) |
    | `MIGRATION_TICKET_TTL` | ticket lifetime, seconds (default `600`) |
-   | `GUEST_GC_COOLDOWN_DAYS` | abandon-after window for GC (default `30`) |
+   | `GUEST_GC_COOLDOWN_DAYS` | abandon-after window for GC (default `30`, minimum `2`) |
+   | `GUEST_GC_BUDGET_SECONDS` | work per GC run (default `10`) |
    | `GUEST_GC_KEY` | optional shared secret to trigger `/gc` via `x-guest-gc-key` |
 4. Set **Execute access** to `users` (and `guests` if you allow anonymous sessions) —
    **not** "Public". `prepare`/`commit` rely on the caller's authenticated identity, so
    there's no reason to expose execution to unauthenticated bots.
 5. For GC, add a **schedule** (CRON, e.g. daily `0 3 * * *`). Scheduled runs hit
    `/gc` with `x-appwrite-trigger: schedule`; no key needed.
+   Each run stops after `GUEST_GC_BUDGET_SECONDS` and starts at a random point in the user
+   list, so a large project is covered over several runs. Keep the budget below the function
+   timeout (default 15s), and raise both together.
 
 ## Client wiring
 
