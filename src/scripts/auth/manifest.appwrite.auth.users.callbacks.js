@@ -34,12 +34,15 @@ function initializeCallbacks() {
         // been forgotten.
         try { sessionStorage.removeItem('manifest:magic-link:callback'); } catch (e) {}
 
-        // Check OAuth redirect flag
-        const isOAuthCallback = sessionStorage.getItem('manifest:oauth:redirect') === 'true';
-        const oauthError = isOAuthCallback && !(userId && secret) ? parseOAuthError(urlParams.get('error')) : null;
+        // The url must carry the random id loginOAuth gave this tab. Anything else is an unvouched link,
+        // including one opened while a sign-in is pending ('true' is what older versions stored)
+        const attempt = sessionStorage.getItem('manifest:oauth:redirect');
+        const isOAuthReturn = /^[0-9a-f]{32}$/.test(attempt || '') && urlParams.get('authAttempt') === attempt;
+        const oauthError = isOAuthReturn && !(userId && secret) ? parseOAuthError(urlParams.get('error')) : null;
+        const isOAuthCallback = isOAuthReturn && !!((userId && secret) || oauthError);
 
-        // An abandoned OAuth attempt must not vouch for a later link
-        if ((!userId || !secret) && !oauthError) {
+        // An abandoned OAuth attempt ends here
+        if (!isOAuthCallback) {
             try { sessionStorage.removeItem('manifest:oauth:redirect'); } catch (e) {}
         }
 
@@ -68,7 +71,7 @@ function initializeCallbacks() {
     // Clean up URL parameters
     function cleanupUrl(extraParams = []) {
         const url = new URL(window.location.href);
-        const paramsToRemove = ['userId', 'secret', 'tokenId', 'expire', 'project', 'teamId', 'membershipId', ...extraParams];
+        const paramsToRemove = ['userId', 'secret', 'tokenId', 'expire', 'project', 'teamId', 'membershipId', 'authAttempt', ...extraParams];
         paramsToRemove.forEach(param => {
             while (url.searchParams.has(param)) {
                 url.searchParams.delete(param);

@@ -1,13 +1,18 @@
 /* Auth OAuth */
 
-// Repeats a call while Appwrite is unreachable or failing; a refusal is final
+// One attempt's random id: held by this tab, and returned by Appwrite in the success or failure url
+function newOAuthAttempt() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Repeats a call while Appwrite is unreachable, failing or rate limiting; a refusal is final
 async function retryOAuthCall(call, delays = [500, 1500]) {
     for (let attempt = 0; ; attempt++) {
         try {
             return await call();
         } catch (error) {
             const status = error?.code || error?.statusCode || 0;
-            if ((status && status < 500) || attempt >= delays.length) throw error;
+            if ((status && status < 500 && status !== 429) || attempt >= delays.length) throw error;
             await new Promise(r => setTimeout(r, delays[attempt]));
         }
     }
@@ -43,10 +48,10 @@ function initializeOAuth() {
                     return { success: false, error: 'OAuth authentication is not enabled' };
                 }
 
-                // Use origin + pathname for success/failure URLs to avoid query params
+                // Origin + pathname, without the page's own query params
                 const currentUrl = new URL(window.location.href);
-                const cleanSuccessUrl = `${currentUrl.origin}${currentUrl.pathname}`;
-                const cleanFailureUrl = `${currentUrl.origin}${currentUrl.pathname}`;
+                const attempt = newOAuthAttempt();
+                const returnUrl = `${currentUrl.origin}${currentUrl.pathname}?authAttempt=${attempt}`;
 
                 // Drop anonymous sessions before OAuth — except with guestUpgrade, where the
                 // session stays so Appwrite links the OAuth identity to it (preserving teams)
@@ -64,8 +69,8 @@ function initializeOAuth() {
                     }
                 }
 
-                // Set flag in sessionStorage to detect OAuth callback (cleared after callback)
-                sessionStorage.setItem('manifest:oauth:redirect', 'true');
+                // Only a return url carrying this value is this sign-in's callback (cleared after callback)
+                sessionStorage.setItem('manifest:oauth:redirect', attempt);
 
                 // Store the provider name so we can retrieve it after callback
                 // session.provider returns "oauth2" generically, but we know the specific provider
@@ -87,8 +92,8 @@ function initializeOAuth() {
                     // back with userId + secret in URL params
                     const token = await this._appwrite.account.createOAuth2Token(
                         provider,
-                        cleanSuccessUrl,
-                        cleanFailureUrl,
+                        returnUrl,
+                        returnUrl,
                         ['email'] // Scopes
                     );
 
@@ -157,7 +162,7 @@ function handleOAuthCallbacks() {
 
         const callbackInfo = event.detail;
 
-        // Clear OAuth redirect flag
+        // One use per attempt
         sessionStorage.removeItem('manifest:oauth:redirect');
 
         // Restore OAuth provider name from localStorage (set during loginOAuth)
@@ -210,7 +215,8 @@ function handleOAuthCallbacks() {
             if (store.session && store.isAnonymous) {
                 try {
                     await store._beforeSessionEnd?.();
-                    await account.deleteSession(store.session.$id);
+                    // Retried: if only the answer was lost, the next one is 401
+                    await retryOAuthCall(() => account.deleteSession(store.session.$id));
                     guestEnded = true;
                 } catch (deleteError) {
                     const status = deleteError?.code || deleteError?.statusCode;
@@ -221,13 +227,13 @@ function handleOAuthCallbacks() {
             let session;
             let user;
             try {
-                session = await retryOAuthCall(() => account.createSession(callbackInfo.userId, callbackInfo.secret));
-                user = await retryOAuthCall(() => account.get());
+                // The token lasts 60 seconds
+                session = await retryOAuthCall(() => account.createSession(callbackInfo.userId, callbackInfo.secret), [500, 1500, 4000, 8000]);
             } catch (createError) {
                 if (createError.type !== 'user_session_already_exists' && !createError.message?.includes('prohibited')) throw createError;
                 // A session is active: signed in only if it belongs to the returned account
-                user = await account.get();
-                const active = (await account.listSessions()).sessions || [];
+                user = await retryOAuthCall(() => account.get());
+                const active = (await retryOAuthCall(() => account.listSessions())).sessions || [];
                 session = active.find(s => s.current === true) || active[0];
                 if (!session) throw createError;
                 if (session.provider === 'anonymous' || user.$id !== callbackInfo.userId) {
@@ -237,6 +243,21 @@ function handleOAuthCallbacks() {
                     store.isAnonymous = session.provider === 'anonymous';
                     guestEnded = false;
                     throw createError;
+                }
+            }
+            if (!user) {
+                try {
+                    user = await retryOAuthCall(() => account.get());
+                } catch (getError) {
+                    const status = getError?.code || getError?.statusCode;
+                    if (status === 401 || status === 403) throw getError;
+                    // The session is live: signed in with the id alone, the rest follows
+                    user = { $id: session.userId || callbackInfo.userId };
+                    retryOAuthCall(() => account.get(), [5000, 15000, 60000]).then(full => {
+                        if (store.session?.$id !== session.$id) return;
+                        store.user = full;
+                        store._syncStateToStorage?.(store);
+                    }).catch(() => { });
                 }
             }
             store.session = session;

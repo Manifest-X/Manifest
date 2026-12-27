@@ -99,7 +99,7 @@ export function boot({ cfg, responder, persisted = null, search = '', realtime =
     const ctx = {
         console: { log() {}, info() {}, debug() {}, warn() {}, error() {} },
         setTimeout, clearTimeout, setInterval, clearInterval, Promise, URL, URLSearchParams, JSON, Date, Map, Set,
-        CustomEvent, Event,
+        CustomEvent, Event, crypto,
         localStorage: storage({ ...local, ...(persisted ? { 'manifest:auth:state': JSON.stringify(persisted) } : {}) }),
         sessionStorage: storage(sess),
         location: { href: `https://app.test/${search}`, search, pathname: '/', origin: 'https://app.test', hash: '' },
