@@ -51,7 +51,8 @@ identity, no passkey, and at least one session, all of them anonymous. If any ch
 with no session left (logged out, or expired) is therefore never collected. All checks
 need only `users.read`. `commit` rechecks all but the sessions: a guest that has gained a
 sign-in of its own keeps its teams, and nothing moves; if the check itself fails, the new
-account joins the teams and the guest is left in place.
+account joins the teams and the guest is left in place. GC won't collect that guest, since its
+session has ended; delete it by hand.
 
 ## Deploy
 
@@ -88,7 +89,8 @@ account joins the teams and the guest is left in place.
    `/gc` with `x-appwrite-trigger: schedule`; no key needed.
    Each run stops after `GUEST_GC_BUDGET_SECONDS` and starts at a random point in the user
    list, so a large project is covered over several runs. Keep the budget below the function
-   timeout (default 15s), and raise both together.
+   timeout (default 15s), and raise both together. Ten seconds collects very roughly 70
+  guests, depending on server speed.
 
 ## Client wiring
 

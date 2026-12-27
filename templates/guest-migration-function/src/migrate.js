@@ -28,6 +28,7 @@ export async function prepare({ users, listPasskeys, getVersion, callerId, secre
 // (guest no longer a member) are skipped, so a retry is safe.
 // The guest is rechecked first: if it has since gained a sign-in of its own, nothing
 // is touched; if that can't be told, the caller joins the teams and the guest stays.
+// A team that can't be read also keeps the guest, which may be its only member.
 export async function commit({ users, listPasskeys, getVersion, teams: teamsSvc, callerId, ticket, secret, deleteGuest = true, log = () => {} }) {
     const payload = verifyTicket(ticket, secret)
     if (!payload) return { ok: false, status: 401, error: 'invalid or expired ticket' }
@@ -45,10 +46,14 @@ export async function commit({ users, listPasskeys, getVersion, teams: teamsSvc,
     if (!check.anonymous && !check.failed) return { ok: false, status: 409, error: 'guest account is no longer anonymous' }
 
     const migrated = []
+    let incomplete = false
     for (const { teamId, roles } of payload.teams) {
         let members
         try { members = await allMemberships(q => teamsSvc.listMemberships(teamId, q)) }
-        catch { continue } // team gone — nothing to migrate
+        catch (e) {
+            if (e?.type !== 'team_not_found') { incomplete = true; log(`commit: keeping guest: team ${teamId}: ${describe(e)}`) }
+            continue
+        }
         const guestMembership = members.find(m => m.userId === payload.guestId)
         if (!guestMembership) continue // already migrated / removed — idempotent
         if (!members.some(m => m.userId === callerId)) {
@@ -59,7 +64,7 @@ export async function commit({ users, listPasskeys, getVersion, teams: teamsSvc,
     }
 
     let guestDeleted = false
-    if (deleteGuest && check.anonymous) {
+    if (deleteGuest && check.anonymous && !incomplete) {
         try { await users.delete(payload.guestId); guestDeleted = true } catch (e) {
             if (e?.type !== 'user_not_found') log(`commit: guest delete failed: ${describe(e)}`)
         }
