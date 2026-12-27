@@ -210,6 +210,12 @@ describe('gc bounds', () => {
         expect(p.deleted.users).toEqual([])
     })
 
+    it('falls back to 30 days on an unreadable cooldown', async () => {
+        const p = project({ list: [user('u1', { accessedAt: new Date(Date.now() - 10 * 86400000).toISOString() })] })
+        await p.run({ cooldownDays: NaN })
+        expect(p.deleted.users).toEqual([])
+    })
+
     it('logs a failed delete, but not an already deleted user', async () => {
         const failed = project({ errors: { delete: fail('general_server_error') } })
         await failed.run()

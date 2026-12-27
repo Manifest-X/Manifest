@@ -11,8 +11,8 @@ const COUNT_CAP = 5000 // Appwrite's `total` stops here
 
 export async function gc({ users, teams: teamsSvc, listPasskeys, getVersion, cooldownDays = 30, max = 500, budgetMs = 10000, random = Math.random, log = () => {} }) {
     // accessedAt moves at most daily
-    const days = cooldownDays >= 2 ? cooldownDays : 2
-    if (days !== cooldownDays) log(`gc: cooldown raised to ${days}d`)
+    const days = Number.isFinite(cooldownDays) ? Math.max(cooldownDays, 2) : 30
+    if (days !== cooldownDays) log(`gc: cooldown ${cooldownDays} not usable, using ${days}d`)
     const cutoff = new Date(Date.now() - days * 86400000).toISOString()
     const deadline = Date.now() + (budgetMs > 0 ? budgetMs : 10000)
     const expired = () => Date.now() >= deadline
