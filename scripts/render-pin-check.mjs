@@ -5,7 +5,7 @@
  *   render:  after releasing mnfst-render; warns only
  */
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { RENDER_VERSION } from '../packages/publish/manifest.publish.mjs';
 
@@ -33,6 +33,6 @@ function main(mode) {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  try { main(process.argv[2]); } catch (e) { console.error(`render-pin-check: ${e.message}`); process.exit(1); }
+if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {
+  try { main(process.argv[2]); } catch (e) { console.log(`::error title=mnfst-publish render pin::${e.message.trim().split('\n')[0]}`); process.exit(1); }
 }

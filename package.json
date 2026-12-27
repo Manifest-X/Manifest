@@ -41,7 +41,7 @@
         "release:export": "npm test && node scripts/release-bump.mjs packages/export && cd packages/export && npm publish --auth-type=web",
         "release:starter": "npm test && node scripts/release-bump.mjs packages/create-starter && cd packages/create-starter && npm publish --auth-type=web",
         "release:publish": "npm test && node scripts/render-pin-check.mjs publish && node scripts/release-bump.mjs packages/publish && cd packages/publish && npm publish --auth-type=web",
-        "release:all": "npm run release:run && npm run release:render && npm run release:types && npm run release:test && npm run release:export && npm run release:starter && npm run release:publish && npm run release:docs && npm run release",
+        "release:all": "npm run release:run && npm run release:publish && npm run release:render && npm run release:types && npm run release:test && npm run release:export && npm run release:starter && npm run release:docs && npm run release",
         "prepublishOnly": "npm run build",
         "test": "vitest run",
         "test:e2e": "node tests/e2e/payments.e2e.mjs",
