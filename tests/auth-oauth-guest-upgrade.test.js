@@ -1,0 +1,200 @@
+/**
+ * A guest returning from OAuth with guestUpgrade, against a mock of Appwrite's token flow
+ * (sessions/oauth2/redirect, sessions/token). 2.7.5 and 2.8.2 keep the guest session, so
+ * createSession is refused until it ends; 1.8.0 deletes the guest session itself.
+ */
+import { describe, it, expect } from 'vitest'
+import { boot, until, sleep } from './helpers/auth-boot-harness.js'
+
+const asGuest = { isAuthenticated: true, isAnonymous: true, user: { $id: 'guest1' } }
+const fail = (message, code, type) => Object.assign(new Error(message), { code, type })
+const REFUSED = { message: 'A user with the same id, email, or phone already exists in this project.', type: 'user_already_exists', code: 409 }
+
+function server(version, { failing = {} } = {}) {
+    const users = { guest1: { $id: 'guest1' }, other1: { $id: 'other1', email: 'o@x.test' } }
+    const teams = { t1: 'guest1' }
+    const log = []
+    let session = { $id: 'sG', provider: 'anonymous', userId: 'guest1' }
+    let token = null
+    let n = 0
+
+    // The provider's redirect. seesGuest: whether Appwrite received the guest's session with it
+    const redirect = ({ seesGuest = true } = {}) => {
+        const userId = seesGuest ? 'guest1' : 'other1'
+        if (seesGuest) Object.assign(users.guest1, { email: 'g@x.test', name: 'G' })
+        if (seesGuest && version === '1.8.0') session = null
+        token = { userId, secret: `S${++n}` }
+        return `?userId=${userId}&secret=${token.secret}${version === '2.8.2' ? '&tokenId=tok1' : ''}`
+    }
+    const respond = (name, args) => {
+        const queued = failing[name]?.shift()
+        if (/createSession|deleteSession/.test(name)) log.push(name.slice(8))
+        if (queued) return queued
+        if (name === 'account.get') return session ? users[session.userId] : fail('User (role: guests) missing scope (account)', 401, 'general_unauthorized_scope')
+        if (name === 'account.listSessions') return { sessions: session ? [{ ...session, current: true }] : [] }
+        if (name === 'account.getSession') return session
+        if (name === 'account.deleteSession') { session = null; return {} }
+        if (name === 'account.createSession') {
+            if (session) return fail('Creation of a session is prohibited when a session is active.', 401, 'user_session_already_exists')
+            if (!token || token.userId !== args[0] || token.secret !== args[1]) return fail('Invalid token passed in the request.', 401, 'user_invalid_token')
+            token = null
+            session = { $id: 'sO', provider: version === '1.8.0' ? 'oauth2' : 'google', userId: args[0] }
+            return session
+        }
+        return {}
+    }
+    // templates/guest-migration-function
+    const migrate = async (id, body, async_, path) => {
+        log.push(path)
+        let out = { ok: false }
+        if (path === '/prepare' && session?.provider === 'anonymous') out = { ok: true, ticket: `T:${session.userId}` }
+        if (path === '/commit' && session) {
+            const from = JSON.parse(body).ticket.slice(2)
+            for (const t in teams) if (teams[t] === from) teams[t] = session.userId
+            out = { ok: true }
+        }
+        return { responseBody: JSON.stringify(out) }
+    }
+    return { redirect, respond, migrate, teams, log, current: () => session, signIn: s => { session = s } }
+}
+
+function page(srv, { search = '', cfg = {}, persisted = asGuest, flag = true } = {}) {
+    const p = boot({
+        cfg: { teams: false, oauth: true, guestManual: true, guestUpgrade: true, ...cfg },
+        persisted, search,
+        local: { 'manifest:oauth:provider': 'google' },
+        sess: flag ? { 'manifest:oauth:redirect': 'true' } : {},
+        responder: (name, arg, entry) => srv.respond(name, entry.args),
+    })
+    p.fake.appwrite.functions = { createExecution: srv.migrate }
+    p.urls = []
+    p.window.history.replaceState = (state, title, url) => p.urls.push(url)
+    p.cleared = []
+    p.window.addEventListener('manifest:auth:session-cleared', e => p.cleared.push(e.detail?.reason))
+    return p
+}
+const saved = p => JSON.parse(p.window.localStorage.getItem('manifest:auth:state'))
+const loggedIn = p => until(() => p.events.some(e => e.type === 'login'))
+async function reload(srv, p) {
+    const again = page(srv, { persisted: saved(p), flag: false })
+    await until(() => again.events.some(e => e.type === 'initialized'))
+    return again
+}
+
+describe.each(['1.8.0', '2.7.5', '2.8.2'])('guest returns from OAuth, Appwrite %s', version => {
+    it('upgraded in place: signed in as the same account, and still after a reload', async () => {
+        const srv = server(version)
+        const p = page(srv, { search: srv.redirect(), cfg: { guestMigrationFunctionId: 'fn' } })
+        await loggedIn(p)
+        expect(p.store).toMatchObject({ isAuthenticated: true, isAnonymous: false, error: null })
+        expect(p.store.user).toMatchObject({ $id: 'guest1', email: 'g@x.test' })
+        expect(p.store.getMethod()).toBe('oauth')
+        expect(srv.log).toEqual(version === '1.8.0' ? ['createSession'] : ['deleteSession', 'createSession'])
+        expect(p.urls).toEqual(['https://app.test/'])
+
+        const again = await reload(srv, p)
+        expect(again.store).toMatchObject({ isAuthenticated: true, isAnonymous: false })
+        expect(again.store.user.$id).toBe('guest1')
+    })
+
+    it.each([[true, 'other1'], [false, 'guest1']])('another account returned, guestMigration %s: really signed in as it', async (migration, owner) => {
+        const srv = server(version)
+        const p = page(srv, { search: srv.redirect({ seesGuest: false }), cfg: { guestMigrationFunctionId: migration ? 'fn' : null } })
+        await loggedIn(p)
+        expect(p.store).toMatchObject({ isAuthenticated: true, isAnonymous: false, error: null })
+        expect(p.store.user.$id).toBe('other1')
+        expect(srv.current().userId).toBe('other1')
+        expect(srv.teams.t1).toBe(owner)
+        expect(srv.log).toEqual(migration ? ['/prepare', 'deleteSession', 'createSession', '/commit'] : ['deleteSession', 'createSession'])
+        expect((await reload(srv, p)).store.user.$id).toBe('other1')
+    })
+
+    it('refused: the error shows, the url is clean and the guest stays', async () => {
+        const srv = server(version)
+        const p = page(srv, { search: `?keep=1&error=${encodeURIComponent(JSON.stringify(REFUSED))}` })
+        await until(() => p.store.error)
+        await sleep(30)
+        expect(p.store.error).toBe(REFUSED.message)
+        expect(p.store).toMatchObject({ isAuthenticated: true, isAnonymous: true, inProgress: false })
+        expect(p.store.user.$id).toBe('guest1')
+        expect(p.urls).toEqual(['https://app.test/?keep=1'])
+        expect(p.window.sessionStorage.getItem('manifest:oauth:redirect')).toBe(null)
+        expect(srv.log).toEqual([])
+        expect(p.events.some(e => e.type === 'login')).toBe(false)
+    })
+})
+
+describe('OAuth sign-in that fails after the redirect', () => {
+    const unreachable = () => new TypeError('Failed to fetch')
+
+    it('a passing outage is retried', async () => {
+        const srv = server('2.8.2', { failing: { 'account.createSession': [unreachable()] } })
+        const p = page(srv, { search: srv.redirect() })
+        await loggedIn(p)
+        expect(p.store.user.$id).toBe('guest1')
+        expect(p.store.isAnonymous).toBe(false)
+        expect(srv.log).toEqual(['deleteSession', 'createSession', 'createSession'])
+    })
+
+    it('guest session ended, token spent: signed out with an error, not half signed in', async () => {
+        const srv = server('2.8.2')
+        const p = page(srv, { search: srv.redirect().replace(/secret=\w+/, 'secret=bad') })
+        await until(() => p.cleared.length)
+        expect(p.cleared).toEqual(['oauth-failed'])
+        expect(p.store).toMatchObject({ isAuthenticated: false, isAnonymous: false, user: null, session: null })
+        expect(p.store.error).toMatch(/Invalid token/)
+        expect(saved(p).isAuthenticated).toBe(false)
+        expect(p.events.some(e => e.type === 'login')).toBe(false)
+    })
+
+    it('guest session could not be ended: still a guest, with an error', async () => {
+        const srv = server('2.8.2', { failing: { 'account.deleteSession': [fail('Server Error', 500, 'general_unknown')] } })
+        const p = page(srv, { search: srv.redirect({ seesGuest: false }) })
+        await until(() => p.store.error)
+        expect(p.store).toMatchObject({ isAuthenticated: true, isAnonymous: true })
+        expect(p.store.user.$id).toBe('guest1')
+        expect(p.cleared).toEqual([])
+        expect(p.events.some(e => e.type === 'login')).toBe(false)
+    })
+})
+
+describe('OAuth return while signed in to an account', () => {
+    const signedIn = { isAuthenticated: true, isAnonymous: false, user: { $id: 'guest1' } }
+    const start = (options) => {
+        const srv = server('2.8.2')
+        const search = srv.redirect(options)
+        srv.signIn({ $id: 'sE', provider: 'email', userId: 'guest1' })
+        return { srv, p: page(srv, { search, persisted: signedIn }) }
+    }
+
+    it('provider linked to it: stays signed in', async () => {
+        const { p, srv } = start()
+        await loggedIn(p)
+        expect(p.store.user.$id).toBe('guest1')
+        expect(p.store.error).toBe(null)
+        expect(srv.log).toEqual(['createSession'])
+    })
+
+    it('another account returned: an error, and the session is kept', async () => {
+        const { p, srv } = start({ seesGuest: false })
+        await until(() => p.store.error)
+        expect(p.store).toMatchObject({ isAuthenticated: true, isAnonymous: false })
+        expect(p.store.user.$id).toBe('guest1')
+        expect(srv.current().$id).toBe('sE')
+        expect(p.events.some(e => e.type === 'login')).toBe(false)
+    })
+})
+
+describe('an `error` param that is not an OAuth refusal', () => {
+    it.each([
+        ['no sign-in was started here', JSON.stringify(REFUSED), false],
+        ['the param is the app\'s own', 'not_found', true],
+    ])('%s: left alone', async (what, error, flag) => {
+        const p = page(server('2.8.2'), { search: `?error=${encodeURIComponent(error)}`, flag })
+        await until(() => p.events.some(e => e.type === 'initialized'))
+        await sleep(250)
+        expect(p.store.error).toBe(null)
+        expect(p.urls).toEqual([])
+        expect(p.window.sessionStorage.getItem('manifest:oauth:redirect')).toBe(null)
+    })
+})

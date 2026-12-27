@@ -9,6 +9,16 @@ function initializeCallbacks() {
         return;
     }
 
+    // Appwrite reports a refused OAuth sign-in as JSON in `error`; any other `error` param is the app's own
+    function parseOAuthError(raw) {
+        try {
+            const error = JSON.parse(raw);
+            return error && typeof error.type === 'string' && typeof error.message === 'string' ? error : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
     // Check for callback in URL or sessionStorage
     function detectCallback() {
         const fullUrl = window.location.href;
@@ -24,13 +34,14 @@ function initializeCallbacks() {
         // been forgotten.
         try { sessionStorage.removeItem('manifest:magic-link:callback'); } catch (e) {}
 
-        // An abandoned OAuth attempt must not vouch for a later link
-        if (!userId || !secret) {
-            try { sessionStorage.removeItem('manifest:oauth:redirect'); } catch (e) {}
-        }
-
         // Check OAuth redirect flag
         const isOAuthCallback = sessionStorage.getItem('manifest:oauth:redirect') === 'true';
+        const oauthError = isOAuthCallback && !(userId && secret) ? parseOAuthError(urlParams.get('error')) : null;
+
+        // An abandoned OAuth attempt must not vouch for a later link
+        if ((!userId || !secret) && !oauthError) {
+            try { sessionStorage.removeItem('manifest:oauth:redirect'); } catch (e) {}
+        }
 
         // Check for team invitation (teamId and membershipId in URL)
         const teamId = urlParams.get('teamId');
@@ -45,6 +56,7 @@ function initializeCallbacks() {
             teamId: teamId,
             membershipId: membershipId,
             isOAuth: isOAuthCallback,
+            oauthError: oauthError,
             isTeamInvite: isTeamInvite,
             hasCallback: !!userId && !!secret,
             hasExpired: !!expire && !userId && !secret
@@ -54,9 +66,9 @@ function initializeCallbacks() {
     }
 
     // Clean up URL parameters
-    function cleanupUrl() {
+    function cleanupUrl(extraParams = []) {
         const url = new URL(window.location.href);
-        const paramsToRemove = ['userId', 'secret', 'tokenId', 'expire', 'project', 'teamId', 'membershipId'];
+        const paramsToRemove = ['userId', 'secret', 'tokenId', 'expire', 'project', 'teamId', 'membershipId', ...extraParams];
         paramsToRemove.forEach(param => {
             while (url.searchParams.has(param)) {
                 url.searchParams.delete(param);
@@ -76,7 +88,15 @@ function initializeCallbacks() {
         const appwrite = store._appwrite;
 
         // Clean up URL immediately
-        cleanupUrl();
+        cleanupUrl(callbackInfo.oauthError ? ['error'] : []);
+
+        // Handle refused OAuth sign-in
+        if (callbackInfo.oauthError) {
+            window.dispatchEvent(new CustomEvent('manifest:auth:callback:oauth-refused', {
+                detail: callbackInfo
+            }));
+            return { handled: true, type: 'oauth-refused' };
+        }
 
         // Handle expired magic link
         if (callbackInfo.hasExpired) {

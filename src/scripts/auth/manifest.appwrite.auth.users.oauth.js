@@ -1,5 +1,18 @@
 /* Auth OAuth */
 
+// Repeats a call while Appwrite is unreachable or failing; a refusal is final
+async function retryOAuthCall(call, delays = [500, 1500]) {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return await call();
+        } catch (error) {
+            const status = error?.code || error?.statusCode || 0;
+            if ((status && status < 500) || attempt >= delays.length) throw error;
+            await new Promise(r => setTimeout(r, delays[attempt]));
+        }
+    }
+}
+
 // Add OAuth methods to auth store
 function initializeOAuth() {
     if (typeof Alpine === 'undefined') {
@@ -164,7 +177,6 @@ function handleOAuthCallbacks() {
         }
 
         // OAuth uses userId/secret just like magic links - create session manually
-        // The "prohibited" error means session already exists, so try to fetch user first
         if (!store._appwrite) {
             store._appwrite = await window.ManifestAppwriteAuthConfig.getAppwriteClient();
         }
@@ -179,68 +191,69 @@ function handleOAuthCallbacks() {
         store.magicLinkExpired = false;
         store.magicLinkSent = false;
 
+        const account = store._appwrite.account;
+        const guestId = store.isAnonymous ? store.user?.$id : null;
+        let guestEnded = false;
+
         try {
             const appwriteConfig = await window.ManifestAppwriteAuthConfig.getAppwriteConfig();
-            const upgradingGuest = !!(appwriteConfig?.guestUpgrade && store.isAnonymous);
-            // A guest being replaced (not upgraded) by a different account — its team
-            // state must be cleared before loading the new user's teams.
-            const replacingGuest = store.isAnonymous && !upgradingGuest;
 
-            // Delete the existing anonymous session first — UNLESS we're upgrading the
-            // guest in place, in which case Appwrite linked the OAuth identity to that
-            // account and the "prohibited" branch below reuses the upgraded session.
-            if (store.session && store.isAnonymous && !upgradingGuest) {
+            // Appwrite signed in another account instead of linking the guest: carry the teams over, as for OTP
+            let migrationTicket = null;
+            if (guestId && guestId !== callbackInfo.userId && appwriteConfig?.guestUpgrade
+                && appwriteConfig.guestMigrationFunctionId && store._callGuestMigration) {
+                const prep = await store._callGuestMigration('/prepare', {});
+                if (prep?.ok && prep.ticket) migrationTicket = prep.ticket;
+            }
+
+            // Appwrite refuses createSession while a session is active, even for the guest's own upgraded account
+            if (store.session && store.isAnonymous) {
                 try {
                     await store._beforeSessionEnd?.();
-                    await store._appwrite.account.deleteSession(store.session.$id);
+                    await account.deleteSession(store.session.$id);
+                    guestEnded = true;
                 } catch (deleteError) {
-                    // Could not delete anonymous session
+                    const status = deleteError?.code || deleteError?.statusCode;
+                    guestEnded = status === 401 || status === 404;
                 }
             }
 
-            // Try to create session from OAuth credentials
+            let session;
+            let user;
             try {
-                const session = await store._appwrite.account.createSession(callbackInfo.userId, callbackInfo.secret);
-                store.session = session;
-                store.user = await store._appwrite.account.get();
-                store.isAuthenticated = true;
-                store.isAnonymous = false;
-                store.magicLinkSent = false;
-                store.magicLinkExpired = false;
-                store.error = null;
+                session = await retryOAuthCall(() => account.createSession(callbackInfo.userId, callbackInfo.secret));
+                user = await retryOAuthCall(() => account.get());
             } catch (createError) {
-                // If "prohibited" error, session already exists - just fetch user
-                const isProhibited = createError.message?.includes('prohibited');
-                if (isProhibited) {
-                    store.user = await store._appwrite.account.get();
-                    try {
-                        const sessionsResponse = await store._appwrite.account.listSessions();
-                        const allSessions = sessionsResponse.sessions || [];
-                        const oauthSession = allSessions.find(s => s.provider !== 'anonymous' && s.provider !== 'magic-url') || allSessions.find(s => s.current === true);
-                        if (oauthSession) {
-                            store.session = oauthSession;
-                        } else if (allSessions.length > 0) {
-                            store.session = allSessions[0];
-                        } else {
-                            store.session = await store._appwrite.account.getSession('current');
-                        }
-                    } catch (sessionError) {
-                        console.warn('[Manifest Appwrite Auth] Could not get session info:', sessionError);
-                    }
+                if (createError.type !== 'user_session_already_exists' && !createError.message?.includes('prohibited')) throw createError;
+                // A session is active: signed in only if it belongs to the returned account
+                user = await account.get();
+                const active = (await account.listSessions()).sessions || [];
+                session = active.find(s => s.current === true) || active[0];
+                if (!session) throw createError;
+                if (session.provider === 'anonymous' || user.$id !== callbackInfo.userId) {
+                    store.user = user;
+                    store.session = session;
                     store.isAuthenticated = true;
-                    store.isAnonymous = false;
-                    store.magicLinkSent = false;
-                    store.magicLinkExpired = false;
-                    store.error = null;
-                } else {
+                    store.isAnonymous = session.provider === 'anonymous';
+                    guestEnded = false;
                     throw createError;
                 }
             }
+            store.session = session;
+            store.user = user;
+            store.isAuthenticated = true;
+            store.isAnonymous = false;
+            store.magicLinkSent = false;
+            store.magicLinkExpired = false;
+            store.error = null;
 
-            // Replacing a guest with a different account: drop the guest's stale team
-            // state so listTeams doesn't query teams the new user can't access.
-            if (replacingGuest && store._resetTeamsState) {
+            // Team requests and realtime of the ended guest session are void, upgraded or not
+            if (guestId && store._resetTeamsState) {
                 store._resetTeamsState();
+            }
+
+            if (migrationTicket) {
+                await store._callGuestMigration('/commit', { ticket: migrationTicket });
             }
 
             // Sync state
@@ -263,15 +276,40 @@ function handleOAuthCallbacks() {
             }));
         } catch (error) {
             store.error = error.message;
-            store.isAuthenticated = false;
-            store.isAnonymous = false;
+
+            // Guest session is gone though sign-in failed. An upgraded guest gets its account back by signing in again
+            if (guestEnded) {
+                store._clearIdentity();
+                store._resetTeamsState?.();
+            } else if (!store.session) {
+                store._clearIdentity();
+            }
 
             // Sync state
             if (store._syncStateToStorage) {
                 store._syncStateToStorage(store);
             }
+
+            if (guestEnded) {
+                window.dispatchEvent(new CustomEvent('manifest:auth:session-cleared', {
+                    detail: { reason: 'oauth-failed' }
+                }));
+            }
         } finally {
             store.inProgress = false;
+        }
+    });
+
+    // Refused by Appwrite or the provider: the current session, guest or not, is untouched
+    window.addEventListener('manifest:auth:callback:oauth-refused', (event) => {
+        const store = Alpine.store('auth');
+        if (!store) return;
+
+        sessionStorage.removeItem('manifest:oauth:redirect');
+        store.error = event.detail.oauthError.message;
+        store.inProgress = false;
+        if (store._syncStateToStorage) {
+            store._syncStateToStorage(store);
         }
     });
 }

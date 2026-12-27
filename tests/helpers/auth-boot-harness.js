@@ -87,8 +87,8 @@ function storage(initial = {}) {
 // alpineInitAfter: page still loading, Alpine loads after this script; DOMContentLoaded fires first and
 // alpine:init that many ms later (the early entry into auth main)
 // data: also load the Appwrite data module (its auth pre-flight shares the fake's account.get)
-export function boot({ cfg, responder, persisted = null, search = '', realtime = false, alpineInitAfter = null, data = false, local = {}, onAlpineInit = null }) {
-    // local: extra localStorage entries; onAlpineInit(store): runs in alpine:init right after the store registers
+export function boot({ cfg, responder, persisted = null, search = '', realtime = false, alpineInitAfter = null, data = false, local = {}, onAlpineInit = null, sess = {} }) {
+    // local / sess: extra localStorage / sessionStorage entries; onAlpineInit(store): runs in alpine:init right after the store registers
     const fake = fakeAppwrite(responder)
     if (realtime) fake.enableRealtime()
     const target = new EventTarget()
@@ -101,7 +101,7 @@ export function boot({ cfg, responder, persisted = null, search = '', realtime =
         setTimeout, clearTimeout, setInterval, clearInterval, Promise, URL, URLSearchParams, JSON, Date, Map, Set,
         CustomEvent, Event,
         localStorage: storage({ ...local, ...(persisted ? { 'manifest:auth:state': JSON.stringify(persisted) } : {}) }),
-        sessionStorage: storage(),
+        sessionStorage: storage(sess),
         location: { href: `https://app.test/${search}`, search, pathname: '/', origin: 'https://app.test', hash: '' },
         history: { replaceState() {} },
         addEventListener: target.addEventListener.bind(target),

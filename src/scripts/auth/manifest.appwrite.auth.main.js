@@ -54,7 +54,7 @@ async function initializeAppwriteAuthPlugin() {
                 }
 
                 // Process callbacks after store is initialized
-                if (callbacks && (callbackInfo.hasCallback || callbackInfo.hasExpired)) {
+                if (callbacks && (callbackInfo.hasCallback || callbackInfo.hasExpired || callbackInfo.oauthError)) {
                     callbacks.process(callbackInfo);
                 }
 

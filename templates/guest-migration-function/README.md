@@ -8,8 +8,9 @@ in your own project.
 
 Appwrite **cannot convert an anonymous account via magic link, OTP or passkey** — a
 guest who signs in that way becomes a *different* user, so their teams (owned by the
-anonymous account) are orphaned. (OAuth is separate: the Manifest auth plugin uses
-`auth.guestUpgrade` for it and never calls this function.)
+anonymous account) are orphaned. (OAuth is separate: with `auth.guestUpgrade` the
+guest's own account is upgraded. The Manifest auth plugin calls this function for OAuth
+only when Appwrite signs in a different account instead.)
 
 Reassigning a team from one user to another is privileged (server API key only),
 so it lives here. The mechanic is the one validated against a live project: add the
@@ -86,7 +87,8 @@ Point the auth plugin at this function in `manifest.json`:
 ```
 With that set, after a guest signs in by email or phone OTP, passkey or magic link, the
 plugin redeems the ticket and the guest's teams follow them. A magic link carries teams
-only when it is opened in the browser that requested it. No markup changes.
+only when it is opened in the browser that requested it. With `guestUpgrade` on, an OAuth
+sign-in that comes back as a different account carries them too. No markup changes.
 
 > `guestMigration` is the counterpart to `guestUpgrade`: `guestUpgrade` keeps the guest's
 > account in place (OAuth only); `guestMigration` reassigns the guest's teams to the
