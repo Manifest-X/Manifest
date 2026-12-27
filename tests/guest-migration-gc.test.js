@@ -251,6 +251,17 @@ describe('commit rechecks the guest', () => {
         expect([p.joined, p.left, p.deleted.users]).toEqual([[], [], []])
     })
 
+    it('keeps the guest when a team cannot be read, unless the team is gone', async () => {
+        const errors = {}
+        const p = project({ errors })
+        const { ticket } = await p.ticket()
+        errors.members = fail('general_unknown')
+        expect(await p.redeem(ticket)).toMatchObject({ ok: true, migrated: [], guestDeleted: false })
+        expect(p.deleted.users).toEqual([])
+        errors.members = fail('team_not_found')
+        expect(await p.redeem(ticket)).toMatchObject({ ok: true, guestDeleted: true })
+    })
+
     it('when the recheck fails, joins the teams and leaves the guest', async () => {
         const { p, result } = await ticketed(s => { s.errors.identities = fail('general_server_error') }, { errors: {} })
         expect(result).toMatchObject({ ok: true, guestDeleted: false })
