@@ -21,6 +21,9 @@ function visit(node, fns, anc = []) {
     anc.pop()
 }
 
+// Language names, each written in its own language, are never translated.
+const ENDONYMS = new Set(Object.values(JSON.parse('{' + (readFileSync(RUN + 'preview-edit.js', 'utf8').match(/var LANGS = \{([^}]*)\}/) || [, ''])[1].replace(/(\w+):/g, '"$1":').replace(/'/g, '"') + '}')))
+
 export function editStrings() {
     const out = new Set()
     const add = (s) => {
@@ -28,7 +31,7 @@ export function editStrings() {
         if (s.length < 2 || !/[A-Za-z]{2}/.test(s)) return
         if (/[\u0000-\u0002]/.test(s)) return
         if (/^[a-z]+\(/.test(s)) return
-        if (/^(English|Deutsch|Español|Français|Português)$/.test(s)) return
+        if (ENDONYMS.has(s)) return
         if (/^[a-z][\w-]*$/.test(s) && !/^(or|and|of|to|on|off|yes|no|none|more|link|copy|cut|paste|bold|italic|undo|redo|close)$/.test(s)) return
         if (/^[\w.-]+\.(html|css|js|json|svg|png|woff2?)$/i.test(s) || /^(https?:|\/\/|\/__|--|#|\.|@|data-|aria-|x-|:)/.test(s)) return
         if (/[{};=<>`\\]|\$\(|=>|\bfunction\b|\bvar\(/.test(s.replace(/\{\d\}/g, ''))) return

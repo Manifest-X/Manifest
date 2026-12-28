@@ -110,7 +110,7 @@ it('keeps the file tidy over repeated changes, and keeps !important and quoted v
 })
 
 it('ignores rules under @media and reads heading rules it did not write as custom', async () => {
-    writeFileSync(path.join(dir, 'manifest.theme.css'), THEME + '\n@media print {\n    body { font-family: serif }\n}\n\nh1 { font-family: var(--font-serif) }\n')
+    writeFileSync(path.join(dir, 'manifest.theme.css'), THEME + '\n@media print {\n    body { font-family: serif }\n}\n\nh1, .title { font-family: var(--font-serif) }\n')
     expect((await theme({})).tags).toEqual({ body: '--font-sans', headings: 'custom', code: null })
 })
 
@@ -124,3 +124,20 @@ it('refuses weight names, renaming the main font, and fonts used outside the the
     } finally { rmSync(path.join(dir, 'extra.css')) }
 })
 
+it('gives one kind of text its own font with a plain selector, and reads it back', async () => {
+    await theme({ op: 'tag', tag: 'headings', role: '--font-serif' })
+    const r = await theme({ op: 'tag', tag: 'h1', role: '--font-mono' })
+    expect(r.status).toBe('written')
+    expect(css()).toContain('    h1 {\n        font-family: var(--font-mono)\n    }\n}\n')
+    expect((await theme({})).tags).toEqual({ body: '--font-sans', headings: '--font-serif', code: null, h1: '--font-mono' })
+    await theme({ op: 'tag', tag: 'h1', role: null })
+    expect(css()).not.toContain('    h1 {')
+    expect((await theme({})).tags.headings).toBe('--font-serif')
+})
+
+it('allows a font named Display even when @font-face uses font-display', async () => {
+    writeFileSync(path.join(dir, 'fonts.css'), '@font-face { font-family: X; src: url(x.woff2); font-display: swap; }\n')
+    expect((await theme({ op: 'addfont', label: 'Display' })).status).toBe('written')
+    writeFileSync(path.join(dir, 'other.css'), '.font-serif-x { } .font-headline { color: red }\n')
+    expect((await theme({ op: 'addfont', label: 'Headline' })).status).toBe('error')
+})

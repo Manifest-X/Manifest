@@ -3499,6 +3499,10 @@ function editLocale(p) {
 // Font roles (--font-<name>) and which role each kind of text uses, as rules in the theme's base layer.
 const FONT_TAGS = { body: [':where(html)', ':host'], headings: [':where(h1, h2, h3, h4, h5, h6)'], code: [':where(code, kbd, samp, pre)'] };
 const TAG_KEYS = { headings: [':where(h1,h2,h3,h4,h5,h6)', 'h1,h2,h3,h4,h5,h6'], code: [':where(code,kbd,samp,pre)', 'code,kbd,samp,pre', ':where(code,samp,pre)', 'code,samp,pre', ':where(code,kbd,samp,pre,tt)'] };
+// One kind of text on its own: a plain type selector, so it outranks the :where() group rules.
+const FONT_ONE = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'blockquote', 'li', 'a', 'button', 'label', 'figcaption', 'small'];
+for (const t of FONT_ONE) { FONT_TAGS[t] = [t]; TAG_KEYS[t] = [t]; }
+const oneRule = (r) => FONT_ONE.includes(r.key);
 const selKey = (s) => s.replace(/\s+/g, '').toLowerCase();
 // Comments blanked to spaces, leaving strings (which may hold "/*") alone.
 function blankCss(css) {
@@ -3552,9 +3556,10 @@ function tagFonts(css) {
     let v = null;
     for (const r of rules) if (isTagRule(r, tag)) { const d = familyDecl(css, r); if (d) v = d.value; }
     // Headings or code styled by a rule the picker doesn't write (h1 alone, say): shown as set in the theme file.
-    if (!v && tag !== 'body') { const re = tag === 'headings' ? /^(:where\()?h[1-6]\b/ : /^(:where\()?(code|kbd|samp|pre)\b/; if (rules.some(r => !/^@/.test(r.sel) && r.anc.every(x => /^@layer\b/.test(x)) && r.sel.split(',').some(x => re.test(x.trim())) && familyDecl(css, r))) v = 'custom'; }
+    if (!v && (tag === 'headings' || tag === 'code')) { const re = tag === 'headings' ? /^(:where\()?h[1-6]\b/ : /^(:where\()?(code|kbd|samp|pre)\b/; if (rules.some(r => !/^@/.test(r.sel) && !oneRule(r) && r.anc.every(x => /^@layer\b/.test(x)) && r.sel.split(',').some(x => re.test(x.trim())) && familyDecl(css, r))) v = 'custom'; }
     const m = v && v.match(/^var\(\s*(--font-[\w-]+)\s*\)$/);
-    out[tag] = m ? m[1] : v ? 'custom' : null;
+    const val = m ? m[1] : v ? 'custom' : null;
+    if (val || !FONT_ONE.includes(tag)) out[tag] = val;
   }
   return out;
 }
@@ -3583,11 +3588,12 @@ function setTagFont(css, tag, role) {
 }
 // Project files outside the theme that use a font role: its font-<name> class or var(--font-<name>).
 function fontUses(name, manifest, theme) {
-  const cls = new RegExp('(^|[\\s"\'`:])' + name.slice(2) + '(?![\\w-])'), v = new RegExp('var\\(\\s*' + name + '\\s*[,)]'), files = [];
+  // A class in markup or scripts; in CSS only as a selector, since font-display (say) is also a property.
+  const cls = new RegExp('(^|[\\s"\'`:])' + name.slice(2) + '(?![\\w-]|\\s*:)'), sel = new RegExp('\\.' + name.slice(2) + '(?![\\w-])'), v = new RegExp('var\\(\\s*' + name + '\\s*[,)]'), files = [];
   for (const f of projectFiles(manifest, /\.(html|css|js|mjs|md|json)$/i)) {
     if (f === theme) continue;
     let t = ''; try { t = readFileSync(f, 'utf8'); } catch { continue; }
-    if (cls.test(t) || v.test(t)) files.push(relative(root, f));
+    if ((/\.css$/i.test(f) ? sel : cls).test(t) || v.test(t)) files.push(relative(root, f));
   }
   return files;
 }
