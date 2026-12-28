@@ -254,7 +254,7 @@ function handleOAuthCallbacks() {
                     // The session is live: signed in with the id alone, the rest follows
                     user = { $id: session.userId || callbackInfo.userId };
                     retryOAuthCall(() => account.get(), [5000, 15000, 60000]).then(full => {
-                        if (store.session?.$id !== session.$id) return;
+                        if (store.session?.$id !== session.$id || full.$id !== user.$id) return;
                         store.user = full;
                         store._syncStateToStorage?.(store);
                     }).catch(() => { });

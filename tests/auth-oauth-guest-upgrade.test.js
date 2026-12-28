@@ -225,7 +225,7 @@ describe('answers lost after the redirect', () => {
         const srv = server('2.8.2')
         const search = srv.redirect({ seesGuest: false })
         const respond = srv.respond
-        let misses = 3
+        let misses = 4 // the refetch asks once at once
         srv.respond = (name, args) => (name === 'account.get' && srv.current()?.provider === 'google' && misses-- > 0 ? lost() : respond(name, args))
         const p = page(srv, { search })
         await until(() => p.events.some(e => e.type === 'login'), 5000)

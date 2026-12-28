@@ -1,6 +1,6 @@
 {
-  "manifest.appwrite.auth.js": "sha384-DK3SifgLVqZ+ml23BPC7hU//YO3EG4qsahiuS6BSZ6+uzK/XyITxoButxoRhCJft",
-  "manifest.appwrite.auth.min.js": "sha384-bLGjbwYi4/TemZGKA63xLi+H+EASUEScPqMJLf5iAcRkHBoSWT+OXFpZuVOH4pPd",
+  "manifest.appwrite.auth.js": "sha384-60WbuRMxDTe6oxatbSquf7VidseKRFzjrWjzBZ4f5zwffzZRC7OkucJ1RqbW/HJF",
+  "manifest.appwrite.auth.min.js": "sha384-T2TFmk+yG7Qpt86czY/y0tfK6+t394Fd72MAo3yo0vnf11OQkishe9m04KDc2NCA",
   "manifest.appwrite.data.js": "sha384-0Zw/SjOxQkvQ8+VaILaOtWAp8JdQtTonOtCjw8flbZcXEPRNhbUvkWfJsNgbdMVU",
   "manifest.appwrite.data.min.js": "sha384-abTYTgxGDsaSAF8rEPy942LcBIgiJaH95gPhg6bJK3xyP27U1FSN9Ev+/8O3XvaL",
   "manifest.appwrite.presences.js": "sha384-O3EedwV2QTzd4YotjvGPsDHbxaGbtRaZuNopC7/Cfoo5uYPo8ZHYkCPCWurXpA2/",
