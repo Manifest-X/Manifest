@@ -764,7 +764,7 @@
     '.lrow .nm{flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis}.lrow .tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--mute);padding-left:4px}' +
     '.lrow button{flex:none;width:22px;height:22px;border-radius:5px;opacity:0;color:var(--mute)}.lrow:hover button,.lrow button.on{opacity:1}' +
     '.lrow.data .nm,.lrow.off .nm,.lrow.off .tx{opacity:.5}.lrow.lifted{opacity:.4}.lrow.into{box-shadow:inset 0 0 0 2px var(--strong)}' +
-    '.ldrop{position:absolute;height:2px;border-radius:1px;background:var(--strong);pointer-events:none}.ldrop[hidden]{display:none}.lmore{padding:6px 8px;color:var(--mute);font-size:12px}' +
+    ':host([data-ldrag]) *{cursor:grabbing!important}.ldrop{position:absolute;height:2px;border-radius:1px;background:var(--strong);pointer-events:none}.ldrop[hidden]{display:none}.lmore{padding:6px 8px;color:var(--mute);font-size:12px}' +
     '.bar{display:flex;align-items:center;gap:2px;padding:4px;border-radius:999px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}' +
     'button{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:999px;color:var(--fg);cursor:pointer}' +
     'button:hover{background:var(--hover);color:var(--strong)}button[aria-pressed=true]{background:var(--on);color:var(--strong)}button:focus-visible{outline:2px solid var(--mute);outline-offset:1px}' +
@@ -2347,56 +2347,71 @@
   barHidden = !!store('hidden'); place();
   var saved = session('mode');
   setMode(!barHidden && (saved != null ? saved : !!store('startInEdit')));
-  layersOn = !!session('layers'); showLayers();
   var notice = session('notice');
   if (notice) { session('notice', null); toast(notice.text || notice); }
 
   // Layers: the page's elements as a tree, beside the page. Hiding is for this preview only.
-  var lopen = new WeakSet(), lrows = [], lframe = 0, lfollow = false, ltime = 0, lpress = null, ldrag = null, ldragged = false, lobs = null, LMAX = 1500;
+  var lopen = new WeakSet(), lrows = [], lframe = 0, lfollow = false, ltime = 0, lpress = null, ldrag = null, ldragged = false, lobs = null, lmouse = false, lfocus = false, LMAX = 1500;
+  // Text (only inline elements inside), drawings and code blocks are single rows.
+  function layerLeaf(n) {
+    if (/^(svg|math)$/i.test(n.tagName) || codeBlock(n)) return true;
+    for (var t = n.firstChild; t; t = t.nextSibling) if (t.nodeType === 3 && /\S/.test(t.data)) return true;
+    for (var c = n.firstElementChild; c; c = c.nextElementSibling) if (!SKIPKID.test(c.tagName) && (!INLINE.test(c.tagName) || /^(A|LABEL)$/.test(c.tagName))) return false;
+    return !!n.firstElementChild;
+  }
   function layerKids(n) {
-    if (!isPage(n) && leafAt(n) === n) return [];
+    if (!isPage(n) && layerLeaf(n)) return [];
     return Array.prototype.filter.call(n.children, function (c) {
-      return !SKIPKID.test(c.tagName) && !c.hasAttribute('data-preview-edit-ui') && (visible(c) || c.hasAttribute('data-preview-edit-hidden') || !!c._manifestComponent);
+      return !SKIPKID.test(c.tagName) && !c.hasAttribute('data-preview-edit-ui') && (visible(c) || !!c._manifestComponent || (c.getClientRects().length > 0 && !!c.closest('[data-preview-edit-hidden]')));
     });
   }
   function toggleLayers(on) {
     layersOn = on; session('layers', on);
     if (on && !mode && !barHidden) setMode(true); else showLayers();
-    if (on && !layers.hidden && !layers.classList.contains('shut')) { var r = ltree.querySelector('[aria-selected=true]') || ltree.querySelector('.lrow'); if (r) r.focus({ preventScroll: true }); }
+    if (on) lfocus = true;
   }
   function showLayers() {
     if (!layers) return;
     var on = layersOn && mode && !barHidden;
     layers.hidden = !on;
-    if (!lobs) lobs = new MutationObserver(function (list) { if (list.some(function (m) { return !mine(m.target); })) queueLayers(false); });
+    if (!lobs) lobs = new MutationObserver(function (list) { if (list.some(layerChange)) queueLayers(false); });
     lobs.disconnect();
     if (!on) { lrows = []; ltree.innerHTML = ''; return; }
     lobs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-locked', 'hidden', 'open', 'style', 'class'] });
     dockLayers(); queueLayers(true);
   }
+  function layerChange(m) {
+    if (mine(m.target)) return false;
+    if (m.type !== 'childList') return true;
+    var el = function (n) { return n.nodeType === 1 && !SKIPKID.test(n.tagName); };
+    return Array.prototype.some.call(m.addedNodes, el) || Array.prototype.some.call(m.removedNodes, el);
+  }
   function dockLayers() {
     layers.classList.toggle('right', pin === 'left');
     layers.classList.toggle('narrow', innerWidth < 900);
-    layers.classList.toggle('shut', !!store('layersShut') && innerWidth >= 900);
+    var shut = !!store('layersShut') && innerWidth >= 900, was = layers.classList.contains('shut');
+    layers.classList.toggle('shut', shut);
+    if (was && !shut) queueLayers(true);
   }
   // At most a few times a second: pages that animate change all the time.
   function queueLayers(follow) {
     if (follow) lfollow = true;
-    if (lframe || ldrag) return;
+    if (lframe || ldrag || layers.classList.contains('shut')) return;
     var wait = Math.max(0, ltime + 250 - Date.now());
-    lframe = setTimeout(function () { lframe = 0; requestAnimationFrame(drawLayers); }, follow ? 0 : wait);
+    lframe = setTimeout(function () { lframe = 0; drawLayers(); }, follow ? 0 : wait);
   }
   function drawLayers() {
     if (!layers || layers.hidden) return;
+    if (lmouse || lpress) { setTimeout(function () { queueLayers(false); }, 150); return; }
     ltime = Date.now();
     if (lfollow && sel) for (var p = sel.parentElement; p && p !== document.documentElement; p = p.parentElement) lopen.add(p);
     var focused = root.activeElement && root.activeElement.closest && root.activeElement.closest('.lrow'), fel = focused && lrows[+focused.dataset.i];
     var html = '', rows = [], more = false;
-    (function walk(el, d) {
+    (function walk(el, d, inherited) {
       if (rows.length >= LMAX) { more = true; return; }
       var kids = layerKids(el), page = isPage(el), open = page || lopen.has(el), i = rows.length;
       rows.push(el);
-      var hidden = el.hasAttribute('data-preview-edit-hidden'), lock = el.hasAttribute('data-locked'), under = !lock && !!lockedRoot(el), data = !page && inData(el);
+      var hidden = el.hasAttribute('data-preview-edit-hidden'), lock = el.hasAttribute('data-locked'), under = !lock && !!lockedRoot(el), data = !page && (inherited || rendered(el));
       var leaf = !kids.length && !page && (el.textContent || el.getAttribute('alt') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
       html += '<div class="lrow' + (data ? ' data' : '') + (hidden ? ' off' : '') + '" role="treeitem" tabindex="-1" data-i="' + i + '" aria-level="' + (d + 1) + '"' + (kids.length && !page ? ' aria-expanded="' + open + '"' : '') + ' aria-selected="' + (el === sel) + '" style="padding-left:' + (4 + d * 14) + 'px"' + (data ? ' title="Shown from data: edit it in the page, not here"' : '') + '>' +
         '<span class="tw"' + (kids.length && !page ? ' data-lact="twist"' : '') + '>' + (kids.length && !page ? svg('chev', 12) : '') + '</span>' +
@@ -2404,14 +2419,15 @@
         (page ? '' : '<button data-lact="hide" class="' + (hidden ? 'on' : '') + '" aria-label="' + (hidden ? 'Show' : 'Hide') + ' in this preview" title="' + (hidden ? 'Show' : 'Hide') + ' in this preview">' + svg(hidden ? 'eyeOff' : 'eye', 13) + '</button>' +
           '<button data-lact="lock" class="' + (lock || under ? 'on' : '') + '"' + (under ? ' disabled' : '') + ' aria-label="' + (lock ? 'Unlock' : 'Lock') + '" title="' + (under ? 'Locked with what\'s around it' : lock ? 'Unlock' : 'Lock') + '">' + svg('lock', 12) + '</button>') +
         '</div>';
-      if (open) kids.forEach(function (k) { walk(k, d + 1); });
-    })(document.body, 0);
+      if (open) kids.forEach(function (k) { walk(k, d + 1, data); });
+    })(document.body, 0, false);
     if (more) html += '<div class="lmore">Showing the first ' + LMAX + '. Collapse some to see more.</div>';
     var top = ltree.scrollTop;
     ltree.innerHTML = html + '<div class="ldrop" hidden></div>';
     ltree.scrollTop = top; lrows = rows;
     if (fel && rows.indexOf(fel) >= 0) { var fr = ltree.querySelector('[data-i="' + rows.indexOf(fel) + '"]'); if (fr) fr.focus({ preventScroll: true }); }
     if (lfollow) { lfollow = false; var sr = ltree.querySelector('[aria-selected=true]'); if (sr) sr.scrollIntoView({ block: 'nearest' }); }
+    if (lfocus && !layers.classList.contains('shut')) { lfocus = false; var f0 = ltree.querySelector('[aria-selected=true]') || ltree.querySelector('.lrow'); if (f0) f0.focus({ preventScroll: true }); }
   }
   function rowEl(n) { var r = n && n.closest && n.closest('.lrow'); return r ? lrows[+r.dataset.i] : null; }
   function pickLayer(el) {
@@ -2427,7 +2443,7 @@
     if (e.key === 'ArrowRight') { if (!isPage(el) && layerKids(el).length && !lopen.has(el)) { lopen.add(el); drawLayers(); } else if (i + 1 < lrows.length && lrows[i + 1].parentElement === el) focusRow(i + 1); return true; }
     if (e.key === 'ArrowLeft') { if (lopen.has(el)) { lopen.delete(el); drawLayers(); } else { var p = el.parentElement, k = lrows.indexOf(p); if (k >= 0) focusRow(k); } return true; }
     if (e.key === 'Enter' && !e.shiftKey) { pickLayer(el); return true; }
-    if (e.key === 'Escape') { toggleLayers(false); return true; }
+    if (e.key === 'Escape' && panel.hidden) { toggleLayers(false); return true; }
     return false;
   }
   // Where a dragged row would land: above, below or inside the row under the pointer.
@@ -2436,6 +2452,11 @@
     if (!t || t === el || el.contains(t)) return null;
     var r = row.getBoundingClientRect(), f = (y - r.top) / r.height, page = isPage(t);
     var where = page ? 'inside' : f < .3 ? 'before' : f > .7 ? 'after' : holds(t) ? 'inside' : f < .5 ? 'before' : 'after';
+    var i = lrows.indexOf(t), next = lrows[i + 1];
+    if (where === 'after' && next && next.parentElement === t) {
+      t = next; where = 'before'; row = ltree.querySelector('[data-i="' + (i + 1) + '"]');
+      if (t === el) return null;
+    }
     if (where === 'inside') {
       var key = t._manifestComponent ? compName(t) : fileKey(t);
       if (!(page || holds(t)) || inData(t) || !(key === fileKey(el) || (el._manifestComponent && key === 'page'))) return null;
@@ -2456,6 +2477,7 @@
     var d = ldrag; ldrag = null; lpress = null;
     document.removeEventListener('mousemove', layerMove, true); document.removeEventListener('mouseup', layerUp, true);
     intoBox.hidden = true;
+    document.documentElement.removeAttribute('data-preview-dragging'); host.removeAttribute('data-ldrag');
     if (!d) return;
     ldragged = true; setTimeout(function () { ldragged = false; }, 0);
     if (drop && d.to) {
@@ -2475,8 +2497,14 @@
       if (lpress.el !== sel) select(lpress.el);
       closePanel(); hideChip(); showGap(null);
       var r = ltree.querySelector('[data-i="' + lrows.indexOf(lpress.el) + '"]'); if (r) r.classList.add('lifted');
+      document.documentElement.setAttribute('data-preview-dragging', ''); host.setAttribute('data-ldrag', '');
     }
-    if (ldrag) { e.preventDefault(); showLayerDrop(layerDrop(e.clientX, e.clientY)); }
+    if (ldrag) {
+      e.preventDefault();
+      var tb = ltree.getBoundingClientRect();
+      if (e.clientY < tb.top + 24) ltree.scrollTop -= 10; else if (e.clientY > tb.bottom - 24) ltree.scrollTop += 10;
+      showLayerDrop(layerDrop(e.clientX, e.clientY));
+    }
   }
   function layerUp(e) { if (ldrag) { e.preventDefault(); e.stopPropagation(); endLayerDrag(true); } else { lpress = null; document.removeEventListener('mousemove', layerMove, true); document.removeEventListener('mouseup', layerUp, true); } }
   function wireLayers() {
@@ -2495,6 +2523,7 @@
     });
     layers.addEventListener('dblclick', function (e) { var el = rowEl(e.target); if (el && !e.target.closest('[data-lact]') && !isPage(el) && layerKids(el).length) { if (lopen.has(el)) lopen.delete(el); else lopen.add(el); drawLayers(); } });
     layers.addEventListener('mousedown', function (e) {
+      lmouse = true;
       if (e.button !== 0 || e.target.closest('[data-lact]')) return;
       var el = rowEl(e.target); if (!el || isPage(el) || lockedRoot(el) || inData(el)) return;
       lpress = { x: e.clientX, y: e.clientY, el: el };
@@ -2503,7 +2532,10 @@
     ltree.addEventListener('mousemove', function (e) { if (ldrag) return; var el = rowEl(e.target); setHover(el && !isPage(el) ? el : null); });
     ltree.addEventListener('mouseleave', function () { if (!ldrag) setHover(null); });
     addEventListener('resize', function () { if (!layers.hidden) dockLayers(); });
+    addEventListener('blur', function () { if (lpress) endLayerDrag(false); });
+    document.addEventListener('mouseup', function () { lmouse = false; }, true);
   }
+  layersOn = !!session('layers'); showLayers();
 
   // Input. Holding Option/Alt flips the mode for one click: use the page while editing, or edit once while previewing.
   function isAlt(e) { return e.key === 'Alt' || e.code === 'AltLeft' || e.code === 'AltRight' || e.keyCode === 18; }
