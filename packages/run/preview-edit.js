@@ -33,7 +33,10 @@
     'html[data-preview-editing] [data-preview-edit-selected=text]{cursor:text!important}' +
     'html[data-preview-dragging],html[data-preview-dragging] *{cursor:grabbing!important;-webkit-user-select:none!important;user-select:none!important}' +
     'html[data-preview-editing] [data-preview-edit-active],html[data-preview-editing] [data-preview-edit-active] *{cursor:text!important}' +
-    '[data-preview-edit-active]{outline:2px solid rgb(var(--preview-edit-line))!important;outline-offset:1px!important;-webkit-user-select:text!important;user-select:text!important}}';
+    '[data-preview-edit-active]{outline:2px solid rgb(var(--preview-edit-line))!important;outline-offset:1px!important;-webkit-user-select:text!important;user-select:text!important}' +
+    '[data-preview-edit-list]{outline:2px solid rgb(var(--preview-edit-line))!important;outline-offset:2px!important}' +
+    '[data-preview-edit-list] li[data-preview-edit-active],[data-preview-edit-list] li[data-preview-edit-selected],[data-preview-edit-list] li[data-preview-edit-hover]{outline:none!important}' +
+    '[data-preview-edit-active] [contenteditable=false]{-webkit-user-select:text;user-select:text}}';
   document.head.insertBefore(css, document.head.firstChild);
 
   // Finding editable text
@@ -62,17 +65,35 @@
   function key(list) { return list.map(function (t) { return t.replace(/\s+/g, ' '); }).join('\u0001'); }
   function leafOk(el) {
     if (!el || el.nodeType !== 1 || el === host || SKIP.test(el.tagName) || el.closest('svg')) return false;
-    var ce = el.closest('[contenteditable]'); if (ce && !(active && ce === active.el)) return false;
-    if (!/\S/.test(el.textContent)) return false;
+    var ce = el.closest('[contenteditable]'); if (ce && !(active && ce === active.el) && !(active && active.el.contains(el) && ce !== el)) return false;
+    var subs = subLists(el);
+    if (!/\S/.test(el.textContent)) return EMPTY_TEXT.test(el.tagName) && !el.querySelector(':not(br)');
     var all = el.querySelectorAll('*');
     for (var i = 0; i < all.length; i++) {
       var k = all[i], tag = k.tagName.toLowerCase();
+      if (subs.length && subs.some(function (u) { return u.contains(k); })) continue;
       if (k.closest('svg') && tag !== 'svg') continue;
       if (tag === 'svg') { if (/\S/.test(k.textContent)) return false; continue; }
       if (tag === 'input' && el.tagName === 'LABEL' && k.parentElement === el) continue;   // a label's words, around its field
       if (!INLINE.test(k.tagName)) return false;
     }
     return true;
+  }
+  var EMPTY_TEXT = /^(P|LI|H[1-6]|BLOCKQUOTE|FIGCAPTION|DT|DD)$/;
+  // The lists a list item ends with: its own words come before them.
+  function subLists(el) {
+    if (!proseItem(el)) return [];
+    var out = [], k = el.lastChild;
+    for (; k; k = k.previousSibling) { if (k.nodeType === 3 && !k.data.trim() || k.nodeType === 8) continue; if (k.nodeType === 1 && /^(UL|OL)$/.test(k.tagName)) out.unshift(k); else break; }
+    return out;
+  }
+  function ownText(el, stop) { var r = document.createRange(); r.setStart(el, 0); r.setEndBefore(stop); return r.toString(); }
+  function outerList(li) { var o = li.parentElement; while (o.parentElement && o.parentElement.tagName === 'LI' && /^(UL|OL)$/.test(o.parentElement.parentElement && o.parentElement.parentElement.tagName)) o = o.parentElement.parentElement; return o; }
+  // A list in running text is framed as a whole while one of its items is selected or edited.
+  function proseItem(el) { return !!el && el.tagName === 'LI' && /^(UL|OL)$/.test(el.parentElement && el.parentElement.tagName) && !el.closest('nav,menu,[role=menu],[role=menubar],[role=navigation],[role=tablist]'); }
+  function listFrame() {
+    document.querySelectorAll('[data-preview-edit-list]').forEach(function (n) { n.removeAttribute('data-preview-edit-list'); });
+    var t = active ? active.el : sel; if (proseItem(t)) outerList(t).setAttribute('data-preview-edit-list', '');
   }
   function leafAt(t) {
     if (!t || t.nodeType !== 1 || t === host) return null;
@@ -230,6 +251,7 @@
     if (pageFrame) pageFrame.hidden = !isPage(el);
     if (el) { setTarget(null); setHover(null); el.setAttribute('data-preview-edit-selected', !isPage(el) && isText(el) ? 'text' : ''); showChip(el); }
     else hideChip();
+    listFrame();
     if (layers && !layers.hidden) queueLayers(true);
   }
 
@@ -252,18 +274,23 @@
     if (calculated(el)) { toast('This text is calculated by the page, not stored anywhere. Ask your AI to change how it\'s made.', true); return; }
     var before = texts(el), k = key(before), same = [];
     document.querySelectorAll(el.tagName).forEach(function (n) { if (key(texts(n)) === k) same.push(n); });
-    var a = active = withScope({ el: el, html: el.innerHTML, before: before, nth: same.indexOf(el), count: same.length, ident: identity(el), shape: shape(el) }, el, same);
+    var a = active = withScope({ el: el, html: el.innerHTML, own: subLists(el).length ? ownText(el, subLists(el)[0]) : null, before: before, nth: same.indexOf(el), count: same.length, ident: identity(el), shape: shape(el) }, el, same);
     setHover(null);
     el.setAttribute('contenteditable', 'true');
     Array.prototype.forEach.call(el.querySelectorAll('input'), function (i) { i.setAttribute('contenteditable', 'false'); });
-    el.setAttribute('data-preview-edit-active', '');
+    subLists(el).forEach(function (u) { u.setAttribute('contenteditable', 'false'); });
+    el.setAttribute('data-preview-edit-active', ''); listFrame();
     el.focus({ preventScroll: x == null });
     var r = null;
     if (x != null) {
       r = document.caretRangeFromPoint ? document.caretRangeFromPoint(x, y) : null;
       if (!r && document.caretPositionFromPoint) { var c = document.caretPositionFromPoint(x, y); if (c) { r = document.createRange(); r.setStart(c.offsetNode, c.offset); } }
     }
-    if (!r || !el.contains(r.startContainer)) { r = document.createRange(); r.selectNodeContents(el); r.collapse(false); }
+    var subs0 = subLists(el), ph = null;
+    // An item with only sub-lists gets a line to type on while it's edited.
+    if (subs0.length && !a.own.trim()) { ph = document.createElement('br'); ph.setAttribute('data-preview-edit-ph', ''); el.insertBefore(ph, subs0[0]); r = null; }
+    if (r && subs0.some(function (u) { return u.contains(r.startContainer); })) r = null;
+    if (!r || !el.contains(r.startContainer)) { r = document.createRange(); if (subs0.length) { r.setStartBefore(ph || subs0[0]); r.collapse(true); } else { r.selectNodeContents(el); r.collapse(false); } }
     var s = getSelection(); s.removeAllRanges(); s.addRange(r);
     if (x == null) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     if (cloudTarget(el)) return;
@@ -281,10 +308,11 @@
   }
   function end() {
     var a = active; active = null; linking = null;
+    Array.prototype.forEach.call(a.el.querySelectorAll('br[data-preview-edit-ph]'), function (b) { b.remove(); });
     var gs = getSelection(); if (gs.rangeCount && a.el.contains(gs.anchorNode)) gs.removeAllRanges();
     a.el.removeAttribute('contenteditable');
-    Array.prototype.forEach.call(a.el.querySelectorAll('input[contenteditable]'), function (i) { i.removeAttribute('contenteditable'); });
-    a.el.removeAttribute('data-preview-edit-active');
+    Array.prototype.forEach.call(a.el.querySelectorAll('input[contenteditable],ul[contenteditable],ol[contenteditable]'), function (i) { i.removeAttribute('contenteditable'); });
+    a.el.removeAttribute('data-preview-edit-active'); listFrame();
     if (toastEl.dataset.sticky) hideToast();
     return a;
   }
@@ -338,7 +366,8 @@
   function commit() {
     var a = end(); tidy(a.el); dropTypedBreaks(a.el, a.html); dropFieldBreaks(a.el, a.html);
     var after = texts(a.el);
-    if (shape(a.el) !== a.shape || !a.before.join('').trim() && after.join('').trim() && !cloudTarget(a.el)) { saveInner(a); return; }
+    var subs = subLists(a.el), filledOwn = a.own != null && subs.length && !a.own.trim() && ownText(a.el, subs[0]).trim();
+    if (shape(a.el) !== a.shape || filledOwn || !a.before.join('').trim() && after.join('').trim() && !cloudTarget(a.el)) { saveInner(a); return; }
     if (after.join('') === a.before.join('')) return;
     if (after.length !== a.before.length) { a.el.innerHTML = a.html; toast('Only text changes can be saved here, not formatting. Your change was undone.', true); return; }
     var fail = function (msg) { a.el.innerHTML = a.html; toast(msg, true); };
@@ -391,8 +420,8 @@
   }
   var ICON_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*:[a-z0-9]+(?:-[a-z0-9]+)*$/;
   function innerMarkup(el) {
-    var out = '';
-    for (var c = el.firstChild; c; c = c.nextSibling) {
+    var out = '', stop = subLists(el)[0] || null;
+    for (var c = el.firstChild; c && c !== stop; c = c.nextSibling) {
       if (c.nodeType === 3) out += c.data.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/ /g, '&nbsp;');
       else if (c.nodeType === 1) {
         if (/^(SPAN|I)$/.test(c.tagName) && ICON_NAME.test(c.getAttribute('x-icon') || '')) {
@@ -570,25 +599,79 @@
     var w = document.createTreeWalker(el, NodeFilter.SHOW_ALL), n, br = null, cut = document.createRange(); cut.setStart(r.startContainer, r.startOffset);
     while ((n = w.nextNode())) { if (n.nodeName === 'BR') { var q = document.createRange(); q.setStartAfter(n); if (q.compareBoundaryPoints(Range.START_TO_START, cut) <= 0) br = n; else break; } }
     var head = document.createRange(); if (br) head.setStartAfter(br); else head.setStart(el, 0); head.setEnd(r.startContainer, r.startOffset);
-    var mk = (head.toString() + typed).match(/^\s*([-*+]|\d{1,3}[.)])$/); if (!mk) return false;
+    var mk = (head.toString() + typed).match(/^\s*([-*+]|\d{1,3}[.)]|[aAiI][.)])$/); if (!mk) return false;
     var nbr = null; w = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT);
     while ((n = w.nextNode())) if (n.nodeName === 'BR') { var q2 = document.createRange(); q2.setStartBefore(n); if (q2.compareBoundaryPoints(Range.START_TO_START, cut) >= 0) { nbr = n; break; } }
     var start = [el, 0], last = [el, el.childNodes.length], pos = function (node, after) { var p = node.parentNode, i = Array.prototype.indexOf.call(p.childNodes, node); return [p, after ? i + 1 : i]; };
     var before = br ? partMarkup(start, pos(br, false)) : '', item = partMarkup([r.startContainer, r.startOffset], nbr ? pos(nbr, false) : last), after = nbr ? partMarkup(pos(nbr, true), last) : '';
     if (before == null || item == null || after == null) return false;
     var blocks = []; if (before) blocks.push({ tag: 'p', inner: before });
-    var num = parseInt(mk[1], 10), list = { tag: /\d/.test(mk[1]) ? 'ol' : 'ul', items: [item] }; if (num > 1) list.start = num;
+    var num = parseInt(mk[1], 10), list = { tag: /[\daAiI]/.test(mk[1]) ? 'ol' : 'ul', items: [item] }; if (num > 1) list.start = num;
+    if (/^[aAiI]/.test(mk[1])) list.type = mk[1][0];
     blocks.push(list);
     if (after) blocks.push({ tag: 'p', inner: after });
     return blocksThen(el, blocks, null, function (sh) { var l = sh.nodes[before ? 1 : 0]; return l && l.firstElementChild; });
   }
   function splitItem() {
     var el = active.el, r = caretAt(); if (!r || !listable(el)) return false;
-    var empty = !el.textContent.trim() && !el.querySelector('[x-icon],img');
-    if (empty && el === el.parentElement.lastElementChild) return blocksThen(el, [], { after: '' }, function (sh) { return sh.para; });
-    var b = partMarkup([el, 0], [r.startContainer, r.startOffset]), a = partMarkup([r.startContainer, r.startOffset], [el, el.childNodes.length]);
+    var stop = subLists(el)[0], endAt = stop ? [el, Array.prototype.indexOf.call(el.childNodes, stop)] : [el, el.childNodes.length];
+    var empty = !(stop ? ownText(el, stop) : el.textContent).trim() && !el.querySelector('[x-icon],img');
+    if (empty) return listMove('outdent');
+    var b = partMarkup([el, 0], [r.startContainer, r.startOffset]), a = partMarkup([r.startContainer, r.startOffset], endAt);
     if (b == null || a == null) return false;
     return blocksThen(el, [{ tag: 'li', inner: b }, { tag: 'li', inner: a }], null, function (sh) { return sh.nodes[1]; });
+  }
+  // Tab and Shift-Tab in a list: the item nests under the one before it, or moves out a level (out of the list, a paragraph).
+  function listMove(op) {
+    var el = active.el; if (!proseItem(el) || !lines(el) || !listable(el)) return false;
+    var list = el.parentElement, outer = outerList(el), prev = el.previousElementSibling;
+    if (op === 'indent' && !(prev && prev.tagName === 'LI')) return true;
+    var inner = innerMarkup(el); if (inner == null) return false;
+    var r = caretAt(), off = r ? charAt(el, r.startContainer, r.startOffset) : 0;
+    var pathOf = function (n) { var p = []; for (; n !== outer; n = n.parentElement) p.unshift(Array.prototype.indexOf.call(n.parentElement.children, n)); return p; };
+    var at = function (n, p) { for (var i = 0; n && i < p.length; i++) n = n.children[p[i]]; return n; };
+    var i = Array.prototype.indexOf.call(list.children, el), pick;
+    if (op === 'indent') { var pp = pathOf(prev); pick = function (ns) { var pv = at(ns[0], pp), sub = pv && pv.lastElementChild; return sub && /^(UL|OL)$/.test(sub.tagName) ? sub.lastElementChild : null; }; }
+    else if (list !== outer) { var lp = pathOf(list.parentElement); pick = function (ns) { var x = at(ns[0], lp); return x && x.nextElementSibling; }; }
+    else pick = function (ns) { return ns[i ? 1 : 0]; };
+    var a = end(), typed = a.el.innerHTML; a.el.innerHTML = a.html;
+    var back = function () {
+      if (!el.isConnected || active) return;
+      begin(el); if (!active || active.el !== el) return;
+      el.innerHTML = typed; var rr = document.createRange(); rr.selectNodeContents(el); rr.collapse(false); var s = getSelection(); s.removeAllRanges(); s.addRange(rr);
+    };
+    var p = structure(op, el, { inner: inner.trim() }, { outer: outer, then: function (shown) {
+      var t = shown && pick(shown.nodes); if (!t || !t.isConnected) return;
+      select(t); begin(t); if (!active) return;
+      var rr = rangeAt(t, off, off); rr.collapse(true); var s = getSelection(); s.removeAllRanges(); s.addRange(rr);
+    } });
+    if (!p || !p.then) back(); else p.then(function (ok) { if (ok === false) back(); });
+    return true;
+  }
+  function caretRect() {
+    var r = caretAt(); if (!r) return null;
+    var rs = r.getClientRects(); if (rs.length) return rs[0];
+    var m = document.createElement('span'); m.textContent = '\u200b'; r.insertNode(m); var b = m.getBoundingClientRect(); var pa = m.parentNode; m.remove(); if (pa) pa.normalize(); return b;
+  }
+  // The text the arrow keys move into from the first or last line: the next item of the same list, or the next text beside it.
+  function hopTo(el, dir) {
+    if (proseItem(el)) {
+      var all = Array.prototype.slice.call(outerList(el).querySelectorAll('li')).filter(function (n) { return leafAt(n) === n; }), i = all.indexOf(el);
+      return all[i + dir] || null;
+    }
+    var n = dir > 0 ? el.nextElementSibling : el.previousElementSibling;
+    return n && leafAt(n) === n && visible(n) && !bound(n) && !calculated(n) && !lockedRoot(n) ? n : null;
+  }
+  function arrowHop(dir) {
+    var el = active.el, next = hopTo(el, dir); if (!next) return false;
+    var c = caretRect(); if (!c) return false;
+    var stop = subLists(el)[0], box = el.getBoundingClientRect(), edge = stop ? stop.getBoundingClientRect().top : box.bottom;
+    var lh = parseFloat(getComputedStyle(el).lineHeight) || c.height || 16;
+    if (dir > 0 ? c.bottom + lh / 2 < edge : c.top - lh / 2 > box.top) return false;
+    var x = c.left; commit();
+    var nb = next.getBoundingClientRect(), ns = subLists(next)[0], nbottom = ns ? ns.getBoundingClientRect().top : nb.bottom;
+    select(next); begin(next, Math.min(Math.max(x, nb.left + 1), nb.right - 1), dir > 0 ? nb.top + Math.min(lh / 2, (nbottom - nb.top) / 2) : nbottom - Math.min(lh / 2, (nbottom - nb.top) / 2));
+    return true;
   }
   // Emoji and Iconify icons, typed into the text where the cursor was. Icons only in text written in the page itself.
   function openIns() {
@@ -1622,6 +1705,18 @@
       };
       go(); domUndo[res.undo] = { back: undo, fwd: function () { go(); unsel(); } };
       return { nodes: nodes, para: para };
+    }
+    if (op === 'indent' || op === 'outdent') {
+      if (res.component || res.region == null || !extra.outer) return false;
+      var old = extra.outer, rt = document.createElement('template'); rt.innerHTML = res.region;
+      var made = Array.prototype.slice.call(rt.content.childNodes), elsOnly = made.filter(function (x) { return x.nodeType === 1; });
+      if (!elsOnly.length || !old.isConnected) return false;
+      var swapIn = function () { made.forEach(function (x) { old.parentNode.insertBefore(x, old); }); old.remove(); };
+      var swapOut = function () { made[0].parentNode.insertBefore(old, made[0]); made.forEach(function (x) { x.remove(); }); };
+      swapIn();
+      if (window.Alpine && Alpine.initTree) elsOnly.forEach(function (x) { if (x.querySelector('[x-icon]')) Alpine.initTree(x); });
+      domUndo[res.undo] = { back: function () { swapOut(); select(el); }, fwd: function () { swapIn(); unsel(); } };
+      return { nodes: elsOnly };
     }
     if (op === 'delete' || op === 'cut') {
       var at = els.map(function (n) { return [n.parentNode, n.nextSibling]; });
@@ -3047,6 +3142,9 @@
         if (active.el.tagName === 'LI' && !e.shiftKey && lines(active.el) && splitItem()) return;
         if (!lines(active.el) || !document.execCommand('insertLineBreak')) commit();
       }
+      else if (e.key === 'Tab' && proseItem(active.el) && lines(active.el)) { e.preventDefault(); e.stopPropagation(); listMove(e.shiftKey ? 'outdent' : 'indent'); }
+      else if (e.key === 'Backspace' && !e.metaKey && !e.ctrlKey && !e.altKey && proseItem(active.el) && lines(active.el) && caretAt() && charAt(active.el, caretAt().startContainer, caretAt().startOffset) === 0) { e.preventDefault(); e.stopPropagation(); listMove('outdent'); }
+      else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && fmenu.hidden) { if (arrowHop(e.key === 'ArrowDown' ? 1 : -1)) { e.preventDefault(); e.stopPropagation(); } }
       else if (e.key === 'Tab') {
         e.preventDefault(); e.stopPropagation();
         var next = nextLeaf(active.el, e.shiftKey ? -1 : 1);

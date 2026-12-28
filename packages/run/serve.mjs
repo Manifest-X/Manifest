@@ -2635,6 +2635,15 @@ function placement(html, t, where, markup, fromIndent, flat = markup) {
   const ind = ll && ll.alone ? ll.indent : base + step;
   return { start: at, end: at, text: '\n' + ind + reindent(markup, fromIndent, ind) };
 }
+// Where a list item's own words end: before the sub-lists it ends with.
+function ownEnd(html, n) {
+  if (n.name !== 'li') return n.innerEnd;
+  const own = n.children.filter(k => !k.implied); let i = own.length;
+  while (i > 0 && (own[i - 1].name === 'ul' || own[i - 1].name === 'ol')) i--;
+  if (i === own.length) return n.innerEnd;
+  for (let j = i; j < own.length; j++) if (/\S/.test(html.slice(own[j].closeEnd, j + 1 < own.length ? own[j + 1].tagStart : n.innerEnd))) return n.innerEnd;
+  return own[i].tagStart;
+}
 const removal = (html, n) => { const at = lineOf(html, n); return at.alone ? [at.start, Math.min(at.end + 1, html.length)] : [n.tagStart, n.closeEnd]; };
 // One edit that removes [r0, r1) and writes ins elsewhere in the same text.
 function moveText(html, r, ins) {
@@ -2800,19 +2809,22 @@ function structureEdit(p, manifest) {
     const clean = cleanInner(p.inner); if (clean.why) return { status: 'error', reason: clean.why };
     if (attrOf(found.match.open, 'x-icon') != null && /\sx-icon=/.test(clean.markup)) return { status: 'error', reason: 'This text has an icon the page adds, so its formatting can\'t be changed here. Ask your AI to change it.' };
     if (n.void || hasAttrNamed(found.match.open, (a) => BOUND_TEXT.test(a))) return { status: 'error', reason: 'This text is filled in by the page, so its formatting can\'t be changed here. Ask your AI to change it.' };
-    const kids = allElements(parseHTML(html, n.innerStart, n.innerEnd));
+    const stop = ownEnd(html, n), kids = allElements(parseHTML(html, n.innerStart, stop));
     if (kids.some(k => !k.implied && (!INLINE_FORMAT.has(k.name) || hasAttrNamed(openOf(html, k), (d) => DIRECTIVE(d) && !(d === 'x-icon' && /^(span|i)$/.test(k.name)))))) return { status: 'error', reason: 'This text has parts the page fills in, so its formatting can\'t be changed here. Ask your AI to change it.' };
-    if (html.slice(n.innerStart, n.innerEnd).includes('<!--')) return { status: 'error', reason: 'This text has notes in its source, so its formatting can\'t be changed here. Ask your AI to change it.' };
-    const src = html.slice(n.innerStart, n.innerEnd), lead = src.match(/^\s*/)[0], trail = src.slice(lead.length).match(/\s*$/)[0];
-    const next = lead + clean.markup.trim() + trail;
+    if (html.slice(n.innerStart, stop).includes('<!--')) return { status: 'error', reason: 'This text has notes in its source, so its formatting can\'t be changed here. Ask your AI to change it.' };
+    const src = html.slice(n.innerStart, stop), lead = src.match(/^\s*/)[0], trail = src.slice(lead.length).match(/\s*$/)[0];
+    // Before an item's sub-list, its words start the item and the space before the list stays.
+    const next = stop < n.innerEnd ? clean.markup.trim() + (src.match(/\s*$/)[0] || ' ') : lead + clean.markup.trim() + trail;
     if (next === src) return { status: 'noop', file: rel };
-    return write(new Map([[file, html.slice(0, n.innerStart) + next + html.slice(n.innerEnd)]]), { line: lineAt(html, n.tagStart) });
+    return write(new Map([[file, html.slice(0, n.innerStart) + next + html.slice(stop)]]), { line: lineAt(html, n.tagStart) });
   }
   // Text turned into list items or split into paragraphs: the element is replaced by the blocks given.
   if (p.op === 'blocks') {
     const no = { status: 'error', reason: 'This text can\'t be turned into a list here. Ask your AI to change it.' };
     if (p.instance || !/^(p|li)$/.test(n.name) || inTemplate(n) || inForeign(n) || n.void || hasAttrNamed(found.match.open, (a) => BOUND_TEXT.test(a) || DIRECTIVE(a))) return no;
-    const kids = allElements(parseHTML(html, n.innerStart, n.innerEnd));
+    // An item's sub-lists stay with its last part.
+    const stop = ownEnd(html, n), subs = html.slice(stop, n.innerEnd).trim(), subAt = subs ? lineOf(html, n.children.find(k => k.tagStart === stop)).indent : '';
+    const kids = allElements(parseHTML(html, n.innerStart, stop));
     if (kids.some(k => !k.implied && (!INLINE_FORMAT.has(k.name) || hasAttrNamed(openOf(html, k), (a) => DIRECTIVE(a) && !(a === 'x-icon' && /^(span|i)$/.test(k.name)))))) return no;
     if (html.slice(n.innerStart, n.innerEnd).includes('<!--')) return no;
     const list = Array.isArray(p.blocks) ? p.blocks : null, tail = p.after == null ? null : p.after;
@@ -2827,11 +2839,16 @@ function structureEdit(p, manifest) {
         const why = placeRefusal(n.parent, b.tag); if (why) return { status: 'error', reason: why };
         const items = b.items.map(clean); if (items.some(x => x == null)) return { status: 'error', reason: 'Only bold, italic, links and other text formatting can be saved here.' };
         if (b.start != null && (b.tag !== 'ol' || !Number.isInteger(b.start) || b.start < 2 || b.start > 9999)) return { status: 'error', reason: 'malformed edit' };
-        parts.push('<' + b.tag + (b.start ? ' start="' + b.start + '"' : '') + '>\n' + items.map(x => unit + keep('li') + x + '</li>').join('\n') + '\n</' + b.tag + '>');
+        if (b.type != null && (b.tag !== 'ol' || !/^[aAiI]$/.test(b.type))) return { status: 'error', reason: 'malformed edit' };
+        parts.push('<' + b.tag + (b.type ? ' type="' + b.type + '"' : '') + (b.start ? ' start="' + b.start + '"' : '') + '>\n' + items.map(x => unit + keep('li') + x + '</li>').join('\n') + '\n</' + b.tag + '>');
       } else if (b.tag === n.name) {
         const x = clean(b.inner); if (x == null) return { status: 'error', reason: 'Only bold, italic, links and other text formatting can be saved here.' };
         parts.push(keep(b.tag) + x + '</' + b.tag + '>');
       } else return { status: 'error', reason: 'malformed edit' };
+    }
+    if (subs) {
+      if (tail != null || !parts.length || !/^<li[\s>]/.test(parts[parts.length - 1])) return no;
+      parts[parts.length - 1] = parts[parts.length - 1].replace(/<\/li>$/, '\n' + unit + reindent(subs, subAt, unit) + '\n</li>');
     }
     const made = parts.map((m, k) => k ? '\n' + at.indent + reindent(m, '', at.indent) : reindent(m, '', at.indent)).join('');
     if (tail == null) {
@@ -2847,6 +2864,64 @@ function structureEdit(p, manifest) {
     if (!listEl) return no;
     const pl = placement(less, listEl, 'after', para, '');
     return write(new Map([[file, less.slice(0, pl.start) + pl.text + less.slice(pl.end)]]), { markup: '', after: para });
+  }
+  // A list item nested under the one before it (indent), or moved out a level (outdent). Out of the top level it becomes a paragraph, splitting the list.
+  // Typed words come along as `inner`; the reply carries the outermost list's new markup so the page can show it.
+  if (p.op === 'indent' || p.op === 'outdent') {
+    const no = { status: 'error', reason: 'This list can\'t be rearranged here. Ask your AI to change it.' }, bad = { status: 'error', reason: 'malformed edit' };
+    const isList = (k) => k && (k.name === 'ul' || k.name === 'ol'), okText = (from, at) => !allElements(parseHTML(from, at.innerStart, ownEnd(from, at))).some(k => !k.implied && (!INLINE_FORMAT.has(k.name) || hasAttrNamed(openOf(from, k), (x) => DIRECTIVE(x) && !(x === 'x-icon' && /^(span|i)$/.test(k.name)))));
+    if (p.instance || n.name !== 'li' || !isList(n.parent) || inTemplate(n) || inForeign(n) || inLoop(html, n) || hasAttrNamed(found.match.open, (x) => BOUND_TEXT.test(x) || DIRECTIVE(x))) return no;
+    let src = html, li = n;
+    if (p.inner != null) {
+      const c = cleanInner(p.inner); if (c.why) return { status: 'error', reason: c.why === 'malformed edit' ? c.why : 'Only bold, italic, links and other text formatting can be saved here.' };
+      if (!okText(html, n)) return no;
+      const stop = ownEnd(html, n), gap = stop < n.innerEnd ? html.slice(n.innerStart, stop).match(/\s*$/)[0] : '';
+      src = html.slice(0, n.innerStart) + c.markup.trim() + gap + html.slice(stop);
+      li = allElements(parseHTML(src)).find(k => k.tagStart === n.tagStart && k.name === 'li'); if (!li) return no;
+    }
+    let outer = li.parent; while (outer.parent && outer.parent.name === 'li' && isList(outer.parent.parent)) outer = outer.parent.parent;
+    for (let k = li.parent; ; k = k.parent.parent) { if (hasAttrNamed(openOf(src, k), DIRECTIVE)) return no; if (k === outer) break; }
+    if (src.slice(outer.tagStart, outer.closeEnd).includes('<!--')) return no;
+    const list = li.parent, own = list.children.filter(k => !k.implied), i = own.indexOf(li), unit = indentUnit(src), item = src.slice(li.tagStart, li.closeEnd), from = lineOf(src, li).indent;
+    const done = (next) => { const end = outer.closeEnd + next.length - src.length; return write(new Map([[file, next]]), { region: next.slice(outer.tagStart, end), line: lineAt(html, n.tagStart) }); };
+    if (p.op === 'indent') {
+      const prev = own[i - 1]; if (!prev || prev.name !== 'li' || hasAttrNamed(openOf(src, prev), DIRECTIVE)) return no;
+      const less = removeNode(src, li), pv = allElements(parseHTML(less)).find(k => k.tagStart === prev.tagStart && k.name === 'li'); if (!pv) return no;
+      const sub = pv.children.filter(k => !k.implied).pop(), pind = lineOf(less, pv).indent;
+      if (isList(sub)) { const pl = placement(less, sub, 'inside', item, from); if (!pl) return no; return done(less.slice(0, pl.start) + pl.text + less.slice(pl.end)); }
+      let end = pv.innerEnd; while (end > pv.innerStart && /\s/.test(less[end - 1])) end--;
+      return done(less.slice(0, end) + '\n' + pind + unit + '<' + list.name + '>\n' + pind + unit + unit + reindent(item, from, pind + unit + unit) + '\n' + pind + unit + '</' + list.name + '>\n' + pind + less.slice(pv.innerEnd));
+    }
+    if (p.op !== 'outdent') return bad;
+    const pli = list.parent;
+    if (pli && pli.name === 'li' && isList(pli.parent)) {
+      // Moved after its parent item, bringing the items below it as its own sub-list.
+      const rest = own.slice(i + 1), cut = (k) => src.slice(k.tagStart, k.closeEnd), sind = from + unit;
+      const moved = !rest.length ? item : src.slice(li.tagStart, li.innerStart) + src.slice(li.innerStart, li.innerEnd).replace(/\s+$/, '') + '\n' + sind + openOf(src, list) + '\n' + rest.map(k => sind + unit + reindent(cut(k), lineOf(src, k).indent, sind + unit)).join('\n') + '\n' + sind + '</' + list.name + '>\n' + from + '</li>';
+      let next;
+      if (!i) {
+        // The emptied sub-list goes, with the space around it.
+        let a0 = list.tagStart, b0 = list.closeEnd;
+        while (a0 > pli.innerStart && /\s/.test(src[a0 - 1])) a0--;
+        while (b0 < pli.innerEnd && /\s/.test(src[b0])) b0++;
+        next = src.slice(0, a0) + src.slice(b0);
+      } else {
+        const last = rest.length ? rest[rest.length - 1] : li, fl = lineOf(src, li), ll = lineOf(src, last);
+        next = src.slice(0, fl.alone ? fl.start : li.tagStart) + src.slice(ll.alone ? Math.min(ll.end + 1, src.length) : last.closeEnd);
+      }
+      const p2 = allElements(parseHTML(next)).find(k => k.tagStart === pli.tagStart && k.name === 'li'); if (!p2) return no;
+      const pl = placement(next, p2, 'after', moved, from); if (!pl) return no;
+      return done(next.slice(0, pl.start) + pl.text + next.slice(pl.end));
+    }
+    if (ownEnd(src, li) < li.innerEnd) return { status: 'error', reason: 'Move this item\'s sub-items out first.' };
+    if (!okText(src, li)) return no;
+    const why = placeRefusal(list.parent, 'p'); if (why) return { status: 'error', reason: why };
+    const L = lineOf(src, list).alone ? lineOf(src, list).indent : '', open = openOf(src, list), cut = (k) => src.slice(k.tagStart, k.closeEnd);
+    const group = (ks) => open + '\n' + ks.map(k => L + unit + reindent(cut(k), lineOf(src, k).indent, L + unit)).join('\n') + '\n' + L + '</' + list.name + '>';
+    const parts = []; if (i) parts.push(group(own.slice(0, i)));
+    parts.push('<p>' + src.slice(li.innerStart, li.innerEnd).trim() + '</p>');
+    if (i < own.length - 1) parts.push(group(own.slice(i + 1)));
+    return done(src.slice(0, list.tagStart) + parts.join('\n' + L) + src.slice(list.closeEnd));
   }
   if (p.op === 'move' || p.op === 'insert') {
     const where = p.where;
