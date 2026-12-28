@@ -1509,9 +1509,11 @@
     return (where === 'after' ? along >= edge - z && along <= edge + past : along <= edge + z && along >= edge - past) ? g : null;
   }
   function slotOf(e, x, y) {
-    if (!addable(e) || !visible(e) || !(isPage(e.parentElement) || canHold(e.parentElement)) || lockedRoot(e.parentElement) && !isPage(e.parentElement)) return null;
-    var p = sib(e, -1);
-    return (!p || !addable(p) ? nearSlot(e, 'before', x, y) : null) || nearSlot(e, 'after', x, y);
+    if (!visible(e)) return null;
+    var g = nearSlot(e, 'after', x, y), p;
+    if (!g) { g = nearSlot(e, 'before', x, y); if (g && (p = sib(e, -1)) && addable(p)) g = null; }
+    if (!g || !(isPage(e.parentElement) || canHold(e.parentElement)) || lockedRoot(e.parentElement) && !isPage(e.parentElement) || !addable(e)) return null;
+    return g;
   }
   function gapAt(x, y, t) {
     if (!t || t.nodeType !== 1 || t === host) return null;
@@ -1529,7 +1531,9 @@
         return { el: n, where: 'inside', x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2 };
       }
       // In the gap between its elements, or just past one.
-      for (var k = 0; k < kids.length; k++) { var gk = slotOf(kids[k], x, y); if (gk) return gk; }
+      var best = 0, bd = Infinity;
+      kids.forEach(function (c, i) { var r = c.getBoundingClientRect(), d = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom)); if (d < bd) { bd = d; best = i; } });
+      for (var k = Math.max(0, best - 1); k <= Math.min(kids.length - 1, best + 1); k++) { var gk = slotOf(kids[k], x, y); if (gk) return gk; }
     }
     // The innermost element whose edge is close.
     for (var e = n; e && !isPage(e); e = e.parentElement) { var ge = slotOf(e, x, y); if (ge) return ge; }
@@ -1868,7 +1872,7 @@
     if (!/^X-/.test(el.tagName) && tip != null) { if (tn) shown[tn] = 1; html += field('tip', 'Tooltip', tip, null, 'Shown when the pointer rests on it'); }
     var rest = Object.keys(a).filter(function (n) { return !shown[n] && !RUNTIME.test(n); });
     var plain = rest.filter(function (n) { return !CODE.test(n); }), code = rest.filter(function (n) { return CODE.test(n); });
-    html += (k || flags.length || tn || tip != null ? '<hr class="gap">' : '') +
+    html += (k || flags.length || (tn && !isPage(el)) || tip != null ? '<hr class="gap">' : '') +
       plain.map(function (n) { return '<div class="arow">' + field('a:' + n, n, a[n]) + btn('attr-rm', svg('close', 12), 'Remove ' + n, n) + '</div>'; }).join('') +
       '<div class="addattr"><input type="text" name="newname" placeholder="Name" spellcheck="false" autocomplete="off"><input type="text" name="newval" placeholder="Value" spellcheck="false" autocomplete="off"><button data-act="attr-add" class="ghost">Add</button></div>';
     if (code.length && !isPage(el)) html += '<div class="grp">Set by the page</div><div class="ro">' + esc(code.map(codeName).filter(function (v, i, l) { return l.indexOf(v) === i; }).join(', ')) + '</div><small class="hint">Ask your AI to change these.</small>';
