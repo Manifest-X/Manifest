@@ -2434,6 +2434,110 @@ function writeAll(files) {
   if (keep.size) commitFiles(keep);
   for (const [f, c] of files) if (c == null && existsSync(f) && !writeRefusal(f, 'html')) { quietPaths.set(relKey(relative(root, f)), Date.now() + 2000); unlinkSync(f); }
 }
+// Pages: the routes x-route names in the page and its components, and the links that reach them.
+const ROUTE_TOKEN = /^[a-z0-9][a-z0-9._~-]*(?:\/[a-z0-9][a-z0-9._~-]*)*$/i;
+function routeOf(token) { const t = token.replace(/^=/, '').replace(/^\/+|\/+$/g, ''); return '/' + t; }
+function pageFiles(manifest) {
+  const files = textSearchFiles(manifest).filter(f => extname(f).toLowerCase() === '.html');
+  const idx = join(root, 'index.html'); if (isFile(idx) && !files.includes(idx)) files.unshift(idx);
+  return files;
+}
+function listPages(manifest) {
+  const pages = [], files = pageFiles(manifest), texts = new Map();
+  for (const f of textSearchFiles(manifest)) { try { texts.set(f, readFileSync(f, 'utf8')); } catch { } }
+  for (const file of files) {
+    const html = texts.get(file) ?? (() => { try { return readFileSync(file, 'utf8'); } catch { return ''; } })();
+    for (const n of allElements(parseHTML(html))) {
+      if (n.implied) continue;
+      const open = openOf(html, n), value = attrOf(open, 'x-route'); if (value == null) continue;
+      const head = allElements(parseHTML(html, n.innerStart, n.innerEnd)).find(k => /^h[1-3]$/.test(k.name));
+      const title = head ? decodeEntities(html.slice(head.innerStart, head.innerEnd).replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+      for (const raw of value.split(',')) {
+        const token = raw.trim(); if (!token || token.startsWith('!')) continue;
+        const pattern = /[*:]/.test(token), route = pattern ? '/' + token.replace(/^[=/]+/, '') : routeOf(token);
+        pages.push({ route, token, pattern, title, file: relKey(relative(root, file)), at: n.tagStart, line: lineAt(html, n.tagStart), value });
+      }
+    }
+  }
+  for (const pg of pages) {
+    if (pg.pattern || pg.route === '/') { pg.linked = true; continue; }
+    const r = escapeReg(pg.route), re = new RegExp('["\'(=]' + r + '(?=["\'#?/)])|^[ \\t]*(?:-[ \\t]*)?(?:[\\w-]+:[ \\t]*)?' + r + '[ \\t]*$', 'm');
+    pg.linked = [...texts.values()].some(t => re.test(t));
+  }
+  if (!pages.some(p => p.route === '/')) pages.unshift({ route: '/', token: '', implicit: true, linked: true, title: '' });
+  pages.sort((a, b) => a.route === '/' ? -1 : b.route === '/' ? 1 : a.route.localeCompare(b.route));
+  return pages;
+}
+// The page element a request names: the file, the tag's position, and the x-route value it had.
+function pageAt(p) {
+  if (typeof p.file !== 'string' || !Number.isInteger(p.at) || typeof p.value !== 'string') return { error: 'malformed edit' };
+  const file = resolveRel(p.file.replace(/^\/+/, '')); if (!file || !isFile(file) || extname(file).toLowerCase() !== '.html' || writeRefusal(file, 'html')) return { error: 'That page\'s file can\'t be changed here.' };
+  const html = readFileSync(file, 'utf8'), n = allElements(parseHTML(html)).find(k => k.tagStart === p.at && !k.implied);
+  const open = n && openOf(html, n);
+  if (!n || attrOf(open, 'x-route') !== p.value) return { error: 'The page changed in its file since this list was read. Try again.' };
+  return { file, html, n, open, rel: relKey(relative(root, file)) };
+}
+function withToken(value, from, to) {
+  const parts = value.split(','), i = parts.findIndex(x => x.trim() === from); if (i < 0) return null;
+  if (to == null) { parts.splice(i, 1); return parts.map(x => x.trim()).filter(Boolean).join(', '); }
+  const lead = parts[i].match(/^\s*/)[0], exact = from.startsWith('=') ? '=' : '';
+  parts[i] = lead + (to === '/' ? '/' : exact + to); return parts.join(',');
+}
+function cleanToken(t) { if (typeof t !== 'string') return null; t = t.trim().replace(/^\/+|\/+$/g, ''); return t === '' ? '/' : ROUTE_TOKEN.test(t) ? t.toLowerCase() : null; }
+function relink(texts, from, to, skip) {
+  const re = new RegExp('(\\shref\\s*=\\s*["\'])' + escapeReg(from) + '(?=["\'#?/])', 'gi'), out = new Map();
+  for (const [f, t] of texts) { if (skip && skip.has(f)) continue; const u = t.replace(re, (m, a) => a + to); if (u !== t) out.set(f, u); }
+  return out;
+}
+function pagesEdit(p, manifest) {
+  if (!p || typeof p.op !== 'string') return { status: 'error', reason: 'malformed edit' };
+  if (p.op === 'list') return { status: 'ok', pages: listPages(manifest) };
+  const pages = listPages(manifest), at = pageAt(p); if (at.error) return { status: 'error', reason: at.error };
+  const { file, html, n, open, rel } = at, token = typeof p.token === 'string' ? p.token : '';
+  if (!p.value.split(',').some(x => x.trim() === token) || /[*:!]/.test(token)) return { status: 'error', reason: 'malformed edit' };
+  const from = routeOf(token), taken = (r) => pages.some(pg => pg.route === r && !(pg.file === rel && pg.at === p.at && pg.token === token));
+  const put = (value) => html.slice(0, n.tagStart) + setAttr(open, 'x-route', value) + html.slice(n.openEnd + 1);
+  const save = (files, extra) => { const id = snapshot(files); writeAll(files); return { status: 'written', file: rel, undo: id, ...extra }; };
+  if (p.op === 'rename' || p.op === 'duplicate') {
+    const to = cleanToken(p.to); if (!to) return { status: 'error', reason: 'Use letters, numbers and dashes for the address, like about or blog/first-post.' };
+    const route = to === '/' ? '/' : '/' + to; if (route === from && p.op === 'rename') return { status: 'noop', file: rel };
+    if (taken(route)) return { status: 'error', reason: `Another page already uses ${route}.` };
+    if (p.op === 'duplicate') {
+      const one = setAttr(open, 'x-route', to === '/' ? '/' : to), copy = one + html.slice(n.openEnd + 1, n.closeEnd);
+      return save(new Map([[file, insertAfter(html, n, copy, lineOf(html, n).indent)]]), { route });
+    }
+    const value = withToken(p.value, token, to); if (value == null) return { status: 'error', reason: 'malformed edit' };
+    const files = new Map([[file, put(value)]]); let links = 0;
+    if (p.links && from !== '/') {
+      const texts = new Map(); for (const f of pageFiles(manifest)) { try { texts.set(f, f === file ? files.get(file) : readFileSync(f, 'utf8')); } catch { } }
+      for (const [f, t] of relink(texts, from, route)) { links += (texts.get(f).match(new RegExp('href\\s*=\\s*["\']' + escapeReg(from) + '(?=["\'#?/])', 'gi')) || []).length; files.set(f, t); }
+    }
+    return save(files, { route, links });
+  }
+  if (p.op === 'delete') {
+    const value = withToken(p.value, token, null);
+    if (value) return save(new Map([[file, put(value)]]));
+    return save(new Map([[file, removeNode(html, n)]]));
+  }
+  if (p.op === 'home') {
+    if (from === '/') return { status: 'noop', file: rel };
+    const home = pages.find(pg => pg.route === '/');
+    if (!home || home.implicit) return { status: 'error', reason: 'The home page here is everything not on another page, so it can\'t be swapped. Ask your AI to make this the home page.' };
+    const away = cleanToken(p.away); if (!away || away === '/') return { status: 'error', reason: 'Give the current home page a new address first.' };
+    if (taken('/' + away) && '/' + away !== from) return { status: 'error', reason: `Another page already uses /${away}.` };
+    if (home.file === rel && home.at === p.at) {
+      const v1 = withToken(withToken(p.value, home.token, away), token, '/'); if (v1 == null) return { status: 'error', reason: 'malformed edit' };
+      return save(new Map([[file, put(v1)]]), { route: '/' });
+    }
+    const hf = resolveRel(home.file), hh = hf === file ? null : readFileSync(hf, 'utf8');
+    const first = put(withToken(p.value, token, '/'));
+    const base = hh == null ? first : hh, hn = allElements(parseHTML(base)).find(k => !k.implied && attrOf(openOf(base, k), 'x-route') === home.value && (hh != null ? k.tagStart === home.at : true));
+    if (!hn) return { status: 'error', reason: 'The page changed in its file since this list was read. Try again.' };
+    const hv = withToken(home.value, home.token, away), hout = base.slice(0, hn.tagStart) + setAttr(openOf(base, hn), 'x-route', hv) + base.slice(hn.openEnd + 1);
+    return save(hh == null ? new Map([[file, hout]]) : new Map([[file, first], [hf, hout]]), { route: '/' });
+  }
+  return { status: 'error', reason: 'malformed edit' };
+}
 function restoreSnap(p) {
   const entry = p && snaps.get(p.id);
   if (!entry) return { status: 'error', reason: 'This change can\'t be undone any more (the dev server restarted).' };
@@ -2665,6 +2769,7 @@ function structureEdit(p, manifest) {
   if (p.op === 'inner') {
     if (NOT_COPY.test(n.name)) return { status: 'error', reason: 'This can\'t be changed here. Ask your AI to change it.' };
     const clean = cleanInner(p.inner); if (clean.why) return { status: 'error', reason: clean.why };
+    if (attrOf(found.match.open, 'x-icon') != null && /\sx-icon=/.test(clean.markup)) return { status: 'error', reason: 'This text has an icon the page adds, so its formatting can\'t be changed here. Ask your AI to change it.' };
     if (n.void || hasAttrNamed(found.match.open, (a) => BOUND_TEXT.test(a))) return { status: 'error', reason: 'This text is filled in by the page, so its formatting can\'t be changed here. Ask your AI to change it.' };
     const kids = allElements(parseHTML(html, n.innerStart, n.innerEnd));
     if (kids.some(k => !k.implied && (!INLINE_FORMAT.has(k.name) || hasAttrNamed(openOf(html, k), (d) => DIRECTIVE(d) && !(d === 'x-icon' && /^(span|i)$/.test(k.name)))))) return { status: 'error', reason: 'This text has parts the page fills in, so its formatting can\'t be changed here. Ask your AI to change it.' };
@@ -2679,7 +2784,7 @@ function structureEdit(p, manifest) {
     const no = { status: 'error', reason: 'This text can\'t be turned into a list here. Ask your AI to change it.' };
     if (p.instance || !/^(p|li)$/.test(n.name) || inTemplate(n) || inForeign(n) || n.void || hasAttrNamed(found.match.open, (a) => BOUND_TEXT.test(a) || DIRECTIVE(a))) return no;
     const kids = allElements(parseHTML(html, n.innerStart, n.innerEnd));
-    if (kids.some(k => !k.implied && (!INLINE_FORMAT.has(k.name) || hasAttrNamed(openOf(html, k), (a) => DIRECTIVE(a) && a !== 'x-icon')))) return no;
+    if (kids.some(k => !k.implied && (!INLINE_FORMAT.has(k.name) || hasAttrNamed(openOf(html, k), (a) => DIRECTIVE(a) && !(a === 'x-icon' && /^(span|i)$/.test(k.name)))))) return no;
     if (html.slice(n.innerStart, n.innerEnd).includes('<!--')) return no;
     const list = Array.isArray(p.blocks) ? p.blocks : null, tail = p.after == null ? null : p.after;
     if (!list || list.length > 3 || tail != null && (typeof tail !== 'string' || n.name !== 'li' || n.parent.children.filter(k => !k.implied).pop() !== n)) return { status: 'error', reason: 'malformed edit' };
@@ -2706,6 +2811,7 @@ function structureEdit(p, manifest) {
     // Leaving a list: the empty last item goes, and a paragraph follows the list.
     const x = clean(tail); if (x == null || parts.length) return { status: 'error', reason: 'malformed edit' };
     const ul = n.parent, para = '<p>' + x + '</p>', why = placeRefusal(ul.parent, 'p'); if (why) return { status: 'error', reason: why };
+    if (html.slice(n.innerStart, n.innerEnd).replace(/<br\s*\/?>/gi, '').trim() || hasAttrNamed(openOf(html, ul), DIRECTIVE) || html.slice(ul.innerStart, ul.innerEnd).includes('<!--')) return no;
     if (ul.children.filter(k => !k.implied).length === 1) return write(new Map([[file, html.slice(0, ul.tagStart) + para + html.slice(ul.closeEnd)]]), { markup: '', after: para, whole: true });
     const less = removeNode(html, n), listEl = allElements(parseHTML(less)).find(k => k.tagStart === ul.tagStart && k.name === ul.name);
     if (!listEl) return no;
@@ -3711,7 +3817,7 @@ const server = createServer((req, res) => {
     return;
   }
 
-  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/restore' || urlPath === '/__edit/theme' || urlPath === '/__edit/reveal' || urlPath === '/__edit/fonts' || urlPath === '/__edit/font' || urlPath === '/__edit/copy' || urlPath === '/__edit/component') {
+  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/pages' || urlPath === '/__edit/restore' || urlPath === '/__edit/theme' || urlPath === '/__edit/reveal' || urlPath === '/__edit/fonts' || urlPath === '/__edit/font' || urlPath === '/__edit/copy' || urlPath === '/__edit/component') {
     if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
@@ -3746,6 +3852,7 @@ const server = createServer((req, res) => {
         else if (urlPath === '/__edit/element') out = locateElement(body, manifest);
         else if (urlPath === '/__edit/structure') out = structureEdit(body, manifest);
         else if (urlPath === '/__edit/restore') out = restoreSnap(body);
+        else if (urlPath === '/__edit/pages') out = pagesEdit(body, manifest);
         else if (urlPath === '/__edit/theme') out = body && body.op === 'set' ? themeSet(body) : themeList();
         else if (urlPath === '/__edit/copy') out = copyEdit(body, manifest);
         else if (urlPath === '/__edit/component') out = body && body.op === 'delete' ? deleteComponent(body, manifest) : { status: 'error', reason: 'malformed edit' };

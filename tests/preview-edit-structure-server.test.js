@@ -424,9 +424,11 @@ it('turns text into list items, splits items and leaves a list', async () => {
     const item = { tag: 'li', match: { class: 'lead' }, before: ['Two ', 'bold'] }
     r = await structure({ op: 'blocks', ...item, blocks: [{ tag: 'li', inner: 'Two' }, { tag: 'li', inner: '<b>bold</b>' }] })
     expect(src('index.html')).toContain('<li class="lead">Two</li>\n      <li><b>bold</b></li>\n    </ul>')
-    r = await structure({ op: 'blocks', tag: 'li', match: {}, before: ['bold'], nth: 0, count: 1, blocks: [], after: '' })
+    expect((await structure({ op: 'blocks', tag: 'li', match: {}, before: ['bold'], nth: 0, count: 1, blocks: [], after: '' })).status).toBe('error')
+    r = await structure({ op: 'blocks', tag: 'li', match: {}, before: ['bold'], nth: 0, count: 1, blocks: [{ tag: 'li', inner: '<b>bold</b>' }, { tag: 'li', inner: '' }] })
+    r = await structure({ op: 'blocks', tag: 'li', match: {}, before: [], nth: 0, count: 1, blocks: [], after: '' })
     expect(r.after).toBe('<p></p>')
-    expect(src('index.html')).toContain('<li class="lead">Two</li>\n    </ul>\n    <p></p>\n  </section>')
+    expect(src('index.html')).toContain('<li><b>bold</b></li>\n    </ul>\n    <p></p>\n  </section>')
     expect((await structure({ op: 'blocks', ...second, blocks: [{ tag: 'ul', items: ['<script>x</script>'] }] })).status).toBe('error')
     expect((await structure({ op: 'blocks', ...hero, blocks: [{ tag: 'ul', items: ['x'] }] })).status).toBe('error')
     writeFileSync(path.join(dir, 'index.html'), PAGE)
