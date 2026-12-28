@@ -2797,7 +2797,8 @@ function structureEdit(p, manifest) {
         if (n.name !== 'p' || !Array.isArray(b.items) || !b.items.length || b.items.length > 50) return { status: 'error', reason: 'malformed edit' };
         const why = placeRefusal(n.parent, b.tag); if (why) return { status: 'error', reason: why };
         const items = b.items.map(clean); if (items.some(x => x == null)) return { status: 'error', reason: 'Only bold, italic, links and other text formatting can be saved here.' };
-        parts.push('<' + b.tag + '>\n' + items.map(x => unit + keep('li') + x + '</li>').join('\n') + '\n</' + b.tag + '>');
+        if (b.start != null && (b.tag !== 'ol' || !Number.isInteger(b.start) || b.start < 2 || b.start > 9999)) return { status: 'error', reason: 'malformed edit' };
+        parts.push('<' + b.tag + (b.start ? ' start="' + b.start + '"' : '') + '>\n' + items.map(x => unit + keep('li') + x + '</li>').join('\n') + '\n</' + b.tag + '>');
       } else if (b.tag === n.name) {
         const x = clean(b.inner); if (x == null) return { status: 'error', reason: 'Only bold, italic, links and other text formatting can be saved here.' };
         parts.push(keep(b.tag) + x + '</' + b.tag + '>');

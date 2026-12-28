@@ -436,6 +436,10 @@ it('turns text into list items, splits items and leaves a list', async () => {
     expect(src('index.html')).toContain('<p class="lead">Before</p>\n    <ol>\n      <li>Item</li>\n    </ol>\n    <p>After</p>')
     expect((await restore({ id: r.undo, back: true })).status).toBe('written')
     expect(src('index.html')).toBe(PAGE)
+    r = await structure({ op: 'blocks', ...second, blocks: [{ tag: 'ol', start: 3, items: ['Three'] }] })
+    expect(src('index.html')).toContain('<ol start="3">\n      <li class="lead">Three</li>')
+    writeFileSync(path.join(dir, 'index.html'), PAGE)
+    expect((await structure({ op: 'blocks', ...second, blocks: [{ tag: 'ul', start: 3, items: ['x'] }] })).status).toBe('error')
 })
 
 it('keeps an Iconify icon in saved text', async () => {

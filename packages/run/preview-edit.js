@@ -577,7 +577,8 @@
     var before = br ? partMarkup(start, pos(br, false)) : '', item = partMarkup([r.startContainer, r.startOffset], nbr ? pos(nbr, false) : last), after = nbr ? partMarkup(pos(nbr, true), last) : '';
     if (before == null || item == null || after == null) return false;
     var blocks = []; if (before) blocks.push({ tag: 'p', inner: before });
-    blocks.push({ tag: /\d/.test(mk[1]) ? 'ol' : 'ul', items: [item] });
+    var num = parseInt(mk[1], 10), list = { tag: /\d/.test(mk[1]) ? 'ol' : 'ul', items: [item] }; if (num > 1) list.start = num;
+    blocks.push(list);
     if (after) blocks.push({ tag: 'p', inner: after });
     return blocksThen(el, blocks, null, function (sh) { var l = sh.nodes[before ? 1 : 0]; return l && l.firstElementChild; });
   }
