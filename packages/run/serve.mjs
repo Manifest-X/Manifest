@@ -2696,7 +2696,7 @@ function inForeign(n) { for (let a = n; a && a.name !== '#root'; a = a.parent) i
 // Parts that belong only inside one kind of parent.
 const ONLY_PARENT = { li: /^(ul|ol|menu)$/, dt: /^(dl|div)$/, dd: /^(dl|div)$/, tr: /^(table|thead|tbody|tfoot)$/, td: /^tr$/, th: /^tr$/, thead: /^table$/, tbody: /^table$/, tfoot: /^table$/, caption: /^table$/, colgroup: /^table$/, col: /^colgroup$/, option: /^(select|datalist|optgroup)$/, optgroup: /^select$/, legend: /^fieldset$/, summary: /^details$/, figcaption: /^figure$/ };
 // Parents that hold only text and inline elements.
-const TEXT_ONLY = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'summary', 'legend', 'caption', 'dt', 'figcaption', ...INLINE_FORMAT_LIST(), 'button', 'label']);
+const TEXT_ONLY = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'summary', 'legend', 'caption', 'dt', ...INLINE_FORMAT_LIST(), 'button', 'label']);
 function placeRefusal(parent, rootTag) {
   const no = { error: 'It can\'t go there.' }, only = parent && ONLY_CHILDREN[parent.name];
   if (only && !only.test(rootTag)) return no.error;
@@ -2715,6 +2715,8 @@ function freshIds(markup, html) {
   }
   return markup;
 }
+// Text blocks a list can start in; in the second set (flow content) it goes inside, elsewhere the block splits around it.
+const LIST_HOST = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'small', 'figcaption', 'blockquote', 'dd', 'td', 'th']), LIST_IN = new Set(['figcaption', 'blockquote', 'dd', 'td', 'th']);
 const INLINE_FORMAT = new Set(['a', 'abbr', 'b', 'bdi', 'bdo', 'br', 'cite', 'code', 'data', 'del', 'dfn', 'em', 'i', 'ins', 'kbd', 'mark', 'q', 's', 'samp', 'small', 'span', 'strong', 'sub', 'sup', 'time', 'u', 'var', 'wbr']);
 const INLINE_ATTRS = new Set(['href', 'target', 'rel', 'title', 'class', 'lang', 'dir', 'datetime', 'cite', 'id']);
 // A link or citation that stays a link: relative, web, mail or phone.
@@ -2835,7 +2837,9 @@ function structureEdit(p, manifest) {
   // Text turned into list items or split into paragraphs: the element is replaced by the blocks given.
   if (p.op === 'blocks') {
     const no = { status: 'error', reason: 'This text can\'t be turned into a list here. Ask your AI to change it.' };
-    if (p.instance || !/^(p|li)$/.test(n.name) || inTemplate(n) || inForeign(n) || n.void || hasAttrNamed(found.match.open, (a) => BOUND_TEXT.test(a) || DIRECTIVE(a))) return no;
+    const inside = p.inside === true && LIST_IN.has(n.name);
+    if (p.inside != null && !inside) return { status: 'error', reason: 'malformed edit' };
+    if (p.instance || !(n.name === 'li' || LIST_HOST.has(n.name)) || inTemplate(n) || inForeign(n) || n.void || hasAttrNamed(found.match.open, (a) => BOUND_TEXT.test(a) || DIRECTIVE(a))) return no;
     // An item's sub-lists stay with its last part.
     const stop = ownEnd(html, n), subs = html.slice(stop, n.innerEnd).trim(), subAt = subs ? lineOf(html, n.children.find(k => k.tagStart === stop)).indent : '';
     const kids = allElements(parseHTML(html, n.innerStart, stop));
@@ -2849,13 +2853,13 @@ function structureEdit(p, manifest) {
     for (const b of list) {
       if (!b || typeof b !== 'object') return { status: 'error', reason: 'malformed edit' };
       if (b.tag === 'ul' || b.tag === 'ol') {
-        if (n.name !== 'p' || !Array.isArray(b.items) || !b.items.length || b.items.length > 50) return { status: 'error', reason: 'malformed edit' };
-        const why = placeRefusal(n.parent, b.tag); if (why) return { status: 'error', reason: why };
+        if (!LIST_HOST.has(n.name) || !Array.isArray(b.items) || !b.items.length || b.items.length > 50) return { status: 'error', reason: 'malformed edit' };
+        const why = placeRefusal(inside ? n : n.parent, b.tag); if (why) return { status: 'error', reason: why };
         const items = b.items.map(clean); if (items.some(x => x == null)) return { status: 'error', reason: 'Only bold, italic, links and other text formatting can be saved here.' };
         if (b.start != null && (b.tag !== 'ol' || !Number.isInteger(b.start) || b.start < 2 || b.start > 9999)) return { status: 'error', reason: 'malformed edit' };
         if (b.type != null && (b.tag !== 'ol' || !/^[aAiI]$/.test(b.type))) return { status: 'error', reason: 'malformed edit' };
         parts.push('<' + b.tag + (b.type ? ' type="' + b.type + '"' : '') + (b.start ? ' start="' + b.start + '"' : '') + '>\n' + items.map(x => unit + keep('li') + x + '</li>').join('\n') + '\n</' + b.tag + '>');
-      } else if (b.tag === n.name) {
+      } else if (b.tag === (inside ? 'p' : n.name)) {
         const x = clean(b.inner); if (x == null) return { status: 'error', reason: 'Only bold, italic, links and other text formatting can be saved here.' };
         parts.push(keep(b.tag) + x + '</' + b.tag + '>');
       } else return { status: 'error', reason: 'malformed edit' };
@@ -2863,6 +2867,11 @@ function structureEdit(p, manifest) {
     if (subs) {
       if (tail != null || !parts.length || !/^<li[\s>]/.test(parts[parts.length - 1])) return no;
       parts[parts.length - 1] = parts[parts.length - 1].replace(/<\/li>$/, '\n' + unit + reindent(subs, subAt, unit) + '\n</li>');
+    }
+    if (inside) {
+      if (!parts.length || tail != null) return { status: 'error', reason: 'malformed edit' };
+      const ind = at.indent + unit, wrapped = '<' + n.name + own + '\n' + parts.map(m => ind + reindent(m, '', ind)).join('\n') + '\n' + at.indent + '</' + n.name + '>';
+      return write(new Map([[file, html.slice(0, n.tagStart) + wrapped + html.slice(n.closeEnd)]]), { markup: wrapped });
     }
     const made = parts.map((m, k) => k ? '\n' + at.indent + reindent(m, '', at.indent) : reindent(m, '', at.indent)).join('');
     if (tail == null) {

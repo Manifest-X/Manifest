@@ -520,3 +520,16 @@ it('keeps an Iconify icon in saved text', async () => {
     expect(r.status).toBe('written')
     expect((await structure({ op: 'inner', ...second, before: ['Three '], inner: '<span x-icon="bad name"></span>' })).status).toBe('error')
 })
+
+it('starts a list in other text blocks: inside a caption, splitting a heading', async () => {
+    writeFileSync(path.join(dir, 'index.html'), '<!doctype html>\n<html>\n<body>\n  <figure>\n    <img src="a.png" alt="">\n    <figcaption class="cap">Credits<br>Alice</figcaption>\n  </figure>\n  <h2 class="big">Intro<br>One</h2>\n</body>\n</html>\n')
+    let r = await structure({ op: 'blocks', tag: 'figcaption', match: { class: 'cap' }, before: ['Credits', 'Alice'], inside: true, blocks: [{ tag: 'p', inner: 'Credits' }, { tag: 'ul', items: ['Alice'] }] })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('    <figcaption class="cap">\n      <p>Credits</p>\n      <ul>\n        <li>Alice</li>\n      </ul>\n    </figcaption>\n  </figure>')
+    r = await structure({ op: 'blocks', tag: 'h2', match: { class: 'big' }, before: ['Intro', 'One'], blocks: [{ tag: 'h2', inner: 'Intro' }, { tag: 'ol', items: ['One'] }] })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('  <h2 class="big">Intro</h2>\n  <ol>\n    <li>One</li>\n  </ol>\n</body>')
+    // A heading can't hold a list, so it never goes inside one.
+    writeFileSync(path.join(dir, 'index.html'), '<!doctype html>\n<html>\n<body>\n  <h2>One</h2>\n</body>\n</html>\n')
+    expect((await structure({ op: 'blocks', tag: 'h2', match: {}, before: ['One'], inside: true, blocks: [{ tag: 'ul', items: ['One'] }] })).status).toBe('error')
+})
