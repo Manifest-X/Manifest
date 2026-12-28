@@ -217,7 +217,7 @@
     if (target && target !== sel) target.setAttribute('data-preview-edit-target', '');
   }
   function select(el) {
-    if (sel === el) return;
+    if (sel === el) { if (el && chip.hidden && !drag) showChip(el); return; }
     if (coding && el !== coding.el) endCode(true);
     if (sel) sel.removeAttribute('data-preview-edit-selected');
     sel = el; if (panel && panelEl && panelEl !== el) closePanel();
@@ -774,7 +774,7 @@
     '.toast:not(.act){padding:8px 12px;pointer-events:none}.toast button{width:auto;height:26px;padding:0 10px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px}.toast button:hover{background:var(--on)}' +
     '.toast.err{color:var(--err)}.toast[hidden]{display:none}' +
     '.chip{position:fixed;display:flex;align-items:center;gap:1px;height:28px;padding:0 2px;border-radius:8px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);font-size:12px;white-space:nowrap}' +
-    '.chip[hidden],.panel[hidden],.fmenu[hidden]{display:none}.set hr.gap{border:0;border-top:1px solid var(--line);margin:4px 0}.chip .ename{display:flex;align-items:center;gap:3px;padding:0 6px;font-size:12px;color:var(--mute);white-space:nowrap;cursor:default}.chip button.lbl{width:auto;gap:3px;padding:0 5px 0 6px;font-weight:600;color:var(--strong)}.chip button.lbl svg:last-child{color:var(--mute)}' +
+    '.chip[hidden],.panel[hidden],.fmenu[hidden]{display:none}.set hr.gap{border:0;border-top:1px solid var(--line);margin:4px 0}.chip .ename{display:flex;align-items:center;gap:3px;padding:0 6px;font-size:12px;color:var(--mute);white-space:nowrap;cursor:grab}.chip button.lbl{width:auto;gap:3px;padding:0 5px 0 6px;font-weight:600;color:var(--strong)}.chip button.lbl svg:last-child{color:var(--mute)}' +
     '.fmenu{position:fixed;width:210px;padding:4px;border-radius:10px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}.fmenu hr{border:0;border-top:1px solid var(--line);margin:4px -4px}.ico{display:inline-flex;align-items:center;gap:8px}.ico svg{color:var(--mute)}' +
     '.chip .lbl{display:inline-flex;align-items:center;gap:4px;padding:0 6px;font-weight:600;color:var(--strong)}' +
     '.chip button{width:24px;height:24px;border-radius:5px;color:var(--fg)}.chip .sep{height:16px;margin:0 2px}.chip input{width:220px;height:24px;margin:0 2px 0 4px;padding:0 6px;border:0;border-radius:5px;background:var(--field);color:var(--strong);font:12px system-ui,-apple-system,sans-serif;outline:none}' +
@@ -857,6 +857,12 @@
     root.addEventListener('drop', function (e) { var d = e.target.closest && e.target.closest('.drop'); if (d) { e.preventDefault(); d.classList.remove('over'); chooseFile(e.dataTransfer.files[0]); } });
     // The note's button keeps focus in the text, so the edit (and its note) stays open.
     root.addEventListener('mousedown', function (e) { if (e.target.closest('.toast button,.chip button,.fmenu button')) e.preventDefault(); });
+    // The selected element's name is a drag handle, also while its text is being edited.
+    root.addEventListener('mousedown', function (e) {
+      if (e.button !== 0 || !e.target.closest('.chip .ename') || !chipEl || lockedRoot(chipEl)) return;
+      e.preventDefault(); e.stopPropagation();
+      press = { x: e.clientX, y: e.clientY, run: function () {}, el: chipEl };
+    });
     root.addEventListener('click', function (e) {
       if (e.target === help) { help.close(); return; }
       if (e.target === themeDlg || e.target.classList.contains('tback')) { themeDlg.close(); return; }
@@ -1408,7 +1414,7 @@
     var d = drag; drag = null; if (!d) return;
     d.el.removeAttribute('data-preview-edit-dragging'); document.documentElement.removeAttribute('data-preview-dragging');
     dropLine.hidden = true; setTarget(null);
-    if (!drop || !d.to) { showChip(d.el); return; }
+    if (!drop || !d.to) { if (d.el === sel) showChip(d.el); else select(d.el); return; }
     var t = d.to.el, inst = instanceOf(d.el), tinst = d.to.where !== 'inside' && instanceOf(t), target = identity(t);
     if (tinst) target.instance = tinst;
     structure('move', d.el, { target: target, where: d.to.where }, { el: t, where: d.to.where });
@@ -2283,8 +2289,9 @@
     else if (el === sel && e.detail > 1 && kindOf(el) === 'image' && !lockedRoot(el)) run = function () { openPanel(el, null, 'settings'); };
     else if (el === sel && codeBlock(el) === el) run = function () { beginCode(el); };
     else run = function () { select(el); };
-    // Pressing the selection waits: a click does the above, dragging moves it.
-    if (sel && sel.contains(el) && !lockedRoot(sel) && !active) { press = { x: x, y: y, run: run, el: sel }; return; }
+    // A press waits: a click does the above, dragging moves the element (the selection, when pressed inside it).
+    var mover = sel && sel.contains(el) ? sel : el;
+    if (!lockedRoot(mover) && !active) { press = { x: x, y: y, run: run, el: mover }; return; }
     run();
   }, true);
   document.addEventListener('mouseup', function (e) {
