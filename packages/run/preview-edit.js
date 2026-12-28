@@ -2355,9 +2355,10 @@
   // Text (only inline elements inside), drawings and code blocks are single rows.
   function layerLeaf(n) {
     if (/^(svg|math)$/i.test(n.tagName) || codeBlock(n)) return true;
+    var c, links = false;
+    for (c = n.firstElementChild; c; c = c.nextElementSibling) if (!SKIPKID.test(c.tagName)) { if (!INLINE.test(c.tagName)) return false; if (/^(A|LABEL)$/.test(c.tagName)) links = true; }
     for (var t = n.firstChild; t; t = t.nextSibling) if (t.nodeType === 3 && /\S/.test(t.data)) return true;
-    for (var c = n.firstElementChild; c; c = c.nextElementSibling) if (!SKIPKID.test(c.tagName) && (!INLINE.test(c.tagName) || /^(A|LABEL)$/.test(c.tagName))) return false;
-    return !!n.firstElementChild;
+    return !links && !!n.firstElementChild;
   }
   function layerKids(n) {
     if (!isPage(n) && layerLeaf(n)) return [];
@@ -2523,7 +2524,7 @@
     });
     layers.addEventListener('dblclick', function (e) { var el = rowEl(e.target); if (el && !e.target.closest('[data-lact]') && !isPage(el) && layerKids(el).length) { if (lopen.has(el)) lopen.delete(el); else lopen.add(el); drawLayers(); } });
     layers.addEventListener('mousedown', function (e) {
-      lmouse = true;
+      if (e.button === 0) lmouse = true;
       if (e.button !== 0 || e.target.closest('[data-lact]')) return;
       var el = rowEl(e.target); if (!el || isPage(el) || lockedRoot(el) || inData(el)) return;
       lpress = { x: e.clientX, y: e.clientY, el: el };
@@ -2532,7 +2533,7 @@
     ltree.addEventListener('mousemove', function (e) { if (ldrag) return; var el = rowEl(e.target); setHover(el && !isPage(el) ? el : null); });
     ltree.addEventListener('mouseleave', function () { if (!ldrag) setHover(null); });
     addEventListener('resize', function () { if (!layers.hidden) dockLayers(); });
-    addEventListener('blur', function () { if (lpress) endLayerDrag(false); });
+    addEventListener('blur', function () { lmouse = false; if (lpress) endLayerDrag(false); });
     document.addEventListener('mouseup', function () { lmouse = false; }, true);
   }
   layersOn = !!session('layers'); showLayers();
