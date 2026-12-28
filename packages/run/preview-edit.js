@@ -1499,13 +1499,26 @@
     return { el: el, where: where, row: row, line: line, lo: lo, hi: hi, x: row ? line : (lo + hi) / 2, y: row ? (lo + hi) / 2 : line };
   }
   function addable(el) { return !!el && !isPage(el) && !lockedRoot(el) && !inData(el); }
+  // The pointer is close to where a new element would go beside this one: just inside its edge, or in the gap past it.
+  function nearSlot(e, where, x, y) {
+    var r = e.getBoundingClientRect(); if (!r.width && !r.height) return null;
+    var g = spot(e, where), along = g.row ? x : y, cross = g.row ? y : x, size = g.row ? r.width : r.height;
+    if (cross < g.lo || cross > g.hi) return null;
+    var z = Math.min(14, Math.max(5, size / 4)), edge = where === 'after' ? (g.row ? r.right : r.bottom) : (g.row ? r.left : r.top);
+    var past = g.line !== edge ? Math.abs(2 * g.line - edge - edge) : 6;
+    return (where === 'after' ? along >= edge - z && along <= edge + past : along <= edge + z && along >= edge - past) ? g : null;
+  }
+  function slotOf(e, x, y) {
+    if (!addable(e) || !visible(e) || !(isPage(e.parentElement) || canHold(e.parentElement)) || lockedRoot(e.parentElement) && !isPage(e.parentElement)) return null;
+    var p = sib(e, -1);
+    return (!p || !addable(p) ? nearSlot(e, 'before', x, y) : null) || nearSlot(e, 'after', x, y);
+  }
   function gapAt(x, y, t) {
     if (!t || t.nodeType !== 1 || t === host) return null;
     var n = t.closest('svg') ? t.closest('svg').parentElement : t;
     if (n === document.documentElement) n = document.body;
     var lf = leafAt(n); if (lf) n = lf;
     var own = n === t || (isPage(n) && t === document.documentElement);
-    // In a container's own space (its padding, or a gap): the slot beside the nearest element in it.
     if (own && canHold(n)) {
       if (lockedRoot(n) || inData(n)) return null;
       var kids = kidsOf(n);
@@ -1515,24 +1528,12 @@
         if (b.right - b.left < 24 || b.bottom - b.top < 20) return null;
         return { el: n, where: 'inside', x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2 };
       }
-      var best = -1, bd = Infinity, rs = kids.map(function (c) { return c.getBoundingClientRect(); });
-      rs.forEach(function (r, i) { var d = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom)); if (d < bd) { bd = d; best = i; } });
-      if (bd > 40) return null;
-      var r0 = rs[best], prev = rs[best - 1], next = rs[best + 1];
-      var row = !!(prev && sameLine(prev, r0)) || !!(next && sameLine(next, r0)) || (kids.length === 1 && flexRow(n));
-      var i = best, where = (row ? x > (r0.left + r0.right) / 2 : y > (r0.top + r0.bottom) / 2) ? 'after' : 'before';
-      // A gap belongs to the element before it ("after"); a copy a data list shows passes it on.
-      if (where === 'before' && i > 0 && addable(kids[i - 1])) { i--; where = 'after'; }
-      if (!addable(kids[i])) { if (where === 'after' && addable(kids[i + 1])) { i++; where = 'before'; } else return null; }
-      return spot(kids[i], where);
+      // In the gap between its elements, or just past one.
+      for (var k = 0; k < kids.length; k++) { var gk = slotOf(kids[k], x, y); if (gk) return gk; }
     }
-    // Over an element: after it, at its ending edge; before it near the start of a first one.
-    var el = n;
-    while (el && !isPage(el) && !(el.parentElement && canHold(el.parentElement))) el = el.parentElement;
-    if (!addable(el) || lockedRoot(el.parentElement) && !isPage(el.parentElement)) return null;
-    var p0 = sib(el, -1);
-    if (!p0 || !addable(p0)) { var s0 = spot(el, 'before'); if (Math.abs((s0.row ? x : y) - s0.line) <= 6) return s0; }
-    return spot(el, 'after');
+    // The innermost element whose edge is close.
+    for (var e = n; e && !isPage(e); e = e.parentElement) { var ge = slotOf(e, x, y); if (ge) return ge; }
+    return null;
   }
   function showGap(g) {
     if (g && gap && g.el === gap.el && g.where === gap.where && g.x === gap.x && g.y === gap.y && g.line === gap.line && g.lo === gap.lo && g.hi === gap.hi) return;
@@ -1863,7 +1864,8 @@
     });
     flags.forEach(function (f) { shown[f.a] = 1; html += toggle('flag:' + f.k, f.label, a[f.a] === f.v); });
     var tn = tipName(a), tip = !tn ? '' : /\.(html|safe)(\.|$)/.test(tn) ? null : tipText(a[tn]);
-    if (!/^X-/.test(el.tagName) && !isPage(el) && tip != null) { if (tn) shown[tn] = 1; html += field('tip', 'Tooltip', tip, null, 'Shown when the pointer rests on it'); }
+    if (isPage(el)) tip = null;
+    if (!/^X-/.test(el.tagName) && tip != null) { if (tn) shown[tn] = 1; html += field('tip', 'Tooltip', tip, null, 'Shown when the pointer rests on it'); }
     var rest = Object.keys(a).filter(function (n) { return !shown[n] && !RUNTIME.test(n); });
     var plain = rest.filter(function (n) { return !CODE.test(n); }), code = rest.filter(function (n) { return CODE.test(n); });
     html += (k || flags.length || tn || tip != null ? '<hr class="gap">' : '') +
