@@ -1466,9 +1466,18 @@
     var block = Array.prototype.some.call(n.children, function (c) { return !INLINE.test(c.tagName); });
     return block || !/\S/.test(n.textContent);
   }
-  function fromData(n) { return Array.prototype.some.call(n.children, function (c) { return c.tagName === 'TEMPLATE' && (c.hasAttribute('x-for') || c.hasAttribute('x-if')); }); }
-  // Inside something a data list or a condition shows: what's written there can't be added to here.
-  function inData(n) { for (var a = n; a && a !== document.body; a = a.parentElement) if (a.parentElement && fromData(a.parentElement)) return true; return false; }
+  // A copy a data list or a condition shows (Alpine's own record of what each template made): not written in the source.
+  function rendered(el) {
+    var p = el.parentElement; if (!p) return false;
+    return Array.prototype.some.call(p.children, function (t) {
+      if (t.tagName !== 'TEMPLATE') return false;
+      if (t._x_currentIfEl === el) return true;
+      var l = t._x_lookup; if (!l) return false;
+      if (typeof l.forEach === 'function' && typeof l.get === 'function') { var hit = false; l.forEach(function (v) { if (v === el) hit = true; }); return hit; }
+      return Object.keys(l).some(function (k) { return l[k] === el; });
+    });
+  }
+  function inData(n) { for (var a = n; a && a !== document.body; a = a.parentElement) if (rendered(a)) return true; return false; }
   function sameLine(a, b) { return Math.abs(a.top - b.top) < Math.min(a.height, b.height) / 2; }
   function gapAt(x, y, t) {
     if (!t || t.nodeType !== 1 || t === host) return null;
@@ -1477,7 +1486,7 @@
     var lf = leafAt(n); if (lf) n = lf;
     while (n && !canHold(n)) n = n.parentElement;
     if (!n || lockedRoot(n) || inData(n)) return null;
-    var kids = fromData(n) ? null : kidsOf(n);
+    var kids = kidsOf(n);
     if (kids && !kids.length) {
       if (n.textContent.trim() || instanceOf(n) || (!isPage(n) && getComputedStyle(n).backgroundImage !== 'none')) return null;
       var b = isPage(n) ? { left: 0, top: 0, right: innerWidth, bottom: innerHeight - floor() } : n.getBoundingClientRect();
@@ -1490,17 +1499,19 @@
       var c = list[i], r = rs[i];
       [['before', i - 1], ['after', i + 1]].forEach(function (p) {
         var q = rs[p[1]], back = p[0] === 'before';
-        // A gap between two elements belongs to the first one ("after"), so it shows once.
-        if (back && q) return;
-        var row = q ? sameLine(q, r) : rowish, line, lo, hi, d;
-        // A wrapping row or grid: the next one is on another line, so the line goes at this one's edge.
-        if (q && !row && rowish) { row = true; q = null; }
+        // A gap between two elements belongs to the first one ("after"), so it shows once; after a shown copy, to the second.
+        if (back && q && !rendered(list[i - 1])) return;
+        var prev = rs[i - 1], next = rs[i + 1], beside = !!prev && sameLine(prev, r), row = q ? sameLine(q, r) : beside || (!!next && sameLine(next, r)) || rowish, line, lo, hi, d;
+        // The end of a wrapping row: beside the one before, the next starts a new line, so the line goes at this one's edge.
+        if (q && !row && beside) { row = true; q = null; }
         if (row) {
-          line = back ? r.left : q ? (q.left + r.right) / 2 : r.right;
-          if (y < r.top - 28 || y > r.bottom) return; d = q && x >= r.right && x <= q.left ? 0 : Math.abs(x - line); lo = r.top; hi = r.bottom;
+          var a0 = back ? (q ? q.right : r.left) : r.right, a1 = back ? r.left : (q ? q.left : r.right);
+          line = a0 <= a1 ? (a0 + a1) / 2 : back ? r.left : r.right;
+          if (y < r.top - 28 || y > r.bottom) return; d = q && x >= a0 && x <= a1 ? 0 : Math.abs(x - line); lo = r.top; hi = r.bottom;
         } else {
-          line = back ? r.top : q && q.top >= r.bottom ? (q.top + r.bottom) / 2 : r.bottom;
-          if (x < r.left - 28 || x > r.right) return; d = q && y >= r.bottom && y <= q.top ? 0 : Math.abs(y - line); lo = r.left; hi = r.right;
+          var b0 = back ? (q ? q.bottom : r.top) : r.bottom, b1 = back ? r.top : (q ? q.top : r.bottom);
+          line = b0 <= b1 ? (b0 + b1) / 2 : back ? r.top : r.bottom;
+          if (x < r.left - 28 || x > r.right) return; d = q && y >= b0 && y <= b1 ? 0 : Math.abs(y - line); lo = r.left; hi = r.right;
         }
         if (d > R || (best && d >= best.d)) return;
         // The + sits at the start of the line, outside the element where there's room, so it never covers what's clicked.
@@ -1510,18 +1521,18 @@
       });
     };
     // Reaches across the gap to the next element, so the middle of a wide gap counts.
-    var near = function (r, q) { return x >= r.left - 28 && x <= Math.max(r.right, q ? q.left : 0) + R && y >= r.top - 28 && y <= Math.max(r.bottom, q ? q.top : 0) + R; };
+    var near = function (r, q, pr) { return x >= Math.min(r.left - 28, pr ? pr.right : Infinity) && x <= Math.max(r.right, q ? q.left : 0) + R && y >= Math.min(r.top - 28, pr ? pr.bottom : Infinity) && y <= Math.max(r.bottom, q ? q.top : 0) + R; };
     var levels = [];
     if (kids) levels.push({ list: kids, only: null });
     for (var a = n; a && !isPage(a); a = a.parentElement) {
-      var p = a.parentElement; if (!p || !canHold(p) || lockedRoot(a) || fromData(p)) break;
+      var p = a.parentElement; if (!p || !canHold(p) || lockedRoot(a)) break;
       levels.push({ list: kidsOf(p), only: a });
     }
     levels.forEach(function (lv) {
       var list = lv.list, rs = list.map(function (c) { return c.getBoundingClientRect(); }), par = list[0] && list[0].parentElement;
-      // Side by side when any two share a line; a lone element in a flex row counts too.
-      var rowish = list.length > 1 ? rs.some(function (r, i) { return i > 0 && sameLine(rs[i - 1], r); }) : !!par && /flex/.test(getComputedStyle(par).display) && /^row/.test(getComputedStyle(par).flexDirection);
-      for (var i = 0; i < list.length; i++) if ((!lv.only || list[i] === lv.only) && near(rs[i], rs[i + 1]) && !lockedRoot(list[i])) consider(list, i, rs, rowish);
+      // A lone element in a flex row sits side by side; otherwise each one's neighbours decide.
+      var rowish = list.length === 1 && !!par && /flex/.test(getComputedStyle(par).display) && /^row/.test(getComputedStyle(par).flexDirection);
+      for (var i = 0; i < list.length; i++) if ((!lv.only || list[i] === lv.only) && near(rs[i], rs[i + 1], rs[i - 1]) && !lockedRoot(list[i]) && !rendered(list[i])) consider(list, i, rs, rowish);
     });
     return best;
   }
