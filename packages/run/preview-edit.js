@@ -12,7 +12,7 @@
   var MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   var OPT = MAC ? '⌥' : 'Alt', ALT = MAC ? '⌥' : 'Alt+', SHIFT = MAC ? '⇧' : 'Shift+', MOD = MAC ? '⌘' : 'Ctrl+', RET = MAC ? '↵' : 'Enter', HIDE_KEY = ALT + 'H', THEME_KEY = ALT + 'T', LAYERS_KEY = ALT + 'L';
   var barHidden = false, active = null, hover = null, quiet = {}, mode = false, altDown = 0, passing = false, info = null, host, root, menu, help, toastEl, toastTimer = 0;
-  var sel = null, target = null, chip, chipEl = null, fmenu, panel, popState = null, themeDlg, pageFrame, intoBox, gapLine, plusBtn, adding = false, gap = null, pageH = {}, layers, ltree, layersOn = false;
+  var sel = null, target = null, chip, chipEl = null, fmenu, panel, popState = null, themeDlg, pageFrame, intoBox, gapLine, plusBtn, adding = false, gap = null, pageH = {}, layers, ltree, layersOn = false, tipEl, tipFor = null, tipTimer = 0, tipWarm = 0;
 
   function store(k, v) { try { if (v === undefined) return JSON.parse(localStorage.getItem('preview-edit:' + k)); localStorage.setItem('preview-edit:' + k, JSON.stringify(v)); } catch (e) { } }
   function session(k, v) { try { if (v === undefined) return JSON.parse(sessionStorage.getItem('preview-edit:' + k)); sessionStorage.setItem('preview-edit:' + k, JSON.stringify(v)); } catch (e) { } }
@@ -753,6 +753,7 @@
     ':host{--field:rgba(255,255,255,.7);--inv:#fff;--bg:rgba(255,255,255,.92);--line:rgba(0,0,0,.1);--fg:#52525b;--strong:#18181b;--on:rgba(0,0,0,.08);--hover:rgba(0,0,0,.05);--mute:#71717a;--err:#b42318;--shadow:0 8px 28px rgba(0,0,0,.12),0 1px 3px rgba(0,0,0,.08)}' +
     ':host([data-scheme=dark]){--field:rgba(0,0,0,.25);--inv:#18181b;--bg:rgba(30,30,33,.92);--line:rgba(255,255,255,.12);--fg:#a1a1aa;--strong:#fafafa;--on:rgba(255,255,255,.14);--hover:rgba(255,255,255,.07);--mute:#8b8b94;--err:#f97066;--shadow:0 8px 28px rgba(0,0,0,.5),0 1px 3px rgba(0,0,0,.4)}' +
     '*{box-sizing:border-box}' +
+    '.tip{position:fixed;left:0;top:0;z-index:3;max-width:220px;width:max-content;padding:2px 8px;border-radius:6px;font:12px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--inv);background:var(--strong);box-shadow:0 1px 3px rgba(0,0,0,.15);pointer-events:none;opacity:0;scale:.95;transition:opacity .15s ease-out,scale .15s ease-out}.tip[hidden]{display:none}.tip.on{opacity:1;scale:1}' +
     '.layers{position:fixed;top:12px;bottom:12px;left:12px;width:260px;display:flex;flex-direction:column;border-radius:12px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);color:var(--fg);overflow:hidden}' +
     '.layers[hidden]{display:none}.layers.right{left:auto;right:12px}' +
     '.layers.narrow{top:50%;left:50%;right:auto;bottom:auto;transform:translate(-50%,-50%);width:min(340px,calc(100vw - 24px));height:min(70vh,520px)}' +
@@ -857,7 +858,7 @@
     root.innerHTML = '<style>' + STYLE + '</style>' +
       '<div class="pageframe" hidden></div><div class="into" hidden></div><div class="dropline" hidden></div><div class="gapline" hidden></div><div class="ui chip" hidden></div><button class="ui plus" data-act="plus" hidden></button><div class="ui fmenu" role="menu" hidden></div><div class="ui panel" role="dialog" aria-label="Element" hidden></div>' +
       '<div class="ui layers" role="dialog" aria-label="Layers" hidden><div class="lhead"><button data-lact="shut" aria-label="Collapse layers" title="Collapse">' + svg('shut', 15) + '</button><strong>Layers</strong><button data-lact="close" aria-label="Close layers" title="Close (' + LAYERS_KEY + ')">' + svg('close', 15) + '</button></div><div class="ltree" role="tree" aria-label="Page elements"></div></div>' +
-      '<div class="ui wrap">' +
+      '<div class="ui tip" role="tooltip" hidden></div><div class="ui wrap">' +
       '<div class="toast" role="status" hidden></div>' +
       '<div class="menu" role="menu" hidden></div>' +
       '<dialog class="help" aria-labelledby="help-title" tabindex="-1"></dialog>' +
@@ -874,6 +875,12 @@
     chip = root.querySelector('.chip'); fmenu = root.querySelector('.fmenu'); panel = root.querySelector('.panel'); dropLine = root.querySelector('.dropline');
     pageFrame = root.querySelector('.pageframe'); intoBox = root.querySelector('.into'); gapLine = root.querySelector('.gapline'); plusBtn = root.querySelector('.plus');
     plusBtn.innerHTML = svg('plus', 12);
+    tipEl = root.querySelector('.tip'); root.appendChild(tipEl);
+    root.addEventListener('mouseover', function (e) { var n = tipTarget(e.target); if (n !== tipFor) showTip(n); });
+    root.addEventListener('mouseout', function (e) { if (tipFor && !(e.relatedTarget && tipFor.contains(e.relatedTarget))) showTip(null); });
+    root.addEventListener('mousedown', function () { showTip(null); }, true);
+    root.addEventListener('keydown', function () { showTip(null); }, true);
+    addEventListener('scroll', function () { showTip(null); }, true);
     layers = root.querySelector('.layers'); ltree = layers.querySelector('.ltree'); wireLayers();
     root.addEventListener('input', function (e) { if (e.target.closest('.theme') || e.target.name === 'picker') themeInput(e); else popInput(e); });
     root.addEventListener('change', function (e) { if (e.target.name === 'addimage') addImage(e.target.files[0]); else if (e.target.name === 'file') chooseFile(e.target.files[0]); else if (e.target.name === 'options' && popState) saveOptions(popState.el, e.target.value); else if (e.target.closest('.theme') || e.target.name === 'picker') themeChange(e); else { popInput(e); if (e.target.closest('.panel') && popState && /^(href|alt|title|src|tip|blank|role|a:.*|flag:.*)$/.test(e.target.name)) commitPop(); } });
@@ -953,6 +960,27 @@
   // A 0×0 box at the viewport's corner, so the bar, label, menu and boxes inside place themselves against the viewport.
   var HOST = { all: 'initial', display: 'block', position: 'fixed', left: '0', right: 'auto', top: '0', bottom: 'auto', width: '0', height: '0', overflow: 'visible',
     margin: '0', padding: '0', transform: 'none', filter: 'none', 'z-index': '2147483647', visibility: 'visible', opacity: '1', 'pointer-events': 'auto', contain: 'none' };
+  // Manifest's tooltips for the bar's own controls: titles become data-tip, shown after a pause, then at once while moving between controls.
+  function tipTarget(t) {
+    var n = t && t.closest && t.closest('[title],[data-tip]'); if (!n || n === themeDlg) return null;
+    if (n.hasAttribute('title')) {
+      var v = n.getAttribute('title'); n.removeAttribute('title');
+      if (v) { n.setAttribute('data-tip', v); if (!n.hasAttribute('aria-label') && !n.textContent.trim()) n.setAttribute('aria-label', v); }
+    }
+    return n.getAttribute('data-tip') ? n : null;
+  }
+  function showTip(n) {
+    clearTimeout(tipTimer); tipFor = n;
+    if (!n) { if (!tipEl.hidden) tipWarm = Date.now(); tipEl.classList.remove('on'); tipEl.hidden = true; return; }
+    tipTimer = setTimeout(function () {
+      if (tipFor !== n || !n.isConnected) return;
+      tipEl.textContent = n.getAttribute('data-tip'); tipEl.hidden = false;
+      var r = n.getBoundingClientRect(), w = tipEl.offsetWidth, h = tipEl.offsetHeight, g = 8, vh = innerHeight;
+      var y = r.bottom + g + h <= vh - 4 ? r.bottom + g : r.top - g - h, x = Math.max(4, Math.min(innerWidth - w - 4, r.left + r.width / 2 - w / 2));
+      tipEl.style.transform = 'translate(' + Math.round(x) + 'px,' + Math.round(Math.max(4, y)) + 'px)';
+      requestAnimationFrame(function () { if (tipFor === n) tipEl.classList.add('on'); });
+    }, Date.now() - tipWarm < 400 ? 0 : 500);
+  }
   function place() {
     for (var k in HOST) host.style.setProperty(k, k === 'display' && barHidden ? 'none' : HOST[k], 'important');
   }
