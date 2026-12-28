@@ -563,6 +563,12 @@ function initializeAuthStore() {
             }
         }));
 
+    // Set when an OAuth sign-in fails with guestUpgrade on: Appwrite would refuse to upgrade a later guest to that
+    // account, so loginOAuth ends the guest instead. Survives reloads; ends with a sign-in or a logout
+    const REPLACE_GUEST_KEY = 'manifest:auth:replace-guest';
+    ['manifest:auth:login', 'manifest:auth:logout'].forEach(type =>
+        window.addEventListener(type, () => { try { localStorage.removeItem(REPLACE_GUEST_KEY); } catch (e) { } }));
+
     // Unverified session: recheck on reconnect, on return to the tab, and on a bounded backoff
     const RECHECK_DELAYS_MS = [2000, 5000, 15000, 60000];
     const recheck = () => { Alpine.store('auth')?._recheckSession?.(); };
@@ -727,7 +733,8 @@ function initializeAuthStore() {
         magicLinkSent: false,
         magicLinkExpired: false,
         signInPending: false, // A sign-in link awaits confirmation
-        _callbackPending: false, // A sign-in callback is being handled
+        _callbackPending: false, // The url's sign-in callback is being handled (set by init, cleared by auth main)
+        _confirmPending: false, // confirmSignIn is signing in
         _guestRequest: null, // guest-auto creation in flight
         otpSent: false, // OTP (email/phone): a code has been sent and is awaiting entry
         otpExpired: false, // OTP (email/phone): the entered code was wrong/expired
@@ -1060,15 +1067,16 @@ function initializeAuthStore() {
                 this._initialized = true;
                 this._initializing = false;
 
+                let callbackInfo = null;
+                try { callbackInfo = window.ManifestAppwriteAuthCallbacks?.detect?.() || null; } catch (e) { /* no-op */ }
+                // Held from here: a recheck may finish before auth main starts
+                this._callbackPending = !!(callbackInfo?.hasCallback || callbackInfo?.hasExpired || callbackInfo?.oauthError);
+
                 // Guest-auto / callback sign-in follows: scoped data holds instead of flashing signed-out.
                 // Not while unverified: nothing signs in until Appwrite is reachable (the recheck handles it)
                 if (!this.isAuthenticated && !this._sessionUnverified) {
-                    let callback = false;
-                    try {
-                        // Team invites need an existing session (acceptInvite refuses signed-out), so they don't sign in
-                        const info = window.ManifestAppwriteAuthCallbacks?.detect?.();
-                        callback = !!(info?.hasCallback && !info.isTeamInvite);
-                    } catch (e) { /* no-op */ }
+                    // Team invites need an existing session (acceptInvite refuses signed-out), so they don't sign in
+                    const callback = !!(callbackInfo?.hasCallback && !callbackInfo.isTeamInvite);
                     if (this._guestAuto || callback) this._signInPendingUntil = Date.now() + SIGN_IN_PENDING_MS;
                 }
 
@@ -1354,9 +1362,24 @@ function initializeAuthStore() {
 
         // guest-auto: create the guest, unless someone is signed in, may be, or is signing in
         _ensureGuest() {
-            if (!this._guestAuto || this.isAuthenticated || this._sessionUnverified || this.signInPending || this._callbackPending || !this._createAnonymousSession) return;
-            if (!this._guestRequest) this._guestRequest = this._createAnonymousSession().finally(() => { this._guestRequest = null; });
+            if (!this._guestAuto || this.isAuthenticated || this._sessionUnverified || this.signInPending || this._callbackPending || this._confirmPending || !this._createAnonymousSession) return;
+            if (this._guestRequest) return this._guestRequest;
+            // A failed sign-in's own reason outlives a failed guest
+            const reason = this.error;
+            const signInFailed = !!reason || this.magicLinkExpired;
+            this._guestRequest = this._createAnonymousSession().then(result => {
+                if (signInFailed && result?.success === false && this.error === result.error) this.error = reason;
+                return result;
+            }).finally(() => { this._guestRequest = null; });
             return this._guestRequest;
+        },
+
+        _replaceNextGuest() {
+            try { localStorage.setItem(REPLACE_GUEST_KEY, '1'); } catch (e) { }
+        },
+
+        _replacesGuest() {
+            try { return localStorage.getItem(REPLACE_GUEST_KEY) === '1'; } catch (e) { return false; }
         },
 
         _clearIdentity() {
@@ -1783,9 +1806,7 @@ async function initializeAppwriteAuthPlugin() {
             }
 
             // After store init, process callbacks and validate config
-            const onInitialized = async () => {
-                if (_initHandled) return;
-                _initHandled = true;
+            const handleInitialized = async () => {
                 const callbacks = window.ManifestAppwriteAuthCallbacks;
                 const callbackInfo = callbacks ? callbacks.detect() : null;
                 const returning = !!callbackInfo && !!(callbackInfo.hasCallback || callbackInfo.hasExpired || callbackInfo.oauthError);
@@ -1811,14 +1832,18 @@ async function initializeAppwriteAuthPlugin() {
 
                 // Process callbacks after store is initialized
                 if (returning) {
-                    try {
-                        await callbacks.process(callbackInfo);
-                    } catch (error) {
-                        console.warn('[Manifest Appwrite Auth] Callback failed:', error);
-                    }
-                    store._callbackPending = false;
+                    await callbacks.process(callbackInfo);
                 }
-
+            };
+            const onInitialized = async () => {
+                if (_initHandled) return;
+                _initHandled = true;
+                try {
+                    await handleInitialized();
+                } catch (error) {
+                    console.warn('[Manifest Appwrite Auth] Work after init failed:', error);
+                }
+                store._callbackPending = false;
                 store._ensureGuest();
             };
             // Init may have finished inside the start delay
@@ -6915,11 +6940,11 @@ function initializeMagicLinks() {
                 pendingMagicSignIn = null;
                 this.signInPending = false;
                 if (!pending) return { success: false, error: 'No sign-in is waiting for confirmation' };
-                this._callbackPending = true;
+                this._confirmPending = true;
                 try {
                     return await this.handleMagicLinkCallback(pending.userId, pending.secret, pending.tokenId);
                 } finally {
-                    this._callbackPending = false;
+                    this._confirmPending = false;
                     this._ensureGuest();
                 }
             };
@@ -7183,7 +7208,7 @@ function handleMagicLinkCallbacks() {
             }
         });
     };
-    window.addEventListener('manifest:auth:callback:expired', event => event.detail.waitUntil(handleExpired(event)));
+    window.addEventListener('manifest:auth:callback:expired', event => { const done = handleExpired(event); event.detail.waitUntil?.(done); });
 
     // Handle valid magic link callback
     const handleLink = async (event) => {
@@ -7208,7 +7233,7 @@ function handleMagicLinkCallbacks() {
         const ask = new CustomEvent('manifest:auth:signin-confirm', { cancelable: true });
         if (window.dispatchEvent(ask)) showSignInConfirm(store);
     };
-    window.addEventListener('manifest:auth:callback:magic', event => event.detail.waitUntil(handleLink(event)));
+    window.addEventListener('manifest:auth:callback:magic', event => { const done = handleLink(event); event.detail.waitUntil?.(done); });
 }
 
 // Initialize when Alpine is ready
@@ -8270,8 +8295,9 @@ function initializeOAuth() {
                 const returnUrl = `${currentUrl.origin}${currentUrl.pathname}?authAttempt=${attempt}`;
 
                 // Drop anonymous sessions before OAuth — except with guestUpgrade, where the
-                // session stays so Appwrite links the OAuth identity to it (preserving teams)
-                if (this.isAnonymous && this.session && !appwriteConfig?.guestUpgrade) {
+                // session stays so Appwrite links the OAuth identity to it (preserving teams),
+                // unless an OAuth sign-in already failed: its account exists, so linking is refused
+                if (this.isAnonymous && this.session && (!appwriteConfig?.guestUpgrade || this._replacesGuest())) {
                     try {
                         await this._beforeSessionEnd?.();
                         await this._appwrite.account.deleteSession(this.session.$id);
@@ -8514,13 +8540,14 @@ function handleOAuthCallbacks() {
         } catch (error) {
             store.error = error.message;
 
-            // Guest session is gone though sign-in failed. An upgraded guest gets its account back by signing in again
+            // Guest session is gone though sign-in failed. The next loginOAuth replaces any new guest, so an upgraded one gets its account back
             if (guestEnded) {
                 store._clearIdentity();
                 store._resetTeamsState?.();
             } else if (!store.session) {
                 store._clearIdentity();
             }
+            if (!store.isAuthenticated && store._appwriteConfig?.guestUpgrade) store._replaceNextGuest();
 
             // Sync state
             if (store._syncStateToStorage) {
@@ -8536,7 +8563,7 @@ function handleOAuthCallbacks() {
             store.inProgress = false;
         }
     };
-    window.addEventListener('manifest:auth:callback:oauth', event => event.detail.waitUntil(handleReturn(event)));
+    window.addEventListener('manifest:auth:callback:oauth', event => { const done = handleReturn(event); event.detail.waitUntil?.(done); });
 
     // Refused by Appwrite or the provider: the current session, guest or not, is untouched
     window.addEventListener('manifest:auth:callback:oauth-refused', (event) => {

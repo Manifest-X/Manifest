@@ -29,6 +29,12 @@ function initializeAuthStore() {
             }
         }));
 
+    // Set when an OAuth sign-in fails with guestUpgrade on: Appwrite would refuse to upgrade a later guest to that
+    // account, so loginOAuth ends the guest instead. Survives reloads; ends with a sign-in or a logout
+    const REPLACE_GUEST_KEY = 'manifest:auth:replace-guest';
+    ['manifest:auth:login', 'manifest:auth:logout'].forEach(type =>
+        window.addEventListener(type, () => { try { localStorage.removeItem(REPLACE_GUEST_KEY); } catch (e) { } }));
+
     // Unverified session: recheck on reconnect, on return to the tab, and on a bounded backoff
     const RECHECK_DELAYS_MS = [2000, 5000, 15000, 60000];
     const recheck = () => { Alpine.store('auth')?._recheckSession?.(); };
@@ -193,7 +199,8 @@ function initializeAuthStore() {
         magicLinkSent: false,
         magicLinkExpired: false,
         signInPending: false, // A sign-in link awaits confirmation
-        _callbackPending: false, // A sign-in callback is being handled
+        _callbackPending: false, // The url's sign-in callback is being handled (set by init, cleared by auth main)
+        _confirmPending: false, // confirmSignIn is signing in
         _guestRequest: null, // guest-auto creation in flight
         otpSent: false, // OTP (email/phone): a code has been sent and is awaiting entry
         otpExpired: false, // OTP (email/phone): the entered code was wrong/expired
@@ -526,15 +533,16 @@ function initializeAuthStore() {
                 this._initialized = true;
                 this._initializing = false;
 
+                let callbackInfo = null;
+                try { callbackInfo = window.ManifestAppwriteAuthCallbacks?.detect?.() || null; } catch (e) { /* no-op */ }
+                // Held from here: a recheck may finish before auth main starts
+                this._callbackPending = !!(callbackInfo?.hasCallback || callbackInfo?.hasExpired || callbackInfo?.oauthError);
+
                 // Guest-auto / callback sign-in follows: scoped data holds instead of flashing signed-out.
                 // Not while unverified: nothing signs in until Appwrite is reachable (the recheck handles it)
                 if (!this.isAuthenticated && !this._sessionUnverified) {
-                    let callback = false;
-                    try {
-                        // Team invites need an existing session (acceptInvite refuses signed-out), so they don't sign in
-                        const info = window.ManifestAppwriteAuthCallbacks?.detect?.();
-                        callback = !!(info?.hasCallback && !info.isTeamInvite);
-                    } catch (e) { /* no-op */ }
+                    // Team invites need an existing session (acceptInvite refuses signed-out), so they don't sign in
+                    const callback = !!(callbackInfo?.hasCallback && !callbackInfo.isTeamInvite);
                     if (this._guestAuto || callback) this._signInPendingUntil = Date.now() + SIGN_IN_PENDING_MS;
                 }
 
@@ -820,9 +828,24 @@ function initializeAuthStore() {
 
         // guest-auto: create the guest, unless someone is signed in, may be, or is signing in
         _ensureGuest() {
-            if (!this._guestAuto || this.isAuthenticated || this._sessionUnverified || this.signInPending || this._callbackPending || !this._createAnonymousSession) return;
-            if (!this._guestRequest) this._guestRequest = this._createAnonymousSession().finally(() => { this._guestRequest = null; });
+            if (!this._guestAuto || this.isAuthenticated || this._sessionUnverified || this.signInPending || this._callbackPending || this._confirmPending || !this._createAnonymousSession) return;
+            if (this._guestRequest) return this._guestRequest;
+            // A failed sign-in's own reason outlives a failed guest
+            const reason = this.error;
+            const signInFailed = !!reason || this.magicLinkExpired;
+            this._guestRequest = this._createAnonymousSession().then(result => {
+                if (signInFailed && result?.success === false && this.error === result.error) this.error = reason;
+                return result;
+            }).finally(() => { this._guestRequest = null; });
             return this._guestRequest;
+        },
+
+        _replaceNextGuest() {
+            try { localStorage.setItem(REPLACE_GUEST_KEY, '1'); } catch (e) { }
+        },
+
+        _replacesGuest() {
+            try { return localStorage.getItem(REPLACE_GUEST_KEY) === '1'; } catch (e) { return false; }
         },
 
         _clearIdentity() {

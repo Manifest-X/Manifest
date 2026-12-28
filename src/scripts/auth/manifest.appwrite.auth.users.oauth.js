@@ -54,8 +54,9 @@ function initializeOAuth() {
                 const returnUrl = `${currentUrl.origin}${currentUrl.pathname}?authAttempt=${attempt}`;
 
                 // Drop anonymous sessions before OAuth — except with guestUpgrade, where the
-                // session stays so Appwrite links the OAuth identity to it (preserving teams)
-                if (this.isAnonymous && this.session && !appwriteConfig?.guestUpgrade) {
+                // session stays so Appwrite links the OAuth identity to it (preserving teams),
+                // unless an OAuth sign-in already failed: its account exists, so linking is refused
+                if (this.isAnonymous && this.session && (!appwriteConfig?.guestUpgrade || this._replacesGuest())) {
                     try {
                         await this._beforeSessionEnd?.();
                         await this._appwrite.account.deleteSession(this.session.$id);
@@ -298,13 +299,14 @@ function handleOAuthCallbacks() {
         } catch (error) {
             store.error = error.message;
 
-            // Guest session is gone though sign-in failed. An upgraded guest gets its account back by signing in again
+            // Guest session is gone though sign-in failed. The next loginOAuth replaces any new guest, so an upgraded one gets its account back
             if (guestEnded) {
                 store._clearIdentity();
                 store._resetTeamsState?.();
             } else if (!store.session) {
                 store._clearIdentity();
             }
+            if (!store.isAuthenticated && store._appwriteConfig?.guestUpgrade) store._replaceNextGuest();
 
             // Sync state
             if (store._syncStateToStorage) {
@@ -320,7 +322,7 @@ function handleOAuthCallbacks() {
             store.inProgress = false;
         }
     };
-    window.addEventListener('manifest:auth:callback:oauth', event => event.detail.waitUntil(handleReturn(event)));
+    window.addEventListener('manifest:auth:callback:oauth', event => { const done = handleReturn(event); event.detail.waitUntil?.(done); });
 
     // Refused by Appwrite or the provider: the current session, guest or not, is untouched
     window.addEventListener('manifest:auth:callback:oauth-refused', (event) => {

@@ -285,11 +285,11 @@ function initializeMagicLinks() {
                 pendingMagicSignIn = null;
                 this.signInPending = false;
                 if (!pending) return { success: false, error: 'No sign-in is waiting for confirmation' };
-                this._callbackPending = true;
+                this._confirmPending = true;
                 try {
                     return await this.handleMagicLinkCallback(pending.userId, pending.secret, pending.tokenId);
                 } finally {
-                    this._callbackPending = false;
+                    this._confirmPending = false;
                     this._ensureGuest();
                 }
             };
@@ -553,7 +553,7 @@ function handleMagicLinkCallbacks() {
             }
         });
     };
-    window.addEventListener('manifest:auth:callback:expired', event => event.detail.waitUntil(handleExpired(event)));
+    window.addEventListener('manifest:auth:callback:expired', event => { const done = handleExpired(event); event.detail.waitUntil?.(done); });
 
     // Handle valid magic link callback
     const handleLink = async (event) => {
@@ -578,7 +578,7 @@ function handleMagicLinkCallbacks() {
         const ask = new CustomEvent('manifest:auth:signin-confirm', { cancelable: true });
         if (window.dispatchEvent(ask)) showSignInConfirm(store);
     };
-    window.addEventListener('manifest:auth:callback:magic', event => event.detail.waitUntil(handleLink(event)));
+    window.addEventListener('manifest:auth:callback:magic', event => { const done = handleLink(event); event.detail.waitUntil?.(done); });
 }
 
 // Initialize when Alpine is ready

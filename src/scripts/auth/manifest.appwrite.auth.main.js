@@ -29,9 +29,7 @@ async function initializeAppwriteAuthPlugin() {
             }
 
             // After store init, process callbacks and validate config
-            const onInitialized = async () => {
-                if (_initHandled) return;
-                _initHandled = true;
+            const handleInitialized = async () => {
                 const callbacks = window.ManifestAppwriteAuthCallbacks;
                 const callbackInfo = callbacks ? callbacks.detect() : null;
                 const returning = !!callbackInfo && !!(callbackInfo.hasCallback || callbackInfo.hasExpired || callbackInfo.oauthError);
@@ -57,14 +55,18 @@ async function initializeAppwriteAuthPlugin() {
 
                 // Process callbacks after store is initialized
                 if (returning) {
-                    try {
-                        await callbacks.process(callbackInfo);
-                    } catch (error) {
-                        console.warn('[Manifest Appwrite Auth] Callback failed:', error);
-                    }
-                    store._callbackPending = false;
+                    await callbacks.process(callbackInfo);
                 }
-
+            };
+            const onInitialized = async () => {
+                if (_initHandled) return;
+                _initHandled = true;
+                try {
+                    await handleInitialized();
+                } catch (error) {
+                    console.warn('[Manifest Appwrite Auth] Work after init failed:', error);
+                }
+                store._callbackPending = false;
                 store._ensureGuest();
             };
             // Init may have finished inside the start delay
