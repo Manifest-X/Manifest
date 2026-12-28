@@ -2493,7 +2493,7 @@ function placement(html, t, where, markup, fromIndent, flat = markup) {
   const own = t.children.filter(k => !k.implied);
   let tail = own.length;
   while (tail > 0 && own[tail - 1].name === 'script') tail--;
-  if (tail < own.length && tail > 0) return placement(html, own[tail], 'before', markup, fromIndent, flat);
+  if (tail < own.length) return placement(html, own[tail], 'before', markup, fromIndent, flat);
   const inner = html.slice(t.innerStart, t.innerEnd), base = tl.alone ? tl.indent : '', step = indentUnit(html);
   if (!inner.trim()) return { start: t.innerStart, end: t.innerEnd, text: tl.alone ? '\n' + base + step + reindent(markup, fromIndent, base + step) + '\n' + base : flat };
   const last = t.children.filter(k => !k.implied).pop(), ll = last && lineOf(html, last);

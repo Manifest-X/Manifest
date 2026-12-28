@@ -407,4 +407,12 @@ it('adds inside the page ahead of its closing scripts, and changes the page in n
     for (const op of [{ op: 'delete' }, { op: 'duplicate' }, { op: 'insert', where: 'after', element: 'h2' }, { op: 'lock', locked: true }])
         expect((await structure({ ...op, ...page })).reason).toMatch(/can't be changed here/)
     expect(src('index.html')).toBe(PAGE)
+    // As the page sends it: its live attributes (a class added while it runs), no text.
+    writeFileSync(path.join(dir, 'index.html'), PAGE.replace('<body>', '<body class="col">'))
+    r = await structure({ op: 'insert', page: '/', tag: 'body', match: { class: 'col dark' }, before: [], nth: 0, count: 1, scope: '', snth: 0, scount: 1, where: 'inside', element: 'h2' })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<x-badge tone="brand"></x-badge>\n  <h2>Heading 2</h2>\n</body>')
+    writeFileSync(path.join(dir, 'index.html'), '<!doctype html>\n<html>\n<body>\n  <script src="a.js"></script>\n</body>\n</html>\n')
+    r = await structure({ op: 'insert', page: '/', tag: 'body', match: {}, before: [], where: 'inside', element: 'h2' })
+    expect(src('index.html')).toContain('<body>\n  <h2>Heading 2</h2>\n  <script src="a.js"></script>')
 })
