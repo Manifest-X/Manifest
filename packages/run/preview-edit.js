@@ -12,7 +12,7 @@
   var MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   var OPT = MAC ? '⌥' : 'Alt', ALT = MAC ? '⌥' : 'Alt+', SHIFT = MAC ? '⇧' : 'Shift+', MOD = MAC ? '⌘' : 'Ctrl+', RET = MAC ? '↵' : 'Enter', HIDE_KEY = ALT + 'H', THEME_KEY = ALT + 'T';
   var barHidden = false, active = null, hover = null, quiet = {}, mode = false, altDown = 0, passing = false, info = null, host, root, menu, help, toastEl, toastTimer = 0;
-  var sel = null, target = null, chip, chipEl = null, fmenu, panel, popState = null, themeDlg, pageFrame, intoBox, gapLine, plusBtn, adding = false, gap = null;
+  var sel = null, target = null, chip, chipEl = null, fmenu, panel, popState = null, themeDlg, pageFrame, intoBox, gapLine, plusBtn, adding = false, gap = null, pageH = {};
 
   function store(k, v) { try { if (v === undefined) return JSON.parse(localStorage.getItem('preview-edit:' + k)); localStorage.setItem('preview-edit:' + k, JSON.stringify(v)); } catch (e) { } }
   function session(k, v) { try { if (v === undefined) return JSON.parse(sessionStorage.getItem('preview-edit:' + k)); sessionStorage.setItem('preview-edit:' + k, JSON.stringify(v)); } catch (e) { } }
@@ -836,7 +836,7 @@
     host = document.createElement('preview-edit-bar');
     root = host.attachShadow({ mode: 'open' });
     root.innerHTML = '<style>' + STYLE + '</style>' +
-      '<div class="pageframe" hidden></div><div class="into" hidden></div><div class="dropline" hidden></div><div class="gapline" hidden></div><button class="ui plus" data-act="plus" hidden></button><div class="ui chip" hidden></div><div class="ui fmenu" role="menu" hidden></div><div class="ui panel" role="dialog" aria-label="Element" hidden></div>' +
+      '<div class="pageframe" hidden></div><div class="into" hidden></div><div class="dropline" hidden></div><div class="gapline" hidden></div><div class="ui chip" hidden></div><button class="ui plus" data-act="plus" hidden></button><div class="ui fmenu" role="menu" hidden></div><div class="ui panel" role="dialog" aria-label="Element" hidden></div>' +
       '<div class="ui wrap">' +
       '<div class="toast" role="status" hidden></div>' +
       '<div class="menu" role="menu" hidden></div>' +
@@ -1059,13 +1059,15 @@
     if (!barHidden && b.width && b.left < x + w + 8 && b.top < y + h + 8) { if (pin === 'left') x = b.right + 8; else y = b.bottom + 8; }
     return { x: x, y: y };
   }
-  function selectParent() { var p = sel && upOf(sel); if (!p) return; if (active) commit(); var open = !panel.hidden, tab = panelTab; select(p); if (open) openPanel(p, null, tab); }
+  function selectParent() { var p = sel && upOf(sel); if (!p) return; if (active) commit(); var open = !panel.hidden, tab = panelTab; select(p); if (open) { openPanel(p, null, tab); keepFocus('parent'); } }
+  // After walking from the menu, the same item keeps focus, so Return walks on.
+  function keepFocus(act) { var b = panel.querySelector('[data-act=' + act + ']:not([disabled])') || panel.querySelector('[role=tab][aria-selected=true]'); if (b) b.focus(); }
   function selectChild() {
     if (!sel) return;
     if (lockedRoot(sel)) { toast('This is locked. Unlock it to change what\'s inside.'); return; }
     if (isText(sel)) { closePanel(); begin(sel); return; }
     var c = firstChild(sel); if (!c) { toast('There\'s nothing inside this to select.'); return; }
-    var open = !panel.hidden, tab = panelTab; select(c); if (open) openPanel(c, null, tab);
+    var open = !panel.hidden, tab = panelTab; select(c); if (open) { openPanel(c, null, tab); keepFocus('child'); }
   }
 
   // The panel keeps one size for every tab (the Element tab's), and sits beside the element where it
@@ -1085,7 +1087,7 @@
     popState = keep;
     panelForm = form || null;
     var r = el.getBoundingClientRect(), w = 360, h = panelHeight(), vw = innerWidth, vh = innerHeight - floor(), g = 10;
-    if (isPage(el)) { panelSide = 'page'; showTab(tab || 'element', focus); return; }
+    if (isPage(el)) { panelSide = 'page'; pageH = {}; [['element', elementTab], ['settings', settingsTab]].forEach(function (t) { panel.innerHTML = panelTop(t[0]) + '<div class="pbody">' + t[1](el) + '</div>'; pageH[t[0]] = panel.offsetHeight; }); showTab(tab || 'element', focus); return; }
     panelSide = vw - r.right >= w + g + 8 ? 'right' : r.left >= w + g + 8 ? 'left' : vh - r.bottom >= h + g + 8 ? 'below' : r.top >= h + g + 8 ? 'above' : null;
     if (!panelSide) { var c = chip.getBoundingClientRect(); at = at || (chip.hidden ? { x: r.left, y: r.top } : { x: c.left, y: c.bottom + 4 }); panelSide = { dx: at.x - r.left, dy: at.y - r.top }; }
     showTab(tab || 'element', focus);
@@ -1116,6 +1118,7 @@
     if (tab !== 'settings' && popState) savePop();
     if (tab !== 'element') panelForm = null;
     panelTab = tab; if (!adding) session('tab', tab);
+    if (isPage(panelEl) && !adding) panelH = pageH[tab] || 420;
     var el = panelEl, locked = tab !== 'element' && lockedRoot(el);
     var body = locked ? lockedTab(tab) : tab === 'element' ? elementTab(el) : tab === 'add' ? addTab(el) : tab === 'styles' ? stylesTab(el) : settingsTab(el);
     panel.innerHTML = panelTop(tab) + '<div class="pbody" data-tab="' + tab + '">' + body + '</div>';
@@ -1225,7 +1228,7 @@
         '<small class="hint">Saved as its own file in components/. Copies you place later all share it.</small>' +
         '<div class="acts"><span class="grow"></span><button data-act="form-cancel" class="ghost">Cancel</button><button data-act="make" class="primary">Make component</button></div></div>';
     }
-    if (isPage(el)) return item('child', 'Select first child', RET, !firstChild(el)) + item('source', 'Open source file') + '<hr>' + item('ptheme', 'Edit theme…', MAC ? '⌥T' : 'Alt+T');
+    if (isPage(el)) return item('child', 'Select first child', RET, !firstChild(el)) + item('unselect', 'Unselect', 'Esc') + item('source', 'Open source file') + '<hr>' + item('ptheme', 'Edit theme…', MAC ? '⌥T' : 'Alt+T');
     var par = upOf(el), inst = instanceOf(el), lock = lockedRoot(el), own = lock === el;
     return item('parent', 'Select parent', 'Esc', !par) +
       (isText(el) ? '' : item('child', 'Select first child', RET, !!lock || !firstChild(el))) +
@@ -1410,12 +1413,12 @@
     return !!cs && /flex/.test(cs.display) && /^row/.test(cs.flexDirection);
   }
   function dropAt(x, y) {
-    var t = pickAt(document.elementFromPoint(x, y)), el = drag.el;
+    var hit = document.elementFromPoint(x, y), t = pickAt(hit) || (hit === document.body || hit === document.documentElement ? document.body : null), el = drag.el;
     if (t && t.closest('[data-locked]') && lockedRoot(t) !== t) t = lockedRoot(t);
     if (!t || el.contains(t)) return null;
     var lf = leafAt(t); if (lf && lf !== t && lf.contains(t)) t = lf;
     var near = function (c) { var b = c.getBoundingClientRect(); return Math.hypot(Math.max(b.left - x, 0, x - b.right), Math.max(b.top - y, 0, y - b.bottom)); };
-    if (holds(t) && !t.contains(el)) {
+    if ((holds(t) || isPage(t)) && (isPage(t) || !t.contains(el))) {
       var kids = Array.prototype.filter.call(t.children, function (c) { return visible(c) && c !== el && !/^(SCRIPT|STYLE|TEMPLATE)$/.test(c.tagName); });
       var key = t._manifestComponent ? compName(t) : fileKey(t);
       if (!kids.length) return key === fileKey(el) || (el._manifestComponent && key === 'page') ? { el: t, where: 'inside', key: key } : null;
@@ -1426,8 +1429,8 @@
     return { el: t, where: (row ? x < r.left + r.width / 2 : y < r.top + r.height / 2) ? 'before' : 'after', row: row };
   }
   function showBox(box, n) {
-    if (!n || n === document.body || n === document.documentElement) { box.hidden = true; return; }
-    var r = n.getBoundingClientRect(), st = box.style;
+    if (!n || n === document.documentElement) { box.hidden = true; return; }
+    var r = isPage(n) ? { left: 0, top: 0, width: innerWidth, height: innerHeight } : n.getBoundingClientRect(), st = box.style;
     box.hidden = false; st.left = r.left + 'px'; st.top = r.top + 'px'; st.width = r.width + 'px'; st.height = r.height + 'px';
   }
   function showDrop(d) {
@@ -1479,62 +1482,57 @@
   }
   function inData(n) { for (var a = n; a && a !== document.body; a = a.parentElement) if (rendered(a)) return true; return false; }
   function sameLine(a, b) { return Math.abs(a.top - b.top) < Math.min(a.height, b.height) / 2; }
+  function sib(el, dir) {
+    for (var o = dir < 0 ? el.previousElementSibling : el.nextElementSibling; o; o = dir < 0 ? o.previousElementSibling : o.nextElementSibling)
+      if (!SKIPKID.test(o.tagName) && !o.hasAttribute('data-preview-edit-ui') && visible(o)) return o;
+    return null;
+  }
+  function flexRow(p) { var cs = p && getComputedStyle(p); return !!cs && /flex/.test(cs.display) && /^row/.test(cs.flexDirection); }
+  // Where a new element goes beside this one: the middle of its ending edge (or starting edge, for before), in its flow.
+  function spot(el, where) {
+    var r = el.getBoundingClientRect(), p = sib(el, -1), nx = sib(el, 1), pr = p && p.getBoundingClientRect(), nr = nx && nx.getBoundingClientRect();
+    var row = !!(pr && sameLine(pr, r)) || !!(nr && sameLine(nr, r)) || (!p && !nx && flexRow(el.parentElement));
+    var q = where === 'after' ? nr : pr, line;
+    if (row) line = where === 'after' ? (q && sameLine(q, r) && q.left >= r.right ? (r.right + q.left) / 2 : r.right) : (q && sameLine(q, r) && q.right <= r.left ? (q.right + r.left) / 2 : r.left);
+    else line = where === 'after' ? (q && q.top >= r.bottom ? (r.bottom + q.top) / 2 : r.bottom) : (q && q.bottom <= r.top ? (q.bottom + r.top) / 2 : r.top);
+    var lo = row ? r.top : r.left, hi = row ? r.bottom : r.right;
+    return { el: el, where: where, row: row, line: line, lo: lo, hi: hi, x: row ? line : (lo + hi) / 2, y: row ? (lo + hi) / 2 : line };
+  }
+  function addable(el) { return !!el && !isPage(el) && !lockedRoot(el) && !inData(el); }
   function gapAt(x, y, t) {
     if (!t || t.nodeType !== 1 || t === host) return null;
     var n = t.closest('svg') ? t.closest('svg').parentElement : t;
     if (n === document.documentElement) n = document.body;
     var lf = leafAt(n); if (lf) n = lf;
-    while (n && !canHold(n)) n = n.parentElement;
-    if (!n || lockedRoot(n) || inData(n)) return null;
-    var kids = kidsOf(n);
-    if (kids && !kids.length) {
-      if (n.textContent.trim() || instanceOf(n) || (!isPage(n) && getComputedStyle(n).backgroundImage !== 'none')) return null;
-      var b = isPage(n) ? { left: 0, top: 0, right: innerWidth, bottom: innerHeight - floor() } : n.getBoundingClientRect();
-      if (b.right - b.left < 24 || b.bottom - b.top < 20) return null;
-      return { el: n, where: 'inside', x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2 };
+    var own = n === t || (isPage(n) && t === document.documentElement);
+    // In a container's own space (its padding, or a gap): the slot beside the nearest element in it.
+    if (own && canHold(n)) {
+      if (lockedRoot(n) || inData(n)) return null;
+      var kids = kidsOf(n);
+      if (!kids.length) {
+        if (n.textContent.trim() || instanceOf(n) || (!isPage(n) && getComputedStyle(n).backgroundImage !== 'none')) return null;
+        var b = isPage(n) ? { left: 0, top: 0, right: innerWidth, bottom: innerHeight - floor() } : n.getBoundingClientRect();
+        if (b.right - b.left < 24 || b.bottom - b.top < 20) return null;
+        return { el: n, where: 'inside', x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2 };
+      }
+      var best = -1, bd = Infinity, rs = kids.map(function (c) { return c.getBoundingClientRect(); });
+      rs.forEach(function (r, i) { var d = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom)); if (d < bd) { bd = d; best = i; } });
+      if (bd > 40) return null;
+      var r0 = rs[best], prev = rs[best - 1], next = rs[best + 1];
+      var row = !!(prev && sameLine(prev, r0)) || !!(next && sameLine(next, r0)) || (kids.length === 1 && flexRow(n));
+      var i = best, where = (row ? x > (r0.left + r0.right) / 2 : y > (r0.top + r0.bottom) / 2) ? 'after' : 'before';
+      // A gap belongs to the element before it ("after"); a copy a data list shows passes it on.
+      if (where === 'before' && i > 0 && addable(kids[i - 1])) { i--; where = 'after'; }
+      if (!addable(kids[i])) { if (where === 'after' && addable(kids[i + 1])) { i++; where = 'before'; } else return null; }
+      return spot(kids[i], where);
     }
-    // Over an element only its edge counts; in the container's own space (the real gap) a little more.
-    var best = null, R = t === n || (isPage(n) && t === document.documentElement) ? 10 : 6;
-    var consider = function (list, i, rs, rowish) {
-      var c = list[i], r = rs[i];
-      [['before', i - 1], ['after', i + 1]].forEach(function (p) {
-        var q = rs[p[1]], back = p[0] === 'before';
-        // A gap between two elements belongs to the first one ("after"), so it shows once; after a shown copy, to the second.
-        if (back && q && !rendered(list[i - 1])) return;
-        var prev = rs[i - 1], next = rs[i + 1], beside = !!prev && sameLine(prev, r), row = q ? sameLine(q, r) : beside || (!!next && sameLine(next, r)) || rowish, line, lo, hi, d;
-        // The end of a wrapping row: beside the one before, the next starts a new line, so the line goes at this one's edge.
-        if (q && !row && beside) { row = true; q = null; }
-        if (row) {
-          var a0 = back ? (q ? q.right : r.left) : r.right, a1 = back ? r.left : (q ? q.left : r.right);
-          line = a0 <= a1 ? (a0 + a1) / 2 : back ? r.left : r.right;
-          if (y < r.top - 28 || y > r.bottom) return; d = q && x >= a0 && x <= a1 ? 0 : Math.abs(x - line); lo = r.top; hi = r.bottom;
-        } else {
-          var b0 = back ? (q ? q.bottom : r.top) : r.bottom, b1 = back ? r.top : (q ? q.top : r.bottom);
-          line = b0 <= b1 ? (b0 + b1) / 2 : back ? r.top : r.bottom;
-          if (x < r.left - 28 || x > r.right) return; d = q && y >= b0 && y <= b1 ? 0 : Math.abs(y - line); lo = r.left; hi = r.right;
-        }
-        if (d > R || (best && d >= best.d)) return;
-        // The + sits at the start of the line, outside the element where there's room, so it never covers what's clicked.
-        var end = function (lo, hi, max) { return lo >= 26 ? lo - 14 : hi + 26 <= max ? hi + 14 : lo + 10; };
-        var px = row ? line : end(lo, hi, innerWidth), py = row ? end(lo, hi, innerHeight) : line;
-        best = { el: c, where: p[0], d: d, row: row, line: line, lo: lo, hi: hi, x: px, y: py };
-      });
-    };
-    // Reaches across the gap to the next element, so the middle of a wide gap counts.
-    var near = function (r, q, pr) { return x >= Math.min(r.left - 28, pr ? pr.right : Infinity) && x <= Math.max(r.right, q ? q.left : 0) + R && y >= Math.min(r.top - 28, pr ? pr.bottom : Infinity) && y <= Math.max(r.bottom, q ? q.top : 0) + R; };
-    var levels = [];
-    if (kids) levels.push({ list: kids, only: null });
-    for (var a = n; a && !isPage(a); a = a.parentElement) {
-      var p = a.parentElement; if (!p || !canHold(p) || lockedRoot(a)) break;
-      levels.push({ list: kidsOf(p), only: a });
-    }
-    levels.forEach(function (lv) {
-      var list = lv.list, rs = list.map(function (c) { return c.getBoundingClientRect(); }), par = list[0] && list[0].parentElement;
-      // A lone element in a flex row sits side by side; otherwise each one's neighbours decide.
-      var rowish = list.length === 1 && !!par && /flex/.test(getComputedStyle(par).display) && /^row/.test(getComputedStyle(par).flexDirection);
-      for (var i = 0; i < list.length; i++) if ((!lv.only || list[i] === lv.only) && near(rs[i], rs[i + 1], rs[i - 1]) && !lockedRoot(list[i]) && !rendered(list[i])) consider(list, i, rs, rowish);
-    });
-    return best;
+    // Over an element: after it, at its ending edge; before it near the start of a first one.
+    var el = n;
+    while (el && !isPage(el) && !(el.parentElement && canHold(el.parentElement))) el = el.parentElement;
+    if (!addable(el) || lockedRoot(el.parentElement) && !isPage(el.parentElement)) return null;
+    var p0 = sib(el, -1);
+    if (!p0 || !addable(p0)) { var s0 = spot(el, 'before'); if (Math.abs((s0.row ? x : y) - s0.line) <= 6) return s0; }
+    return spot(el, 'after');
   }
   function showGap(g) {
     if (g && gap && g.el === gap.el && g.where === gap.where && g.x === gap.x && g.y === gap.y && g.line === gap.line && g.lo === gap.lo && g.hi === gap.hi) return;
@@ -1582,7 +1580,7 @@
       '<div class="list" role="menu"></div><input type="file" name="addimage" accept="' + MEDIA.image + '" hidden>';
     var seg = function (v, label, off) { return '<button data-act="where" data-v="' + v + '" aria-pressed="' + (addWhere === v) + '" title="' + label + '" aria-label="' + label + '"' + (off ? ' disabled' : '') + '>' + svg(v, 14) + '</button>'; };
     return '<div class="sh"><label class="cbx">' + svg('search', 14) + '<input type="search" name="q" placeholder="' + WHERE_HINT[addWhere] + '" spellcheck="false" autocomplete="off" aria-label="Search elements">' +
-      '<span class="seg" role="group" aria-label="Where">' + seg('before', 'Add before', page) + seg('after', 'Add after', page) + seg('inside', 'Add inside', !inside) + seg('replace', 'Replace', !swap) + '</span></label></div>' +
+      (page ? '' : '<span class="seg" role="group" aria-label="Where">' + seg('before', 'Add before') + seg('after', 'Add after') + seg('inside', 'Add inside', !inside) + seg('replace', 'Replace', !swap) + '</span>') + '</label></div>' +
       '<div class="list" role="menu"></div>' +
       '<input type="file" name="addimage" accept="' + MEDIA.image + '" hidden>';
   }
@@ -1865,13 +1863,13 @@
     });
     flags.forEach(function (f) { shown[f.a] = 1; html += toggle('flag:' + f.k, f.label, a[f.a] === f.v); });
     var tn = tipName(a), tip = !tn ? '' : /\.(html|safe)(\.|$)/.test(tn) ? null : tipText(a[tn]);
-    if (!/^X-/.test(el.tagName) && tip != null) { if (tn) shown[tn] = 1; html += field('tip', 'Tooltip', tip, null, 'Shown when the pointer rests on it'); }
+    if (!/^X-/.test(el.tagName) && !isPage(el) && tip != null) { if (tn) shown[tn] = 1; html += field('tip', 'Tooltip', tip, null, 'Shown when the pointer rests on it'); }
     var rest = Object.keys(a).filter(function (n) { return !shown[n] && !RUNTIME.test(n); });
     var plain = rest.filter(function (n) { return !CODE.test(n); }), code = rest.filter(function (n) { return CODE.test(n); });
     html += (k || flags.length || tn || tip != null ? '<hr class="gap">' : '') +
       plain.map(function (n) { return '<div class="arow">' + field('a:' + n, n, a[n]) + btn('attr-rm', svg('close', 12), 'Remove ' + n, n) + '</div>'; }).join('') +
       '<div class="addattr"><input type="text" name="newname" placeholder="Name" spellcheck="false" autocomplete="off"><input type="text" name="newval" placeholder="Value" spellcheck="false" autocomplete="off"><button data-act="attr-add" class="ghost">Add</button></div>';
-    if (code.length) html += '<div class="grp">Set by the page</div><div class="ro">' + esc(code.map(codeName).filter(function (v, i, l) { return l.indexOf(v) === i; }).join(', ')) + '</div><small class="hint">Ask your AI to change these.</small>';
+    if (code.length && !isPage(el)) html += '<div class="grp">Set by the page</div><div class="ro">' + esc(code.map(codeName).filter(function (v, i, l) { return l.indexOf(v) === i; }).join(', ')) + '</div><small class="hint">Ask your AI to change these.</small>';
     return html + '</div>';
   }
   // A select's options, when they're written out plainly.
@@ -2055,6 +2053,7 @@
     else if (act === 'lock') toggleLock(el);
     else if (act === 'source') { closePanel(); openSource(el); }
     else if (act === 'ptheme') { closePanel(); openTheme(); }
+    else if (act === 'unselect') { closePanel(); select(null); }
     else if (act === 'code') { closePanel(); copyCode(el); }
     else if (act === 'component') { panelForm = 'component'; showTab('element', '[name=cname]'); }
     else if (act === 'form-cancel') { panelForm = null; showTab('element'); }
@@ -2438,7 +2437,7 @@
     if (e.button !== 0 || !editing(e) || (active && active.el.contains(e.target))) return;
     e.preventDefault(); e.stopPropagation();
     // A click selects; clicking the selected element again edits its text, or opens an image's settings.
-    var el = pickAt(e.target); if (!el) { if (e.target === document.body || e.target === document.documentElement) select(document.body); else select(null); return; }
+    var el = pickAt(e.target); if (!el) { if (e.target === document.body || e.target === document.documentElement) select(isPage(sel) ? null : document.body); else select(null); return; }
     var leaf = !lockedRoot(el) && leafAt(e.target), x = e.clientX, y = e.clientY, run;
     if (leaf && (el === sel ? leaf === sel || leaf.contains(sel) : sel === leaf && sel.contains(el) && !el.closest('a'))) run = function () { begin(leaf, x, y); };
     else if (el === sel && e.detail > 1 && kindOf(el) === 'image' && !lockedRoot(el)) run = function () { openPanel(el, null, 'settings'); };
