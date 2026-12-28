@@ -13,12 +13,14 @@
  *   APPWRITE_ENDPOINT, APPWRITE_PROJECT, APPWRITE_API_KEY   (key scopes: users.read/write, teams.read/write)
  *   MIGRATION_TICKET_SECRET     HMAC secret for prepare/commit tickets (random, server-only)
  *   MIGRATION_TICKET_TTL        ticket lifetime in seconds (default 600)
- *   GUEST_GC_COOLDOWN_DAYS      abandon-after window for GC (default 30)
+ *   GUEST_GC_COOLDOWN_DAYS      abandon-after window for GC (default 30, minimum 2)
+ *   GUEST_GC_BUDGET_SECONDS     work per GC run (default 10); keep below the function timeout
  *   GUEST_GC_KEY                optional shared secret to trigger /gc via `x-guest-gc-key`
  */
 import { appwrite } from './appwrite.js'
 import { prepare, commit } from './migrate.js'
 import { gc } from './gc.js'
+import { describe } from './anonymous.js'
 
 function parseBody(req) {
     if (req.body && typeof req.body === 'object') return req.body
@@ -37,26 +39,27 @@ export default async ({ req, res, log, error }) => {
         ticketSecret: process.env.MIGRATION_TICKET_SECRET,
         ttl: Number(process.env.MIGRATION_TICKET_TTL || 600),
         cooldownDays: Number(process.env.GUEST_GC_COOLDOWN_DAYS || 30),
+        budgetMs: Number(process.env.GUEST_GC_BUDGET_SECONDS || 10) * 1000,
         gcKey: process.env.GUEST_GC_KEY
     }
     if (!env.apiKey || !env.ticketSecret) {
         return res.json({ ok: false, error: 'function not configured (APPWRITE_API_KEY / MIGRATION_TICKET_SECRET)' }, 500)
     }
 
-    const { users, teams } = appwrite(env)
+    const { users, teams, listPasskeys, getVersion } = appwrite(env)
     const callerId = req.headers['x-appwrite-user-id'] || null
     const path = (req.path || '/').replace(/\/+$/, '') || '/'
 
     try {
         if (req.method === 'POST' && path.endsWith('/prepare')) {
             if (!callerId) return res.json({ ok: false, error: 'unauthenticated' }, 401)
-            const r = await prepare({ users, callerId, secret: env.ticketSecret, ttl: env.ttl })
+            const r = await prepare({ users, listPasskeys, getVersion, callerId, secret: env.ticketSecret, ttl: env.ttl, log })
             return res.json(r, r.status || 200)
         }
 
         if (req.method === 'POST' && path.endsWith('/commit')) {
             if (!callerId) return res.json({ ok: false, error: 'unauthenticated' }, 401)
-            const r = await commit({ users, teams, callerId, ticket: parseBody(req).ticket, secret: env.ticketSecret })
+            const r = await commit({ users, teams, listPasskeys, getVersion, callerId, ticket: parseBody(req).ticket, secret: env.ticketSecret, log })
             return res.json(r, r.status || 200)
         }
 
@@ -67,13 +70,13 @@ export default async ({ req, res, log, error }) => {
             const bySchedule = req.headers['x-appwrite-trigger'] === 'schedule' && !callerId
             const byKey = env.gcKey && req.headers['x-guest-gc-key'] === env.gcKey
             if (!bySchedule && !byKey) return res.json({ ok: false, error: 'forbidden' }, 403)
-            const r = await gc({ users, teams, cooldownDays: env.cooldownDays, log })
+            const r = await gc({ users, teams, listPasskeys, getVersion, cooldownDays: env.cooldownDays, budgetMs: env.budgetMs, log })
             return res.json({ ok: true, ...r })
         }
 
         return res.json({ ok: false, error: 'not found' }, 404)
     } catch (e) {
-        error?.(e.message)
-        return res.json({ ok: false, error: e.message }, 500)
+        error?.(describe(e))
+        return res.json({ ok: false, error: describe(e) }, 500)
     }
 }

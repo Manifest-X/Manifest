@@ -4,6 +4,14 @@
 import { it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { RENDER_VERSION } from '../packages/publish/manifest.publish.mjs'
+import { isBehind } from '../scripts/render-pin-check.mjs'
+
+it('calls a pin behind only when the release is newer', () => {
+    expect(isBehind('0.5.76', '0.5.77')).toBe(true)
+    expect(isBehind('0.5.99', '0.5.100')).toBe(true)
+    expect(isBehind('0.5.77', '0.5.77')).toBe(false)
+    expect(isBehind('0.5.78', '0.5.77')).toBe(false)
+})
 
 it('pins the mnfst-render it downloads to an exact version', () => {
     expect(RENDER_VERSION).toMatch(/^\d+\.\d+\.\d+$/)
