@@ -2942,7 +2942,8 @@
       var r = ltree.querySelector('[data-i="' + lrows.indexOf(el) + '"]'); if (r) r.focus({ preventScroll: true });
     });
     layers.addEventListener('contextmenu', function (e) {
-      if (e.target.closest('.lproj,.ltheme,.lhead')) { e.preventDefault(); return; }
+      if (e.target.closest('.lproj,.ltheme')) return;
+      if (e.target.closest('.lhead')) { e.preventDefault(); return; }
       if (e.target.closest('.lpages')) { e.preventDefault(); e.stopPropagation(); var pr = e.target.closest('.prow'); if (pr) pageMenu(+pr.dataset.i); return; }
       var el = rowEl(e.target); e.preventDefault(); e.stopPropagation(); if (!el) return;
       if (active) commit();

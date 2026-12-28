@@ -125,6 +125,16 @@ it('keeps address prefixes, leaves other pages\' links alone and never leaves a 
     expect(src('index.html')).not.toContain('!about/x')
 })
 
+it('changes an element that lists a page twice in one edit', async () => {
+    writeFileSync(path.join(dir, 'index.html'), PAGE.replace('<section x-route="about">', '<section x-route="about,=about">'))
+    let r = await pages({ op: 'rename', ...ref(await find('/about')), to: 'info' })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<section x-route="info,=info">')
+    expect((await restore({ id: r.undo, back: true })).status).toBe('written')
+    r = await pages({ op: 'delete', ...ref(await find('/about')) })
+    expect(src('index.html')).not.toContain('About us')
+})
+
 it('treats every element on a route as one page, including a component that holds it', async () => {
     writeFileSync(path.join(dir, 'components/about.html'), '<div>About body</div>\n')
     writeFileSync(path.join(dir, 'manifest.json'), '{"name":"p","components":["components/footer.html","components/about.html"]}')

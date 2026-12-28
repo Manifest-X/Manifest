@@ -2486,19 +2486,28 @@ function pageRefs(p, pages) {
   return { pg, refs: pg.refs };
 }
 // Applies a change to each element, last in its file first, so earlier positions still hold.
+// Every ref to one element folds into a single change of its x-route (one element can list a page twice).
 function editRefs(refs, change, files = new Map()) {
   const order = [...refs].sort((a, b) => a.abs < b.abs ? -1 : a.abs > b.abs ? 1 : b.at - a.at);
-  for (const r of order) {
-    let html = files.get(r.abs) ?? readFileSync(r.abs, 'utf8');
-    const n = allElements(parseHTML(html)).find(k => k.tagStart === r.at && !k.implied), open = n && openOf(html, n);
+  for (let i = 0; i < order.length;) {
+    let j = i; while (j < order.length && order[j].abs === order[i].abs && order[j].at === order[i].at) j++;
+    const r0 = order[i]; let html = files.get(r0.abs) ?? readFileSync(r0.abs, 'utf8');
+    const n = allElements(parseHTML(html)).find(k => k.tagStart === r0.at && !k.implied), open = n && openOf(html, n);
     if (!n || attrOf(open, 'x-route') == null) return null;
-    const c = change(r, html, n, open); if (c == null) return null;
-    if (c.remove) html = removeNode(html, n);
-    else {
-      if (c.after) html = insertAfter(html, n, c.after, lineOf(html, n).indent);
-      if (c.value != null) html = html.slice(0, n.tagStart) + setAttr(open, 'x-route', c.value) + html.slice(n.openEnd + 1);
+    let value = attrOf(open, 'x-route'), remove = false, after = null, changed = false;
+    for (let k = i; k < j && !remove; k++) {
+      const c = change({ ...order[k], value }, html, n, open); if (c == null) return null;
+      if (c.remove) remove = true;
+      if (c.after && after == null) after = c.after;
+      if (c.value != null) { value = c.value; changed = true; }
     }
-    files.set(r.abs, html);
+    if (remove) html = removeNode(html, n);
+    else {
+      if (after) html = insertAfter(html, n, after, lineOf(html, n).indent);
+      if (changed) html = html.slice(0, n.tagStart) + setAttr(open, 'x-route', value) + html.slice(n.openEnd + 1);
+    }
+    files.set(r0.abs, html);
+    i = j;
   }
   return files;
 }
@@ -2880,7 +2889,10 @@ function structureEdit(p, manifest) {
       li = allElements(parseHTML(src)).find(k => k.tagStart === n.tagStart && k.name === 'li'); if (!li) return no;
     }
     let outer = li.parent; while (outer.parent && outer.parent.name === 'li' && isList(outer.parent.parent)) outer = outer.parent.parent;
-    for (let k = li.parent; ; k = k.parent.parent) { if (hasAttrNamed(openOf(src, k), DIRECTIVE)) return no; if (k === outer) break; }
+    for (let k = li.parent; ; k = k.parent.parent) { if (hasAttrNamed(openOf(src, k), DIRECTIVE)) return no; if (k === outer) break; if (hasAttrNamed(openOf(src, k.parent), DIRECTIVE)) return no; }
+    // A second copy of a list's opening tag: no id, and numbering picks up where the first left off.
+    const copyOpen = (l, start) => { const o = openOf(src, l).replace(/\s(?:id|start)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*))?(?=[\s/>])/gi, ''); return l.name === 'ol' && start > 1 && attrOf(o, 'reversed') == null ? o.replace(/\s*\/?>$/, ' start="' + start + '">') : o; };
+    const startOf = (l) => { const v = parseInt(attrOf(openOf(src, l), 'start') || '1', 10); return Number.isFinite(v) ? v : 1; };
     if (src.slice(outer.tagStart, outer.closeEnd).includes('<!--')) return no;
     const list = li.parent, own = list.children.filter(k => !k.implied), i = own.indexOf(li), unit = indentUnit(src), item = src.slice(li.tagStart, li.closeEnd), from = lineOf(src, li).indent;
     const done = (next) => { const end = outer.closeEnd + next.length - src.length; return write(new Map([[file, next]]), { region: next.slice(outer.tagStart, end), line: lineAt(html, n.tagStart) }); };
@@ -2888,16 +2900,25 @@ function structureEdit(p, manifest) {
       const prev = own[i - 1]; if (!prev || prev.name !== 'li' || hasAttrNamed(openOf(src, prev), DIRECTIVE)) return no;
       const less = removeNode(src, li), pv = allElements(parseHTML(less)).find(k => k.tagStart === prev.tagStart && k.name === 'li'); if (!pv) return no;
       const sub = pv.children.filter(k => !k.implied).pop(), pind = lineOf(less, pv).indent;
-      if (isList(sub)) { const pl = placement(less, sub, 'inside', item, from); if (!pl) return no; return done(less.slice(0, pl.start) + pl.text + less.slice(pl.end)); }
+      if (isList(sub)) { if (hasAttrNamed(openOf(less, sub), DIRECTIVE)) return no; const pl = placement(less, sub, 'inside', item, from); if (!pl) return no; return done(less.slice(0, pl.start) + pl.text + less.slice(pl.end)); }
       let end = pv.innerEnd; while (end > pv.innerStart && /\s/.test(less[end - 1])) end--;
       return done(less.slice(0, end) + '\n' + pind + unit + '<' + list.name + '>\n' + pind + unit + unit + reindent(item, from, pind + unit + unit) + '\n' + pind + unit + '</' + list.name + '>\n' + pind + less.slice(pv.innerEnd));
     }
     if (p.op !== 'outdent') return bad;
     const pli = list.parent;
     if (pli && pli.name === 'li' && isList(pli.parent)) {
-      // Moved after its parent item, bringing the items below it as its own sub-list.
+      // Moved after its parent item, bringing the items below it as its sub-items.
+      if (ownEnd(src, pli) > list.tagStart) return no;
       const rest = own.slice(i + 1), cut = (k) => src.slice(k.tagStart, k.closeEnd), sind = from + unit;
-      const moved = !rest.length ? item : src.slice(li.tagStart, li.innerStart) + src.slice(li.innerStart, li.innerEnd).replace(/\s+$/, '') + '\n' + sind + openOf(src, list) + '\n' + rest.map(k => sind + unit + reindent(cut(k), lineOf(src, k).indent, sind + unit)).join('\n') + '\n' + sind + '</' + list.name + '>\n' + from + '</li>';
+      let moved = item;
+      if (rest.length) {
+        const mine = ownEnd(src, li) < li.innerEnd ? li.children.filter(k => !k.implied).pop() : null;
+        if (mine) {
+          const kept = mine.children.filter(k => !k.implied), ind = kept.length ? lineOf(src, kept[kept.length - 1]).indent : lineOf(src, mine).indent + unit;
+          let at = mine.innerEnd; while (at > mine.innerStart && /\s/.test(src[at - 1])) at--;
+          moved = src.slice(li.tagStart, at) + rest.map(k => '\n' + ind + reindent(cut(k), lineOf(src, k).indent, ind)).join('') + src.slice(at, li.closeEnd);
+        } else moved = src.slice(li.tagStart, li.innerStart) + src.slice(li.innerStart, li.innerEnd).replace(/\s+$/, '') + '\n' + sind + copyOpen(list, 1) + '\n' + rest.map(k => sind + unit + reindent(cut(k), lineOf(src, k).indent, sind + unit)).join('\n') + '\n' + sind + '</' + list.name + '>\n' + from + '</li>';
+      }
       let next;
       if (!i) {
         // The emptied sub-list goes, with the space around it.
@@ -2917,10 +2938,10 @@ function structureEdit(p, manifest) {
     if (!okText(src, li)) return no;
     const why = placeRefusal(list.parent, 'p'); if (why) return { status: 'error', reason: why };
     const L = lineOf(src, list).alone ? lineOf(src, list).indent : '', open = openOf(src, list), cut = (k) => src.slice(k.tagStart, k.closeEnd);
-    const group = (ks) => open + '\n' + ks.map(k => L + unit + reindent(cut(k), lineOf(src, k).indent, L + unit)).join('\n') + '\n' + L + '</' + list.name + '>';
-    const parts = []; if (i) parts.push(group(own.slice(0, i)));
+    const group = (ks, o) => o + '\n' + ks.map(k => L + unit + reindent(cut(k), lineOf(src, k).indent, L + unit)).join('\n') + '\n' + L + '</' + list.name + '>';
+    const parts = []; if (i) parts.push(group(own.slice(0, i), open));
     parts.push('<p>' + src.slice(li.innerStart, li.innerEnd).trim() + '</p>');
-    if (i < own.length - 1) parts.push(group(own.slice(i + 1)));
+    if (i < own.length - 1) parts.push(group(own.slice(i + 1), i ? copyOpen(list, startOf(list) + i) : open));
     return done(src.slice(0, list.tagStart) + parts.join('\n' + L) + src.slice(list.closeEnd));
   }
   if (p.op === 'move' || p.op === 'insert') {
