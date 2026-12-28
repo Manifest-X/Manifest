@@ -563,12 +563,6 @@ function initializeAuthStore() {
             }
         }));
 
-    // Set when an OAuth sign-in fails with guestUpgrade on: Appwrite would refuse to upgrade a later guest to that
-    // account, so loginOAuth ends the guest instead. Survives reloads; ends with a sign-in or a logout
-    const REPLACE_GUEST_KEY = 'manifest:auth:replace-guest';
-    ['manifest:auth:login', 'manifest:auth:logout'].forEach(type =>
-        window.addEventListener(type, () => { try { localStorage.removeItem(REPLACE_GUEST_KEY); } catch (e) { } }));
-
     // Unverified session: recheck on reconnect, on return to the tab, and on a bounded backoff
     const RECHECK_DELAYS_MS = [2000, 5000, 15000, 60000];
     const recheck = () => { Alpine.store('auth')?._recheckSession?.(); };
@@ -1372,14 +1366,6 @@ function initializeAuthStore() {
                 return result;
             }).finally(() => { this._guestRequest = null; });
             return this._guestRequest;
-        },
-
-        _replaceNextGuest() {
-            try { localStorage.setItem(REPLACE_GUEST_KEY, '1'); } catch (e) { }
-        },
-
-        _replacesGuest() {
-            try { return localStorage.getItem(REPLACE_GUEST_KEY) === '1'; } catch (e) { return false; }
         },
 
         _clearIdentity() {
@@ -8295,9 +8281,8 @@ function initializeOAuth() {
                 const returnUrl = `${currentUrl.origin}${currentUrl.pathname}?authAttempt=${attempt}`;
 
                 // Drop anonymous sessions before OAuth — except with guestUpgrade, where the
-                // session stays so Appwrite links the OAuth identity to it (preserving teams),
-                // unless an OAuth sign-in already failed: its account exists, so linking is refused
-                if (this.isAnonymous && this.session && (!appwriteConfig?.guestUpgrade || this._replacesGuest())) {
+                // session stays so Appwrite links the OAuth identity to it (preserving teams)
+                if (this.isAnonymous && this.session && !appwriteConfig?.guestUpgrade) {
                     try {
                         await this._beforeSessionEnd?.();
                         await this._appwrite.account.deleteSession(this.session.$id);
@@ -8540,14 +8525,14 @@ function handleOAuthCallbacks() {
         } catch (error) {
             store.error = error.message;
 
-            // Guest session is gone though sign-in failed. The next loginOAuth replaces any new guest, so an upgraded one gets its account back
+            // Guest session is gone though sign-in failed. If it was upgraded, its account exists: a new guest signing in to it is
+            // refused (user_already_exists) and stays as it is; logout() first, then signing in, gets the account back
             if (guestEnded) {
                 store._clearIdentity();
                 store._resetTeamsState?.();
             } else if (!store.session) {
                 store._clearIdentity();
             }
-            if (!store.isAuthenticated && store._appwriteConfig?.guestUpgrade) store._replaceNextGuest();
 
             // Sync state
             if (store._syncStateToStorage) {

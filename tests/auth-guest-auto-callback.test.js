@@ -284,55 +284,65 @@ describe('what a failed sign-in leaves behind', () => {
     })
 })
 
-describe('guestUpgrade: signing in again after an OAuth sign-in failed', () => {
-    const cfg = { guestUpgrade: true }
-    const guest0 = { $id: 'sOld', provider: 'anonymous', userId: 'guest0' }
+describe('guestUpgrade: signing in again after an upgrade failed', () => {
+    const cfg = { guestUpgrade: true, teams: true, guestTeams: true }
     const failed = async () => {
-        const p = oauth({ secret: 'other', cfg, cookie: guest0 })
+        const p = oauth({ secret: 'other', cfg, cookie: { $id: 'sOld', provider: 'anonymous', userId: 'guest0' } })
         await expectOneGuest(p)
+        await until(() => p.store.currentTeam?.$id === 'team-guest1')
         return p
     }
-    const reload = (p, options) => visit({ cfg, cookie: p.server.cookie, local: Object.fromEntries(p.window.localStorage._map), ...options })
-    // The session Appwrite sees as the browser leaves for the provider
-    async function login(p) {
-        await until(() => p.store.loginOAuth && p.store.session)
+    // Leaves for the provider; `seen` is the session Appwrite gets with it
+    async function leave(p) {
+        await until(() => p.store.loginOAuth)
         p.window.requestAnimationFrame = () => {}
         let seen
         p.fake.appwrite.account.createOAuth2Token = async () => { seen = p.server.cookie; return 'https://provider.test/' }
+        const ended = p.count('deleteSession')
         expect((await p.store.loginOAuth('google')).success).toBe(true)
+        expect(p.count('deleteSession')).toBe(ended)
         return seen
     }
-
-    it('the guest made after the failure is ended first', async () => {
-        expect(await login(await failed())).toBe(null)
+    const back = (p, query) => visit({
+        cfg, cookie: p.server.cookie, search: `?authAttempt=${p.window.sessionStorage.getItem(FLAG)}&${query}`,
+        local: Object.fromEntries(p.window.localStorage._map), sess: Object.fromEntries(p.window.sessionStorage._map),
     })
 
-    it('also after a reload', async () => {
-        expect(await login(reload(await failed()))).toBe(null)
-    })
-
-    it('also when that second try was abandoned', async () => {
+    it('the same account is refused: the guest and its teams stay', async () => {
         const p = await failed()
-        await login(p)
-        const again = reload(p)
-        await event(again, 'anonymous')
-        expect(await login(again)).toBe(null)
+        expect(await leave(p)).toMatchObject({ userId: 'guest1' })
+        const again = back(p, `error=${REFUSED}`)
+        await until(() => again.store.error && again.store.currentTeam)
+        await sleep(100)
+        expect(again.store.error).toBe('Refused by the provider')
+        expect(again.store).toMatchObject({ isAuthenticated: true, isAnonymous: true })
+        expect(again.store.user.$id).toBe('guest1')
+        expect(again.store.teams.map(t => t.$id)).toEqual(['team-guest1'])
+        expect(again.server.cookie.userId).toBe('guest1')
+        expect(again.count('deleteSession') + again.count('createAnonymousSession')).toBe(0)
     })
 
-    it('an ordinary guest is still upgraded', async () => {
-        expect(await login(visit({ cfg, cookie: guest0 }))).toMatchObject({ userId: 'guest0' })
-    })
-
-    it('a guest after a refusal, which ended nothing, is still upgraded', async () => {
-        const p = visit({ cfg, cookie: guest0, search: `?authAttempt=${ATTEMPT}&error=${REFUSED}`, sess: { [FLAG]: ATTEMPT } })
-        await until(() => p.store.error)
-        expect(await login(p)).toMatchObject({ userId: 'guest0' })
-    })
-
-    it.each(['login', 'logout'])('%s ends it: later guests are upgraded', async type => {
+    it('a new identity still upgrades the guest', async () => {
         const p = await failed()
-        p.window.dispatchEvent(new CustomEvent(`manifest:auth:${type}`))
-        expect(await login(p)).toMatchObject({ userId: 'guest1' })
+        expect(await leave(p)).toMatchObject({ userId: 'guest1' })
+        const again = back(p, 'userId=guest1&secret=S')
+        await event(again, 'login')
+        expect(again.store).toMatchObject({ isAuthenticated: true, isAnonymous: false, error: null })
+        expect(again.store.user.$id).toBe('guest1')
+        expect(again.store.teams.map(t => t.$id)).toEqual(['team-guest1'])
+    })
+
+    it('logout() first: signs in plainly, back to the first account', async () => {
+        const p = await failed()
+        expect((await p.store.logout()).success).toBe(true)
+        await sleep(100)
+        expect(p.count('createAnonymousSession')).toBe(1)
+        expect(await leave(p)).toBe(null)
+        const again = back(p, 'userId=guest0&secret=S')
+        await event(again, 'login')
+        expect(again.store).toMatchObject({ isAuthenticated: true, isAnonymous: false, error: null })
+        expect(again.store.user.$id).toBe('guest0')
+        expect(again.count('createAnonymousSession')).toBe(0)
     })
 })
 
