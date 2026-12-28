@@ -433,6 +433,10 @@ function revealRoot() {
   try { const c = spawn(cmd, args, { detached: true, stdio: 'ignore' }); c.on('error', () => { }); c.unref(); return { status: 'ok' }; }
   catch (e) { return { status: 'error', reason: `Couldn't open the folder: ${e.message}` }; }
 }
+// The edit bar is read once, so the page and this server always run the same version; a later change to either shows a restart notice.
+const EDIT_CODE = ['./serve.mjs', './preview-edit.js', './preview-edit-elements.json'].map(f => new URL(f, import.meta.url));
+const codeStamp = () => EDIT_CODE.map(u => { try { return statSync(u).mtimeMs; } catch { return 0; } }).join();
+const EDIT_STAMP = PREVIEW_EDIT_ENABLED ? codeStamp() : '', EDIT_JS = PREVIEW_EDIT_ENABLED ? readFileSync(new URL('./preview-edit.js', import.meta.url)) : null;
 const PREVIEW_EDIT_SCRIPT = `<script src="/__mnfst_preview_edit__.js" data-token="${PREVIEW_EDIT_TOKEN}" defer>\x3c/script>`;
 
 // Load .env from the serving root (if present) and pre-build the inject
@@ -2676,6 +2680,7 @@ function layout(s, step) {
 // Elements the bar can add or swap to: Manifest's (as its docs write them) and every HTML element.
 let ELEMENT_CATALOG = null;
 const elementCatalog = () => ELEMENT_CATALOG || (ELEMENT_CATALOG = JSON.parse(readFileSync(new URL('./preview-edit-elements.json', import.meta.url), 'utf8')));
+if (PREVIEW_EDIT_ENABLED) elementCatalog();
 function freshId(html, base) { for (;;) { const id = base + '-' + randomBytes(2).toString('hex'); if (!html.includes(id)) return id; } }
 // The markup for a catalog element; inner (an element's own content, when replacing it) fills its text.
 function catalogMarkup(p, html, inner) {
@@ -3923,7 +3928,7 @@ const server = createServer((req, res) => {
   if (urlPath === '/__mnfst_preview_edit__.js') {
     if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(readFileSync(new URL('./preview-edit.js', import.meta.url)));
+    res.end(codeStamp() === EDIT_STAMP ? EDIT_JS : Buffer.concat([Buffer.from('window.__previewEditStale=1;\n'), EDIT_JS]));
     return;
   }
 
@@ -4214,6 +4219,7 @@ function tryListen(p, attempt = 0) {
   const onError = err => {
     server.removeListener('listening', onListening);
     if (err.code !== 'EADDRINUSE') { throw err; }
+    if (process.argv.includes('--strict-port')) { console.error(`\nPort ${p} is already in use, probably by another preview. Stop that one first, or choose another port.\n`); process.exit(1); }
     // Under --attach, if the requested port is already OUR project, attach to it
     // (stay alive) rather than spawn a duplicate on the next port up.
     if (attachMode && attempt === 0) {
