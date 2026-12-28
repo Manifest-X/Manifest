@@ -744,7 +744,7 @@
     var io = grid._io = new IntersectionObserver(function (es) {
       es.forEach(function (e) {
         if (!e.isIntersecting) return; io.unobserve(e.target);
-        var n = e.target.getAttribute('data-icon'); if (iconSrc[n]) { e.target.src = iconSrc[n]; return; }
+        var n = e.target.getAttribute('data-icon'); if (iconSrc[color + n]) { e.target.src = iconSrc[color + n]; return; }
         (iconWant[n] = iconWant[n] || []).push(e.target);
       });
       clearTimeout(iconTimer); iconTimer = setTimeout(function () { iconFetch(color); }, 40);
@@ -758,14 +758,16 @@
       for (var i = 0; i < by[pre].length; i += 150) (function (names) {
         fetch('https://api.iconify.design/' + encodeURIComponent(pre) + '.json?icons=' + names.map(encodeURIComponent).join(',')).then(function (r) { if (!r.ok) throw r; return r.json(); }).then(function (d) {
           names.forEach(function (nm) {
-            var full = pre + ':' + nm, ic = d.icons && d.icons[nm], al = !ic && d.aliases && d.aliases[nm];
-            if (al) ic = d.icons && d.icons[al.parent];
+            var full = pre + ':' + nm, ic = d.icons && d.icons[nm], fx = {};
+            for (var hop = 0, an = nm; !ic && hop < 4 && d.aliases && d.aliases[an]; hop++) { var al = d.aliases[an]; ['hFlip', 'vFlip'].forEach(function (k) { if (al[k]) fx[k] = !fx[k]; }); fx.rotate = ((fx.rotate || 0) + (al.rotate || 0)) % 4; ['width', 'height', 'left', 'top'].forEach(function (k) { if (al[k] != null && fx[k] == null) fx[k] = al[k]; }); an = al.parent; ic = d.icons && d.icons[an]; }
             var imgs = iconWant[full] || []; delete iconWant[full];
             if (!ic || typeof ic.body !== 'string') { imgs.forEach(function (im) { var b = im.closest('button'); if (b) b.hidden = true; }); return; }
-            var w = ic.width || d.width || 24, h = ic.height || d.height || 24;
-            var svgText = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="' + (ic.left || 0) + ' ' + (ic.top || 0) + ' ' + w + ' ' + h + '" width="20" height="20">' + ic.body.replace(/currentColor/g, color) + '</svg>';
-            iconSrc[full] = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgText);
-            imgs.forEach(function (im) { im.src = iconSrc[full]; });
+            var w = fx.width || ic.width || d.width || 24, h = fx.height || ic.height || d.height || 24, l = fx.left != null ? fx.left : ic.left || 0, tp = fx.top != null ? fx.top : ic.top || 0;
+            var hf = !!ic.hFlip !== !!fx.hFlip, vf = !!ic.vFlip !== !!fx.vFlip, rot = ((ic.rotate || 0) + (fx.rotate || 0)) % 4, cx = l + w / 2, cy = tp + h / 2;
+            var tf = (rot ? 'rotate(' + rot * 90 + ' ' + cx + ' ' + cy + ') ' : '') + (hf || vf ? 'translate(' + (hf ? 2 * cx : 0) + ' ' + (vf ? 2 * cy : 0) + ') scale(' + (hf ? -1 : 1) + ' ' + (vf ? -1 : 1) + ')' : '');
+            var body = ic.body.replace(/currentColor/g, color), svgText = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="' + l + ' ' + tp + ' ' + w + ' ' + h + '" width="20" height="20">' + (tf ? '<g transform="' + tf.trim() + '">' + body + '</g>' : body) + '</svg>';
+            iconSrc[color + full] = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgText);
+            imgs.forEach(function (im) { im.src = iconSrc[color + full]; });
           });
         }, function () { names.forEach(function (nm) { var w = iconWant[pre + ':' + nm]; if (w) w.fetching = false; }); });
       })(by[pre].slice(i, i + 150));
@@ -1065,7 +1067,7 @@
     '.ins .grid{flex:1;min-height:0;overflow:auto;padding:6px 8px;display:grid;grid-template-columns:repeat(auto-fill,minmax(34px,1fr));align-content:start;gap:2px}.ins .grid h5{all:unset;grid-column:1/-1;padding:6px 4px 2px;font-size:11px;font-weight:600;color:var(--mute)}' +
     '.ins .grid button{width:auto;height:34px;border-radius:6px;font-size:20px;line-height:1}.ins .grid img{width:20px;height:20px}.ins .note{grid-column:1/-1;padding:10px 4px;color:var(--mute);font-size:12px}' +
     '.tip{position:fixed;inset:auto;margin:0;border:0;overflow:visible;left:0;top:0;z-index:5;max-width:220px;width:max-content;padding:2px 8px;border-radius:6px;font:12px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--inv);background:var(--strong);box-shadow:0 1px 3px rgba(0,0,0,.15);pointer-events:none;opacity:0;scale:.95;transition:opacity .15s ease-out,scale .15s ease-out}.tip[hidden]{display:none}.tip.on{opacity:1;scale:1}' +
-    '.lhead{flex:none;display:flex;align-items:center;gap:2px;padding:6px;border-bottom:1px solid var(--line)}.lhead .grow{flex:1}.lhead button{width:26px;height:26px;border-radius:6px}' +
+    '.lhead{flex:none;display:flex;align-items:center;gap:2px;padding:6px;border-bottom:1px solid var(--line)}.lhead .grow{flex:1}.lhead button{width:26px;height:26px;border-radius:6px}.lhead button[disabled]{opacity:.35;pointer-events:none}' +
     '.ltree{position:relative;flex:1;overflow:auto;padding:4px;outline:none}' +
     '.lrow{display:flex;align-items:center;gap:2px;height:26px;padding-right:2px;border-radius:6px;color:var(--strong);white-space:nowrap;cursor:default;outline:none}' +
     '.lrow:hover{background:var(--hover)}.lrow[aria-selected=true]{background:var(--on)}.lrow:focus-visible{box-shadow:inset 0 0 0 2px var(--mute)}' +
@@ -1169,8 +1171,8 @@
 
   // The bar's own words in the chosen language: its English text and labels are swapped as they appear.
   var LANGS = { en: 'English', de: 'Deutsch', es: 'Español', fr: 'Français', pt: 'Português', ja: '日本語', zh: '简体中文' };
-  var TR_ATTRS = ['placeholder', 'aria-label', 'data-tip', 'title'], TR_SKIP = '[translate=no],code,kbd,style,textarea,.fit,.tag,.grid,.ro,.prow .nm';
-  var l10n = null, l10nPats = [], l10nLang = 'en', trText = new WeakMap(), trAttr = new WeakMap();
+  var TR_ATTRS = ['placeholder', 'aria-label', 'data-tip', 'title'], TR_SKIP = '[translate=no],code,kbd,style,textarea,.fit,.tag,.grid button,.ro,.prow .nm,.pname';
+  var l10n = null, l10nPats = [], l10nLang = 'en', trText = new WeakMap(), trAttr = new WeakMap(), trMemo = new Map();
   function uiLang() {
     var s = store('uiLang'); if (s && LANGS[s]) return s;
     var n = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || 'en'];
@@ -1183,7 +1185,7 @@
     if (lang === 'en') { l10n = null; l10nPats = []; trTree(root); return; }
     post('/__edit/locale', { lang: lang }).then(function (r) {
       if (r.status !== 'ok' || l10nLang !== lang) return;
-      l10n = r.strings || {};
+      l10n = Object.assign(Object.create(null), r.strings || {}); trMemo = new Map();
       l10nPats = Object.keys(l10n).filter(function (k) { return /\{\d\}/.test(k); }).sort(function (a, b) { return b.replace(/\{\d\}/g, '').length - a.replace(/\{\d\}/g, '').length; }).map(function (k) {
         var order = [], re = '^' + k.split(/(\{\d\})/).map(function (p) { var m = p.match(/^\{(\d)\}$/); if (m) { order.push(+m[1]); return '([\\s\\S]+?)'; } return p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }).join('') + '$';
         return { re: new RegExp(re), order: order, to: l10n[k] };
@@ -1193,6 +1195,12 @@
   }
   function tr(s, depth) {
     if (!l10n || !s) return s;
+    if (!depth && trMemo.has(s)) return trMemo.get(s);
+    var out = trFind(s, depth);
+    if (!depth) { if (trMemo.size > 4000) trMemo.clear(); trMemo.set(s, out); }
+    return out;
+  }
+  function trFind(s, depth) {
     var m = s.match(/^(\s*)([\s\S]*?)(\s*)$/), core = m[2], t = core ? l10n[core] : null;
     if (!core) return s;
     if (t == null) { var k = core.match(/^([\s\S]*?)( \((?:[⌘⌥⇧⌃?]|Ctrl|Alt|Shift|Esc|Tab|Enter)[^()]{0,16}\))$/); if (k && l10n[k[1]] != null) t = l10n[k[1]] + k[2]; }
@@ -1270,7 +1278,7 @@
     root.addEventListener('mouseup', function (e) { var t = e.target; if (t._picked) { t._picked = false; e.preventDefault(); } });
     root.addEventListener('keydown', function (e) { e.target._picked = false; }, true);
     root.addEventListener('keydown', themeKey);
-    themeDlg.addEventListener('input', function (e) { if (e.target.name === 'fq') fillFonts(e.target.value); });
+    themeDlg.addEventListener('input', function (e) { if (e.target.name === 'fq') fillFonts(e.target.value); else if (e.target.name === 'fontname' && fontForm) fontForm.value = e.target.value; });
     themeDlg.addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target.name === 'fontname') { e.preventDefault(); fontSubmit(); return; } if (e.key === 'Escape' && e.target.name === 'fontname') { e.preventDefault(); e.stopPropagation(); fontForm = null; fillTheme(); return; } if (e.key === 'Enter' && e.target.name === 'fq') { e.preventDefault(); var first = themeDlg.querySelector('.fpick [data-act=font]'); if (first) chooseFont(first); return; } if (e.key === 'Escape' && fontsFor) { e.preventDefault(); e.stopPropagation(); closeFonts(); return; } if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); themeDlg.close(); } });
     themeDlg.addEventListener('mousedown', function (e) { if (fontsFor && !e.target.closest('.fpick,[data-act=fonts]')) closeFonts(); });
     root.addEventListener('dragover', function (e) { var d = e.target.closest && e.target.closest('.drop'); if (d && e.dataTransfer.types.indexOf('Files') >= 0) { e.preventDefault(); d.classList.add('over'); } });
@@ -1337,6 +1345,12 @@
       else if (act === 'link-blank') { if (linking) { linking.touched = true; linkBlank(b, !linking.blank); var li = chip.querySelector('[name=linkurl]'); if (li) li.focus(); } }
     });
     trWatch(); loadLang();
+    // Page and font option menus close on a click anywhere else.
+    document.addEventListener('mousedown', function (e) {
+      if (fmenu.hidden || !fmenu.querySelector('[data-act=pagemenu],[data-act=fontmenu]')) return;
+      var t = e.composedPath()[0]; if (!t || !t.closest || fmenu.contains(t) || t.closest('[data-pact=menu],[data-act=fontrole]')) return;
+      fmenu.hidden = true;
+    }, true);
     document.documentElement.appendChild(host);
     place();
     // Put back if the page's scripts remove it.
@@ -1356,8 +1370,11 @@
   function tipTarget(t) {
     var n = t && t.closest && t.closest('[title],[data-tip]'); if (!n || n === themeDlg) return null;
     if (n.hasAttribute('title')) {
-      var v = n.getAttribute('title'); n.removeAttribute('title');
-      if (v) { n.setAttribute('data-tip', v); if (!n.hasAttribute('aria-label') && !n.textContent.trim()) n.setAttribute('aria-label', v); }
+      var v = n.getAttribute('title'), rec = trAttr.get(n), en = rec && rec.title && rec.title.shown === v ? rec.title.en : v; n.removeAttribute('title');
+      if (v) {
+        var all = rec || {}; all['data-tip'] = { en: en, shown: v }; trAttr.set(n, all); n.setAttribute('data-tip', v);
+        if (!n.hasAttribute('aria-label') && !n.textContent.trim()) { all['aria-label'] = { en: en, shown: v }; n.setAttribute('aria-label', v); }
+      }
     }
     return n.getAttribute('data-tip') ? n : null;
   }
@@ -2649,9 +2666,11 @@
       return '<button class="sw' + (same ? ' same' : '') + '" data-act="swatch" data-v="' + esc(v.name) + '" data-sc="' + scope + '" aria-pressed="' + (!!picked && sc === scope) + '" title="' + (scope === 'dark' ? 'Dark mode' : 'Light mode') + ': ' + esc(shown) + (same ? (scope === 'dark' ? ' (same as light)' : ' (not set)') : '') + '" style="background:' + esc(resolved(shown, scope)) + '"></button>';
     };
     var val = (sc === 'dark' ? (v.dark != null ? v.dark : v.light) : v.light != null ? v.light : '') || '';
-    return '<div class="trow c" data-n="' + esc(v.name) + '">' + both('light') + both('dark') + '<span title="' + esc(v.name) + '">' + esc(themeLabel(v.name)) + '</span><input type="text" name="t:' + esc(v.name) + '" data-sc="' + sc + '" value="' + esc(val) + '" aria-label="' + esc(themeLabel(v.name)) + (sc === 'dark' ? ' in dark mode' : '') + '" spellcheck="false" autocomplete="off"></div>';
+    return '<div class="trow c" data-n="' + esc(v.name) + '">' + both('light') + both('dark') + '<span title="' + esc(v.name) + '"' + labelNo(v.name) + '>' + esc(themeLabel(v.name)) + '</span><input type="text" name="t:' + esc(v.name) + '" data-sc="' + sc + '" value="' + esc(val) + '" aria-label="' + esc(themeLabel(v.name)) + (sc === 'dark' ? ' in dark mode' : '') + '" spellcheck="false" autocomplete="off"></div>';
   }
-  var FONT_NAME = { sans: 'Main', serif: 'Serif', mono: 'Monospace' }, FONT_TAG = [['body', 'Body text', ''], ['headings', 'Headings', 'Same as body text'], ['code', 'Code', 'Standard monospace']];
+  var FONT_NAME = { sans: 'Main font', serif: 'Serif', mono: 'Monospace' }, FONT_TAG = [['body', 'Body text', ''], ['headings', 'Headings', 'Same as body text'], ['code', 'Code', 'Standard monospace']];
+  // Labels made from the project's own variable names stay as written; Manifest's friendly ones translate.
+  function labelNo(name) { var m = name.match(/^--(shadow|font)-(.+)$/); return m && (m[1] === 'shadow' ? SIZE_NAME[m[2]] : FONT_NAME[m[2]]) ? '' : ' translate="no"'; }
   function themeLabel(name) {
     var m = name.match(/^--shadow-(.+)$/); if (m && SIZE_NAME[m[1]]) return SIZE_NAME[m[1]];
     m = name.match(/^--font-(.+)$/); if (m && FONT_NAME[m[1]]) return FONT_NAME[m[1]];
@@ -2663,7 +2682,7 @@
     var row = function (v) {
       used[v.name] = 1;
       if (/^--color-/.test(v.name)) return colorRow(v, 'light');
-      var one = function (scope) { var pv = preview(v.name, resolved(v[scope], scope), scope); return '<div class="trow' + (pv ? '' : ' np') + '">' + pv + '<span title="' + esc(v.name) + '">' + esc(themeLabel(v.name)) + (scope === 'dark' ? ' (dark mode)' : '') + '</span><input type="text" name="t:' + esc(v.name) + '" data-sc="' + scope + '" value="' + esc(v[scope]) + '" spellcheck="false" autocomplete="off"></div>'; };
+      var one = function (scope) { var pv = preview(v.name, resolved(v[scope], scope), scope); return '<div class="trow' + (pv ? '' : ' np') + '">' + pv + '<span title="' + esc(v.name) + '"' + labelNo(v.name) + '>' + esc(themeLabel(v.name)) + (scope === 'dark' ? ' (dark mode)' : '') + '</span><input type="text" name="t:' + esc(v.name) + '" data-sc="' + scope + '" value="' + esc(v[scope]) + '" spellcheck="false" autocomplete="off"></div>'; };
       return (v.light != null ? one('light') : '') + (v.dark != null ? one('dark') : '');
     };
     var title = function (g) { return '<h4>' + g[0] + (g[2] ? infoTip(g[2]) : '') + '</h4>'; };
@@ -2678,13 +2697,13 @@
     var tags = (themeData && themeData.tags) || {}, uses = function (n) { return FONT_TAG.filter(function (t) { return tags[t[0]] === n; }).map(function (t) { return t[1]; }); };
     var html = vs.map(function (v) {
       var r = row(v), u = uses(v.name);
-      return r.replace('<span title="' + esc(v.name) + '">' + esc(themeLabel(v.name)) + '</span>', '<span class="frole"><button class="txt" data-act="fontrole" data-v="' + esc(v.name) + '" title="' + esc(v.name.slice(2)) + '">' + esc(themeLabel(v.name)) + '</button>' + (u.length ? '<small>' + esc(u.join(', ')) + '</small>' : '') + '</span>');
+      return r.replace('<span title="' + esc(v.name) + '"' + labelNo(v.name) + '>' + esc(themeLabel(v.name)) + '</span>', '<span class="frole"><button class="txt" data-act="fontrole"' + labelNo(v.name) + ' data-v="' + esc(v.name) + '" title="' + esc(v.name.slice(2)) + '">' + esc(themeLabel(v.name)) + '</button>' + (u.length ? '<small>' + u.map(function (x) { return '<span>' + esc(x) + '</span>'; }).join(', ') + '</small>' : '') + '</span>');
     }).join('');
     html += fontForm ? '<div class="fadd"><input type="text" name="fontname" value="' + esc(fontForm.value || '') + '" placeholder="' + (fontForm.name ? 'New name' : 'Name, like Headings or Display') + '" spellcheck="false" autocomplete="off" aria-label="Font name"><button data-act="fontcancel" class="ghost">Cancel</button><button data-act="fontok" class="primary">' + (fontForm.name ? 'Rename' : 'Add') + '</button></div>'
       : '<button class="txt fnew" data-act="fontadd">' + svg('plus', 13) + ' Add font</button>';
     if (vs.length) html += '<h5 class="fuse">Used for</h5>' + FONT_TAG.map(function (t) {
       var cur = tags[t[0]], opts = (t[2] ? '<option value="">' + esc(t[2]) + '</option>' : '') + (cur === 'custom' ? '<option value="custom" selected disabled>Set in the theme file</option>' : '') +
-        vs.map(function (v) { return '<option value="' + esc(v.name) + '"' + (cur === v.name ? ' selected' : '') + '>' + esc(themeLabel(v.name)) + '</option>'; }).join('');
+        vs.map(function (v) { return '<option value="' + esc(v.name) + '"' + labelNo(v.name) + (cur === v.name ? ' selected' : '') + '>' + esc(themeLabel(v.name)) + '</option>'; }).join('');
       return '<div class="trow np"><span>' + t[1] + '</span><select name="ft:' + t[0] + '">' + opts + '</select></div>';
     }).join('');
     return html;
@@ -2720,7 +2739,7 @@
     }, function (e) { themeNote(serverError(e)); });
   }
   function refreshTheme() {
-    post('/__edit/theme', {}).then(function (r) { if (r.status === 'ok') { themeData = r; paletteRgb = null; if (themeOpen()) { var keep = themeDlg.querySelector('.body'), top = keep ? keep.scrollTop : 0; fillTheme(); keep = themeDlg.querySelector('.body'); if (keep) keep.scrollTop = top; } } });
+    post('/__edit/theme', {}).then(function (r) { if (r.status === 'ok') { themeData = r; paletteRgb = null; if (themeOpen()) { var keep = themeDlg.querySelector('.body'), top = keep ? keep.scrollTop : 0; fillTheme(); keep = themeDlg.querySelector('.body'); if (keep) keep.scrollTop = top; } } }, function () { });
   }
   function hex(c) { var m = rgba(c); return m ? '#' + [m[0], m[1], m[2]].map(function (n) { return ('0' + n.toString(16)).slice(-2); }).join('') : '#000000'; }
   function pickColor(b) {
@@ -3006,7 +3025,7 @@
       var hidden = el.hasAttribute('data-preview-edit-hidden'), lock = el.hasAttribute('data-locked'), under = !lock && !!lockedRoot(el), data = !page && (inherited || rendered(el));
       html += '<div class="lrow' + (data ? ' data' : '') + (hidden ? ' off' : '') + '" role="treeitem" tabindex="-1" data-i="' + i + '" aria-level="' + (d + 1) + '"' + (kids.length && !page ? ' aria-expanded="' + open + '"' : '') + ' aria-selected="' + (el === sel) + '" style="padding-left:' + (4 + Math.max(0, d - 1) * 12) + 'px"' + (data ? ' title="Shown from data: edit it in the page, not here"' : '') + '>' +
         '<span class="tw"' + (kids.length && !page ? ' data-lact="twist"' : '') + '>' + (kids.length && !page ? svg('chev', 12) : '') + '</span>' +
-        '<svg class="li" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + layerIcon(el) + '</svg><span class="nm">' + esc(layerName(el)) + '</span>' +
+        '<svg class="li" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + layerIcon(el) + '</svg><span class="nm"' + (isPage(el) || el._manifestComponent || layerName(el) === labelOf(el) ? '' : ' translate="no"') + '>' + esc(layerName(el)) + '</span>' +
         (page ? '' : '<button data-lact="hide" class="' + (hidden ? 'on' : '') + '" aria-label="' + (hidden ? 'Show' : 'Hide') + ' in this preview" title="' + (hidden ? 'Show' : 'Hide') + ' in this preview">' + svg(hidden ? 'eyeOff' : 'eye', 13) + '</button>' +
           '<button data-lact="lock" class="' + (lock || under ? 'on' : '') + '"' + (under ? ' disabled' : '') + ' aria-label="' + (lock ? 'Unlock' : 'Lock') + '" title="' + (under ? 'Locked with what\'s around it' : lock ? 'Unlock' : 'Lock') + '">' + svg('lock', 12) + '</button>') +
         '</div>';
@@ -3143,6 +3162,7 @@
     if (v === 'theme' && !themeData) { openTheme(); return; }
     var was = store('sideTab'); store('sideTab', v);
     var before = !layers.hidden && was !== v ? layers.getBoundingClientRect() : null;
+    if (fmenu.querySelector('[data-act=pagemenu],[data-act=fontmenu]')) fmenu.hidden = true;
     layers.setAttribute('aria-label', HUB.filter(function (t) { return t[0] === v; }).map(function (t) { return t[2].replace(/ \(.*/, ''); })[0] || 'Layers');
     Array.prototype.forEach.call(layers.querySelectorAll('[data-lact=tab]'), function (b) { b.setAttribute('aria-selected', String(b.getAttribute('data-v') === v)); });
     ltree.hidden = v !== 'layers'; lpages.hidden = v !== 'pages';

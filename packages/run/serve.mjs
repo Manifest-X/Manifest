@@ -3498,20 +3498,33 @@ function editLocale(p) {
 }
 // Font roles (--font-<name>) and which role each kind of text uses, as rules in the theme's base layer.
 const FONT_TAGS = { body: [':where(html)', ':host'], headings: [':where(h1, h2, h3, h4, h5, h6)'], code: [':where(code, kbd, samp, pre)'] };
+const TAG_KEYS = { headings: [':where(h1,h2,h3,h4,h5,h6)', 'h1,h2,h3,h4,h5,h6'], code: [':where(code,kbd,samp,pre)', 'code,kbd,samp,pre', ':where(code,samp,pre)', 'code,samp,pre', ':where(code,kbd,samp,pre,tt)'] };
 const selKey = (s) => s.replace(/\s+/g, '').toLowerCase();
+// Comments blanked to spaces, leaving strings (which may hold "/*") alone.
+function blankCss(css) {
+  let out = '';
+  for (let i = 0; i < css.length; i++) {
+    const ch = css[i];
+    if (ch === '"' || ch === "'") { let j = i + 1; for (; j < css.length && css[j] !== ch; j++) if (css[j] === '\\') j++; out += css.slice(i, j + 1); i = j; }
+    else if (ch === '/' && css[i + 1] === '*') { let j = css.indexOf('*/', i + 2); j = j < 0 ? css.length : j + 2; out += css.slice(i, j).replace(/[^\n]/g, ' '); i = j - 1; }
+    else out += ch;
+  }
+  return out;
+}
 function cssRules(css) {
-  const blank = css.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' ')), out = [], stack = [];
+  const blank = blankCss(css), out = [], stack = [];
   let from = 0;
   for (let i = 0; i < blank.length; i++) {
     const ch = blank[i];
     if (ch === '"' || ch === "'") { for (i++; i < blank.length && blank[i] !== ch; i++) if (blank[i] === '\\') i++; continue; }
     if (ch === ';') from = i + 1;
     else if (ch === '{') { stack.push({ sel: blank.slice(from, i).trim(), start: from, open: i, depth: stack.length }); from = i + 1; }
-    else if (ch === '}') { const b = stack.pop(); from = i + 1; if (b) out.push({ ...b, close: i, key: selKey(b.sel), blank }); }
+    else if (ch === '}') { const b = stack.pop(); from = i + 1; if (b) out.push({ ...b, close: i, key: selKey(b.sel), anc: stack.map(x => x.sel), blank }); }
   }
   return out;
 }
-const isTagRule = (r, tag) => !/^@/.test(r.sel) && (tag === 'body' ? r.sel.split(',').map(selKey).some(x => x === ':where(html)' || x === 'html' || x === 'body' || x === ':where(body)') : r.key === selKey(FONT_TAGS[tag].join(', ')));
+// Top level or in a cascade layer only: a rule under @media or @supports is a special case, not the default.
+const isTagRule = (r, tag) => !/^@/.test(r.sel) && r.anc.every(a => /^@layer\b/.test(a)) && (tag === 'body' ? r.sel.split(',').map(selKey).some(x => x === ':where(html)' || x === 'html' || x === 'body' || x === ':where(body)') : TAG_KEYS[tag].includes(r.key));
 // The font-family declaration directly in a rule (not in a nested one).
 function familyDecl(css, r) {
   const b = r.blank;
@@ -3521,8 +3534,14 @@ function familyDecl(css, r) {
     if (c === '{') depth++; else if (c === '}') depth--;
     else if (!depth && /[\s{;]/.test(b[i - 1]) && b.startsWith('font-family', i) && /^font-family\s*:/.test(b.slice(i, i + 40))) {
       const vs = b.indexOf(':', i) + 1; let j = vs, d = 0;
-      for (; j < r.close; j++) { const x = b[j]; if (x === '(') d++; else if (x === ')') d--; else if ((x === ';' || x === '{') && d <= 0) break; }
-      return { start: i, vs, end: j, value: css.slice(vs, j).trim() };
+      for (; j < r.close; j++) {
+        const x = b[j];
+        if (x === '"' || x === "'") { for (j++; j < r.close && b[j] !== x; j++) if (b[j] === '\\') j++; continue; }
+        if (x === '(') d++; else if (x === ')') d--; else if ((x === ';' || x === '{') && d <= 0) break;
+      }
+      while (j > vs && /\s/.test(b[j - 1])) j--;
+      const value = css.slice(vs, j).trim(), imp = /\s*!important$/i.test(value);
+      return { start: i, vs, end: j, value: value.replace(/\s*!important$/i, ''), important: imp };
     }
   }
   return null;
@@ -3532,6 +3551,8 @@ function tagFonts(css) {
   for (const tag of Object.keys(FONT_TAGS)) {
     let v = null;
     for (const r of rules) if (isTagRule(r, tag)) { const d = familyDecl(css, r); if (d) v = d.value; }
+    // Headings or code styled by a rule the picker doesn't write (h1 alone, say): shown as set in the theme file.
+    if (!v && tag !== 'body') { const re = tag === 'headings' ? /^(:where\()?h[1-6]\b/ : /^(:where\()?(code|kbd|samp|pre)\b/; if (rules.some(r => !/^@/.test(r.sel) && r.anc.every(x => /^@layer\b/.test(x)) && r.sel.split(',').some(x => re.test(x.trim())) && familyDecl(css, r))) v = 'custom'; }
     const m = v && v.match(/^var\(\s*(--font-[\w-]+)\s*\)$/);
     out[tag] = m ? m[1] : v ? 'custom' : null;
   }
@@ -3542,7 +3563,7 @@ function setTagFont(css, tag, role) {
   const withDecl = mine.filter(r => familyDecl(css, r)), r = withDecl[withDecl.length - 1] || (role ? mine[mine.length - 1] : null);
   if (r) {
     const d = familyDecl(css, r);
-    if (d && role) return css.slice(0, d.vs) + ' var(' + role + ')' + css.slice(d.end);
+    if (d && role) return css.slice(0, d.vs) + ' var(' + role + ')' + (d.important ? ' !important' : '') + css.slice(d.end);
     if (d) {
       const rest = (css.slice(r.open + 1, d.start) + css.slice(css[d.end] === ';' ? d.end + 1 : d.end, r.close)).trim();
       if (!rest && tag !== 'body') return css.slice(0, r.start) + css.slice(r.close + 1);
@@ -3560,12 +3581,19 @@ function setTagFont(css, tag, role) {
   if (layer) { let at = layer.close; while (at > layer.open + 1 && /\s/.test(css[at - 1])) at--; return css.slice(0, at) + '\n\n' + rule('    ') + '\n' + css.slice(layer.close); }
   return css.replace(/\s*$/, '') + '\n\n@layer base {\n' + rule('    ') + '\n}\n';
 }
-// Where a font-<name> class is used in the project's pages and components.
-function fontClassUses(name, manifest) {
-  const re = new RegExp('(^|[\\s"\'`:])' + name.slice(2) + '(?![\\w-])'), files = [];
-  for (const f of projectHtmlFiles(manifest)) { if (re.test(readFileSync(f, 'utf8'))) files.push(relative(root, f)); }
+// Project files outside the theme that use a font role: its font-<name> class or var(--font-<name>).
+function fontUses(name, manifest, theme) {
+  const cls = new RegExp('(^|[\\s"\'`:])' + name.slice(2) + '(?![\\w-])'), v = new RegExp('var\\(\\s*' + name + '\\s*[,)]'), files = [];
+  for (const f of projectFiles(manifest, /\.(html|css|js|mjs|md|json)$/i)) {
+    if (f === theme) continue;
+    let t = ''; try { t = readFileSync(f, 'utf8'); } catch { continue; }
+    if (cls.test(t) || v.test(t)) files.push(relative(root, f));
+  }
   return files;
 }
+const usedIn = (what, used) => what + ' is used in ' + used.slice(0, 3).join(', ') + (used.length > 3 ? ' and ' + (used.length - 3) + ' more' : '');
+// Utility class names a font role can't take: font-bold and the rest are font weights.
+const FONT_RESERVED = /^(thin|extralight|light|normal|medium|semibold|bold|extrabold|black|weight(-.*)?)$/;
 function themeFonts(p, manifest) {
   const t = themeFileOf(); if (t.error) return { status: 'error', reason: t.error };
   const refused = writeRefusal(t.file, 'css'); if (refused) return { status: 'error', reason: refused };
@@ -3583,6 +3611,8 @@ function themeFonts(p, manifest) {
   if (p.op === 'addfont') {
     const s = slug(p.label); if (!s) return { status: 'error', reason: 'Give the font a name, like Headings or Display.' };
     const n = '--font-' + s; if (names.has(n)) return { status: 'error', reason: 'There\'s already a font named ' + s + '.' };
+    if (FONT_RESERVED.test(s)) return { status: 'error', reason: 'That name is taken by a font weight. Choose another.' };
+    const taken = fontUses(n, manifest, t.file); if (taken.length) return { status: 'error', reason: usedIn('The class font-' + s, taken) + ' already. Choose another name.' };
     const r = themeSet({ name: n, scope: 'light', value: 'var(--font-sans)', dry: true }); if (r.status === 'error') return r;
     return save(r.out, { name: n });
   }
@@ -3590,9 +3620,12 @@ function themeFonts(p, manifest) {
     if (!role(p.name) || !names.has(p.name)) return { status: 'error', reason: 'malformed edit' };
     const s = slug(p.label); if (!s) return { status: 'error', reason: 'Give the font a name.' };
     const n = '--font-' + s; if (n === p.name) return { status: 'noop', file: t.rel };
+    if (p.name === '--font-sans') return { status: 'error', reason: 'The main font can\'t be renamed: Manifest itself uses it.' };
     if (names.has(n)) return { status: 'error', reason: 'There\'s already a font named ' + s + '.' };
-    const used = fontClassUses(p.name, manifest);
-    if (used.length) return { status: 'error', reason: 'The class ' + p.name.slice(2) + ' is used in ' + used.slice(0, 3).join(', ') + (used.length > 3 ? ' and ' + (used.length - 3) + ' more' : '') + ', so renaming would break it there.' };
+    if (FONT_RESERVED.test(s)) return { status: 'error', reason: 'That name is taken by a font weight. Choose another.' };
+    const used = fontUses(p.name, manifest, t.file);
+    if (used.length) return { status: 'error', reason: usedIn('This font', used) + ', so renaming it would break it there.' };
+    const taken = fontUses(n, manifest, t.file); if (taken.length) return { status: 'error', reason: usedIn('The class font-' + s, taken) + ' already. Choose another name.' };
     const out = css.replace(new RegExp(p.name.replace(/-/g, '\\-') + '(?![\\w-])', 'g'), n);
     return save(out, { name: n });
   }
@@ -3600,8 +3633,8 @@ function themeFonts(p, manifest) {
     if (!role(p.name) || !names.has(p.name)) return { status: 'error', reason: 'malformed edit' };
     if (p.name === '--font-sans') return { status: 'error', reason: 'The main font can\'t be removed.' };
     if (refs(p.name, css)) return { status: 'error', reason: 'Other theme settings use this font. Point them at another font first.' };
-    const used = fontClassUses(p.name, manifest);
-    if (used.length) return { status: 'error', reason: 'The class ' + p.name.slice(2) + ' is used in ' + used.slice(0, 3).join(', ') + (used.length > 3 ? ' and ' + (used.length - 3) + ' more' : '') + '.' };
+    const used = fontUses(p.name, manifest, t.file);
+    if (used.length) return { status: 'error', reason: usedIn('This font', used) + '. Remove it there first.' };
     let out = css;
     for (;;) { const r = themeDeclRemove(out, p.name); if (r == null) break; out = r; }
     return save(out);

@@ -96,6 +96,31 @@ it('adds, renames and removes a role, refusing names in use', async () => {
     expect(css()).toBe(THEME)
     await restore({ id: rm.undo, back: true })
     expect(css()).toContain('--font-hero')
-    expect((await theme({ op: 'renamefont', name: '--font-serif', label: 'x' })).reason).toMatch(/font-serif is used in index\.html/)
+    expect((await theme({ op: 'renamefont', name: '--font-serif', label: 'x' })).reason).toMatch(/This font is used in index\.html/)
     expect((await theme({ op: 'removefont', name: '--font-sans' })).status).toBe('error')
 })
+
+it('keeps the file tidy over repeated changes, and keeps !important and quoted values intact', async () => {
+    await theme({ op: 'tag', tag: 'headings', role: '--font-serif' })
+    await theme({ op: 'tag', tag: 'headings', role: '--font-mono' })
+    expect(css()).toContain('    :where(h1, h2, h3, h4, h5, h6) {\n        font-family: var(--font-mono)\n    }\n}\n')
+    writeFileSync(path.join(dir, 'manifest.theme.css'), THEME.replace('font-family: var(--font-sans);', 'font-family: "A;B", serif !important;'))
+    await theme({ op: 'tag', tag: 'body', role: '--font-mono' })
+    expect(css()).toContain('font-family: var(--font-mono) !important;\n    }')
+})
+
+it('ignores rules under @media and reads heading rules it did not write as custom', async () => {
+    writeFileSync(path.join(dir, 'manifest.theme.css'), THEME + '\n@media print {\n    body { font-family: serif }\n}\n\nh1 { font-family: var(--font-serif) }\n')
+    expect((await theme({})).tags).toEqual({ body: '--font-sans', headings: 'custom', code: null })
+})
+
+it('refuses weight names, renaming the main font, and fonts used outside the theme', async () => {
+    expect((await theme({ op: 'addfont', label: 'Bold' })).reason).toMatch(/font weight/)
+    expect((await theme({ op: 'renamefont', name: '--font-sans', label: 'Body' })).reason).toMatch(/main font/)
+    writeFileSync(path.join(dir, 'extra.css'), '.x { font-family: var(--font-mono) }\n')
+    try {
+        expect((await theme({ op: 'removefont', name: '--font-mono' })).reason).toMatch(/extra\.css/)
+        expect((await theme({ op: 'renamefont', name: '--font-mono', label: 'Code' })).reason).toMatch(/extra\.css/)
+    } finally { rmSync(path.join(dir, 'extra.css')) }
+})
+
