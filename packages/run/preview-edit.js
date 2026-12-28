@@ -774,7 +774,7 @@
     '.toast:not(.act){padding:8px 12px;pointer-events:none}.toast button{width:auto;height:26px;padding:0 10px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px}.toast button:hover{background:var(--on)}' +
     '.toast.err{color:var(--err)}.toast[hidden]{display:none}' +
     '.chip{position:fixed;display:flex;align-items:center;gap:1px;height:28px;padding:0 2px;border-radius:8px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);font-size:12px;white-space:nowrap}' +
-    '.chip[hidden],.panel[hidden],.fmenu[hidden]{display:none}.set hr.gap{border:0;border-top:1px solid var(--line);margin:4px 0}.chip .ename{display:flex;align-items:center;gap:3px;padding:0 6px;font-size:12px;color:var(--mute);white-space:nowrap;cursor:grab}.chip button.lbl{width:auto;gap:3px;padding:0 5px 0 6px;font-weight:600;color:var(--strong)}.chip button.lbl svg:last-child{color:var(--mute)}' +
+    '.chip[hidden],.panel[hidden],.fmenu[hidden]{display:none}.set hr.gap{border:0;border-top:1px solid var(--line);margin:4px 0}.chip .ename{display:flex;align-items:center;gap:3px;padding:0 6px;font-size:12px;color:var(--mute);white-space:nowrap;cursor:grab}.chip .ename.fixed{cursor:default}.chip button.lbl{width:auto;gap:3px;padding:0 5px 0 6px;font-weight:600;color:var(--strong)}.chip button.lbl svg:last-child{color:var(--mute)}' +
     '.fmenu{position:fixed;width:210px;padding:4px;border-radius:10px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}.fmenu hr{border:0;border-top:1px solid var(--line);margin:4px -4px}.ico{display:inline-flex;align-items:center;gap:8px}.ico svg{color:var(--mute)}' +
     '.chip .lbl{display:inline-flex;align-items:center;gap:4px;padding:0 6px;font-weight:600;color:var(--strong)}' +
     '.chip button{width:24px;height:24px;border-radius:5px;color:var(--fg)}.chip .sep{height:16px;margin:0 2px}.chip input{width:220px;height:24px;margin:0 2px 0 4px;padding:0 6px;border:0;border-radius:5px;background:var(--field);color:var(--strong);font:12px system-ui,-apple-system,sans-serif;outline:none}' +
@@ -859,7 +859,7 @@
     root.addEventListener('mousedown', function (e) { if (e.target.closest('.toast button,.chip button,.fmenu button')) e.preventDefault(); });
     // The selected element's name is a drag handle, also while its text is being edited.
     root.addEventListener('mousedown', function (e) {
-      if (e.button !== 0 || !e.target.closest('.chip .ename') || !chipEl || lockedRoot(chipEl)) return;
+      if (e.button !== 0 || coding || !e.target.closest('.chip .ename') || !chipEl || lockedRoot(chipEl)) return;
       e.preventDefault(); e.stopPropagation();
       press = { x: e.clientX, y: e.clientY, run: function () {}, el: chipEl };
     });
@@ -1022,9 +1022,10 @@
   function swappable(el) { return !lockedRoot(el) && !instanceOf(el) && !/^X-/.test(el.tagName) && !SKIP.test(el.tagName) && !el.closest('template,svg,math'); }
   // The selected element's label: its name (a menu to change what it is), text formatting for editable text, ⋯ for its panel.
   function showChip(el) {
+    if (drag) return;
     chipEl = el; openFmt(false);
     var lock = lockedRoot(el), own = lock === el, words = isText(el) && !bound(el) && !calculated(el) && !cloudTarget(el);
-    chip.innerHTML = '<span class="ename"' + (own ? ' title="Locked"' : '') + '>' + (own ? svg('lock', 12) : '') + esc(labelOf(el)) + '</span><span class="sep"></span>' +
+    chip.innerHTML = '<span class="ename' + (lock ? ' fixed' : '') + '"' + (own ? ' title="Locked"' : '') + '>' + (own ? svg('lock', 12) : '') + esc(labelOf(el)) + '</span><span class="sep"></span>' +
       (words ? btn('fmt', svg('bold', 14), 'Bold (' + MOD + 'B)', 'strong') + btn('fmt', svg('italic', 14), 'Italic (' + MOD + 'I)', 'em') + btn('linkfmt', svg('link', 14), 'Link (' + MOD + 'K)') + btn('fmore', svg('type', 14), 'More formatting') + '<span class="sep"></span>' : '') +
       btn('panel', svg('dots', 14), 'More options');
     chip.hidden = false; placeChip();
@@ -1406,6 +1407,7 @@
   }
   function startDrag(el) {
     if (active) commit();
+    if (el !== sel) select(el);
     closePanel(); hideChip();
     drag = { el: el, to: null };
     el.setAttribute('data-preview-edit-dragging', ''); document.documentElement.setAttribute('data-preview-dragging', '');
@@ -2313,7 +2315,9 @@
   }, true);
   // Hover shows only an outline; the label comes with selecting.
   document.addEventListener('mousemove', function (e) {
-    if (press && !drag && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 5) startDrag(press.el);
+    if (press && !(e.buttons & 1)) press = null;
+    // A slip on an element that isn't selected yet needs more travel before it counts as a drag.
+    if (press && !drag && Math.hypot(e.clientX - press.x, e.clientY - press.y) > (press.el === sel ? 5 : 10)) startDrag(press.el);
     if (drag) { setHover(null); showDrop(dropAt(e.clientX, e.clientY)); return; }
     setHover(editing(e) && !mine(e.target) && !(active && active.el.contains(e.target)) ? pickAt(e.target) : null);
   }, true);
