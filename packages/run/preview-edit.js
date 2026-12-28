@@ -1149,6 +1149,10 @@
     '.drop{all:unset;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;width:100%;min-height:112px;padding:14px 12px;border-radius:10px;border:1.5px dashed var(--line);color:var(--mute);font-size:12px;line-height:1.35;text-align:center;cursor:pointer;transition:border-color .15s,background-color .15s}' +
     '.drop:hover,.drop.over{border-color:var(--mute);background:var(--hover)}.drop:focus-visible{outline:2px solid var(--mute);outline-offset:2px}.drop .dzi{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:50%;background:var(--hover);color:var(--strong)}.drop:hover .dzi{background:var(--on)}.drop strong{font-weight:600;font-size:13px;color:var(--strong)}.drop .thumb{width:auto;max-width:100%;height:64px}' +
     '.thumb{width:56px;height:56px;flex:none;object-fit:cover;border-radius:6px;background:repeating-conic-gradient(var(--hover) 0 25%,transparent 0 50%) 0 0/12px 12px}' +
+    '.frole{display:flex;flex-direction:column;align-items:flex-start;min-width:0}.frole button.txt{all:unset;cursor:pointer;color:var(--strong);border-radius:4px}.frole button.txt:hover{text-decoration:underline;text-underline-offset:2px}.frole button.txt:focus-visible{outline:2px solid var(--mute)}.frole small{font-size:11px;color:var(--mute)}' +
+    '.fnew{all:unset;display:inline-flex;align-items:center;gap:5px;margin:6px 0 2px;padding:3px 6px 3px 4px;border-radius:6px;font-size:12px;color:var(--strong);cursor:pointer}.fnew:hover{background:var(--hover)}.fnew:focus-visible{outline:2px solid var(--mute)}' +
+    '.fadd{display:flex;gap:6px;align-items:center;padding:6px 0 2px}.fadd input{flex:1;min-width:0}.fadd button{flex:none}.dlg h5.fuse{all:unset;display:block;margin:14px 0 4px;font-size:12px;font-weight:600;color:var(--strong)}' +
+    '.trow select{box-sizing:border-box;width:100%;min-width:0;height:28px;padding:0 6px;border-radius:7px;border:1px solid var(--line);background:var(--field);color:var(--strong);font:inherit;font-size:12px}' +
     '.trow.c{grid-template-columns:22px 22px 1fr minmax(0,170px)}.sw[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--line),0 0 0 2px var(--inv),0 0 0 3.5px var(--mute)}.sw.same{opacity:.55}' +
     '.trow{display:grid;grid-template-columns:22px 1fr minmax(0,170px);align-items:center;gap:10px;padding:4px 0}.trow.np{grid-template-columns:1fr minmax(0,170px)}.dlg .head button.txt,.ltheme .tfile button{width:auto;padding:0 8px;font-size:12px;color:var(--strong)}.trow>span{justify-self:start;max-width:100%}.info{display:inline-flex;vertical-align:-1px;margin-left:5px;color:var(--mute);cursor:help}.info:hover{color:var(--strong)}.dlg h4 .info{vertical-align:-2px}.trow span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--strong)}' +
     '.sw{all:unset;box-sizing:border-box;width:22px;height:22px;border-radius:6px;box-shadow:inset 0 0 0 1px var(--line);cursor:pointer;background-clip:padding-box}.sw.flat{cursor:default}' +
@@ -1202,7 +1206,7 @@
     root.addEventListener('keydown', function (e) { e.target._picked = false; }, true);
     root.addEventListener('keydown', themeKey);
     themeDlg.addEventListener('input', function (e) { if (e.target.name === 'fq') fillFonts(e.target.value); });
-    themeDlg.addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target.name === 'fq') { e.preventDefault(); var first = themeDlg.querySelector('.fpick [data-act=font]'); if (first) chooseFont(first); return; } if (e.key === 'Escape' && fontsFor) { e.preventDefault(); e.stopPropagation(); closeFonts(); return; } if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); themeDlg.close(); } });
+    themeDlg.addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target.name === 'fontname') { e.preventDefault(); fontSubmit(); return; } if (e.key === 'Escape' && e.target.name === 'fontname') { e.preventDefault(); e.stopPropagation(); fontForm = null; fillTheme(); return; } if (e.key === 'Enter' && e.target.name === 'fq') { e.preventDefault(); var first = themeDlg.querySelector('.fpick [data-act=font]'); if (first) chooseFont(first); return; } if (e.key === 'Escape' && fontsFor) { e.preventDefault(); e.stopPropagation(); closeFonts(); return; } if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); themeDlg.close(); } });
     themeDlg.addEventListener('mousedown', function (e) { if (fontsFor && !e.target.closest('.fpick,[data-act=fonts]')) closeFonts(); });
     root.addEventListener('dragover', function (e) { var d = e.target.closest && e.target.closest('.drop'); if (d && e.dataTransfer.types.indexOf('Files') >= 0) { e.preventDefault(); d.classList.add('over'); } });
     root.addEventListener('dragleave', function (e) { var d = e.target.closest && e.target.closest('.drop'); if (d) d.classList.remove('over'); });
@@ -1241,6 +1245,11 @@
       else if (act === 'swatch') { if (!manifestPicker(b)) pickColor(b); }
       else if (act === 'fonts') openFonts(b);
       else if (act === 'font') chooseFont(b);
+      else if (act === 'fontrole') fontRoleMenu(b);
+      else if (act === 'fontmenu') fontMenuAct(b.getAttribute('data-v'), b.getAttribute('data-n'));
+      else if (act === 'fontadd') { fontForm = { value: '' }; fillTheme(); var fi = themeDlg.querySelector('[name=fontname]'); if (fi) fi.focus(); }
+      else if (act === 'fontcancel') { fontForm = null; fillTheme(); themeNote(''); }
+      else if (act === 'fontok') fontSubmit();
       else if (act === 'classnames') { store('classNames', !store('classNames')); render(); if (panelEl && panelTab === 'styles') fillStyles(qValue()); }
       else if (act === 'start') { store('startInEdit', !store('startInEdit')); render(); }
       else if (act === 'plus') openAdd();
@@ -2536,7 +2545,7 @@
   }
 
   // Theme: the theme stylesheet's custom properties, light and dark, edited in place (the page restyles without a reload).
-  var themeData = null, TGROUPS = [['Light & Dark Colours', /^--color-/, 'Left-side swatches are light/default colours. Right-side swatches are dark colours, for projects with colour mode toggling enabled.'], ['Fonts', /^--font-/], ['Sizes and spacing', /^--(spacing|radius|container|text)(-|$)/], ['Shadows', /^--shadow(-|$)/]];
+  var themeData = null, TGROUPS = [['Light & Dark Colours', /^--color-/, 'Left-side swatches are light/default colours. Right-side swatches are dark colours, for projects with colour mode toggling enabled.'], ['Fonts', /^--font-/, 'Each font can be used anywhere with its class, like font-main. Pick below which ones body text, headings and code use.'], ['Sizes and spacing', /^--(spacing|radius|container|text)(-|$)/], ['Shadows', /^--shadow(-|$)/]];
   // Manifest's own settings too specific to show here.
   var THEME_SKIP = /^--(icon-.*|spacing-(popover-offset|resize-handle|viewport-padding)|tooltip-hover-delay)$/;
   var SIZE_NAME = { '2xs': 'Tiniest', xs: 'Tiny', sm: 'Small', md: 'Medium', lg: 'Large', xl: 'Extra large', '2xl': 'Huge' };
@@ -2571,8 +2580,10 @@
     var val = (sc === 'dark' ? (v.dark != null ? v.dark : v.light) : v.light != null ? v.light : '') || '';
     return '<div class="trow c" data-n="' + esc(v.name) + '">' + both('light') + both('dark') + '<span title="' + esc(v.name) + '">' + esc(themeLabel(v.name)) + '</span><input type="text" name="t:' + esc(v.name) + '" data-sc="' + sc + '" value="' + esc(val) + '" aria-label="' + esc(themeLabel(v.name)) + (sc === 'dark' ? ' in dark mode' : '') + '" spellcheck="false" autocomplete="off"></div>';
   }
+  var FONT_NAME = { sans: 'Main', serif: 'Serif', mono: 'Monospace' }, FONT_TAG = [['body', 'Body text', ''], ['headings', 'Headings', 'Same as body text'], ['code', 'Code', 'Standard monospace']];
   function themeLabel(name) {
     var m = name.match(/^--shadow-(.+)$/); if (m && SIZE_NAME[m[1]]) return SIZE_NAME[m[1]];
+    m = name.match(/^--font-(.+)$/); if (m && FONT_NAME[m[1]]) return FONT_NAME[m[1]];
     return nice(name.replace(/^--(color|font|shadow|spacing)-/, '').replace(/^--/, ''));
   }
   function fillTheme() {
@@ -2585,11 +2596,60 @@
       return (v.light != null ? one('light') : '') + (v.dark != null ? one('dark') : '');
     };
     var title = function (g) { return '<h4>' + g[0] + (g[2] ? infoTip(g[2]) : '') + '</h4>'; };
-    var body = TGROUPS.map(function (g) { var vs = vars.filter(function (v) { return g[1].test(v.name); }); return vs.length ? title(g) + vs.map(row).join('') : ''; }).join('');
+    var body = TGROUPS.map(function (g) { var vs = vars.filter(function (v) { return g[1].test(v.name); }); return g[0] === 'Fonts' ? title(g) + fontRows(vs, row) : vs.length ? title(g) + vs.map(row).join('') : ''; }).join('');
     var rest = vars.filter(function (v) { return !used[v.name]; });
     if (rest.length) body += '<h4>Other</h4>' + rest.map(row).join('');
     themeDlg.innerHTML = '<div class="dlg"><div class="body">' + body +
       '<div class="links"><button data-act="tfile" title="' + esc(d.file) + '">Open theme file' + svg('code', 13) + '</button></div><p class="note tstat" hidden></p><input type="color" name="picker" class="pk" tabindex="-1" aria-hidden="true"></div></div>';
+  }
+  // Font roles, each with a menu to rename or remove it, then which role each kind of text uses.
+  function fontRows(vs, row) {
+    var tags = (themeData && themeData.tags) || {}, uses = function (n) { return FONT_TAG.filter(function (t) { return tags[t[0]] === n; }).map(function (t) { return t[1].toLowerCase(); }); };
+    var html = vs.map(function (v) {
+      var r = row(v), u = uses(v.name);
+      return r.replace('<span title="' + esc(v.name) + '">' + esc(themeLabel(v.name)) + '</span>', '<span class="frole"><button class="txt" data-act="fontrole" data-v="' + esc(v.name) + '" title="' + esc(v.name.slice(2)) + '">' + esc(themeLabel(v.name)) + '</button>' + (u.length ? '<small>' + esc(u.join(', ')) + '</small>' : '') + '</span>');
+    }).join('');
+    html += fontForm ? '<div class="fadd"><input type="text" name="fontname" value="' + esc(fontForm.value || '') + '" placeholder="' + (fontForm.name ? 'New name' : 'Name, like Headings or Display') + '" spellcheck="false" autocomplete="off" aria-label="Font name"><button data-act="fontcancel" class="ghost">Cancel</button><button data-act="fontok" class="primary">' + (fontForm.name ? 'Rename' : 'Add') + '</button></div>'
+      : '<button class="txt fnew" data-act="fontadd">' + svg('plus', 13) + ' Add font</button>';
+    if (vs.length) html += '<h5 class="fuse">Used for</h5>' + FONT_TAG.map(function (t) {
+      var cur = tags[t[0]], opts = (t[2] ? '<option value="">' + esc(t[2]) + '</option>' : '') + (cur === 'custom' ? '<option value="custom" selected disabled>Set in the theme file</option>' : '') +
+        vs.map(function (v) { return '<option value="' + esc(v.name) + '"' + (cur === v.name ? ' selected' : '') + '>' + esc(themeLabel(v.name)) + '</option>'; }).join('');
+      return '<div class="trow np"><span>' + t[1] + '</span><select name="ft:' + t[0] + '">' + opts + '</select></div>';
+    }).join('');
+    return html;
+  }
+  var fontForm = null;
+  function fontRoleMenu(b) {
+    var name = b.getAttribute('data-v'), r = b.getBoundingClientRect(), items = [['rename', 'Rename', 'type']];
+    if (name !== '--font-sans') items.push(['remove', 'Remove', 'trash']);
+    openMenu(false); openFmt(false);
+    fmenu.innerHTML = items.map(function (it) { return (it[0] === 'remove' ? '<hr>' : '') + '<button class="it' + (it[0] === 'remove' ? ' danger' : '') + '" role="menuitem" data-act="fontmenu" data-v="' + it[0] + '" data-n="' + esc(name) + '"><span class="ico">' + svg(it[2], 14) + '</span>' + it[1] + '</button>'; }).join('');
+    fmenu.hidden = false;
+    var h = fmenu.offsetHeight, top = r.bottom + 2; if (top + h > innerHeight - 8) top = Math.max(8, r.top - h - 2);
+    fmenu.style.left = Math.min(Math.max(8, r.left), innerWidth - fmenu.offsetWidth - 8) + 'px'; fmenu.style.top = top + 'px';
+  }
+  function fontMenuAct(v, name) {
+    fmenu.hidden = true;
+    if (v === 'rename') { fontForm = { name: name, value: themeLabel(name) }; fillTheme(); var i = themeDlg.querySelector('[name=fontname]'); if (i) { i.focus(); i.select(); } }
+    else if (v === 'remove') themeOp({ op: 'removefont', name: name });
+  }
+  function fontSubmit() {
+    var i = themeDlg.querySelector('[name=fontname]'), label = i ? i.value.trim() : ''; if (!fontForm) return;
+    if (fontForm.value != null) fontForm.value = label;
+    themeOp(fontForm.name ? { op: 'renamefont', name: fontForm.name, label: label } : { op: 'addfont', label: label }).then(function (r) { if (r && (r.status === 'written' || r.status === 'noop')) { fontForm = null; fillTheme(); } });
+  }
+  // Theme edits the server snapshots: undone by restoring the file, then reading the theme again.
+  function themeOp(body) {
+    return post('/__edit/theme', body).then(function (r) {
+      if (r.status === 'noop') return r;
+      if (r.status !== 'written') { themeNote(r.reason || 'Not saved.'); return r; }
+      domUndo[r.undo] = { back: refreshTheme, fwd: refreshTheme };
+      remember({ kind: 'struct', id: r.undo, label: r.file });
+      themeNote(''); refreshTheme(); return r;
+    }, function (e) { themeNote(serverError(e)); });
+  }
+  function refreshTheme() {
+    post('/__edit/theme', {}).then(function (r) { if (r.status === 'ok') { themeData = r; paletteRgb = null; if (themeOpen()) { var keep = themeDlg.querySelector('.body'), top = keep ? keep.scrollTop : 0; fillTheme(); keep = themeDlg.querySelector('.body'); if (keep) keep.scrollTop = top; } } });
   }
   function hex(c) { var m = rgba(c); return m ? '#' + [m[0], m[1], m[2]].map(function (n) { return ('0' + n.toString(16)).slice(-2); }).join('') : '#000000'; }
   function pickColor(b) {
@@ -2707,6 +2767,7 @@
     var t = e.target;
     if (t.name === 'picker') t = themeField(t._for, t._sc);
     if (t && t.name && t.name.indexOf('t:') === 0) saveTheme(t.name.slice(2), t.value.trim(), t);
+    else if (t && t.name && t.name.indexOf('ft:') === 0) themeOp({ op: 'tag', tag: t.name.slice(3), role: t.value || null });
   }
   // Arrow keys step a number, keeping its unit: 0.5rem → 0.625rem; a calc's multiplier steps by halves.
   function nudge(input, dir, big) {
