@@ -285,15 +285,12 @@ function initializeMagicLinks() {
                 pendingMagicSignIn = null;
                 this.signInPending = false;
                 if (!pending) return { success: false, error: 'No sign-in is waiting for confirmation' };
-                const result = await this.handleMagicLinkCallback(pending.userId, pending.secret, pending.tokenId);
-                if (!result.success) this._guestAfterSignInAnswer();
-                return result;
-            };
-
-            // Guest creation waited on the answer
-            store._guestAfterSignInAnswer = function () {
-                if (!this.isAuthenticated && !this._sessionUnverified && this._guestAuto && this._createAnonymousSession) {
-                    this._createAnonymousSession();
+                this._callbackPending = true;
+                try {
+                    return await this.handleMagicLinkCallback(pending.userId, pending.secret, pending.tokenId);
+                } finally {
+                    this._callbackPending = false;
+                    this._ensureGuest();
                 }
             };
 
@@ -301,7 +298,7 @@ function initializeMagicLinks() {
                 const wasPending = !!pendingMagicSignIn;
                 pendingMagicSignIn = null;
                 this.signInPending = false;
-                if (wasPending) this._guestAfterSignInAnswer();
+                if (wasPending) this._ensureGuest();
             };
 
             // Handle magic link callback
@@ -461,6 +458,8 @@ function initializeMagicLinks() {
                     if (!keepIdentity) {
                         this.isAuthenticated = false;
                         this.isAnonymous = false;
+                        // The ended guest's teams are not the next guest's
+                        this._resetTeamsState?.();
                     }
 
                     // Sync state
@@ -486,7 +485,7 @@ function initializeMagicLinks() {
 // Handle magic link callbacks via events
 function handleMagicLinkCallbacks() {
     // Handle expired magic link
-    window.addEventListener('manifest:auth:callback:expired', async (event) => {
+    const handleExpired = async (event) => {
         const store = Alpine.store('auth');
         if (!store) return;
 
@@ -553,10 +552,11 @@ function handleMagicLinkCallbacks() {
                 void authStore.user;
             }
         });
-    });
+    };
+    window.addEventListener('manifest:auth:callback:expired', event => event.detail.waitUntil(handleExpired(event)));
 
     // Handle valid magic link callback
-    window.addEventListener('manifest:auth:callback:magic', async (event) => {
+    const handleLink = async (event) => {
         const store = Alpine.store('auth');
         if (!store) return;
 
@@ -577,7 +577,8 @@ function handleMagicLinkCallbacks() {
         store.signInPending = true;
         const ask = new CustomEvent('manifest:auth:signin-confirm', { cancelable: true });
         if (window.dispatchEvent(ask)) showSignInConfirm(store);
-    });
+    };
+    window.addEventListener('manifest:auth:callback:magic', event => event.detail.waitUntil(handleLink(event)));
 }
 
 // Initialize when Alpine is ready

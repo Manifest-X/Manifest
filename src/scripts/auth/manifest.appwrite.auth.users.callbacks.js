@@ -81,6 +81,15 @@ function initializeCallbacks() {
         window.history.replaceState({}, '', url.toString());
     }
 
+    // Resolves once the handlers that called waitUntil(promise) are done
+    async function dispatchCallback(type, callbackInfo) {
+        const pending = [];
+        window.dispatchEvent(new CustomEvent(`manifest:auth:callback:${type}`, {
+            detail: { ...callbackInfo, waitUntil: p => pending.push(p) }
+        }));
+        await Promise.allSettled(pending);
+    }
+
     // Process callback - delegates to method-specific handlers
     async function processCallback(callbackInfo) {
         const store = Alpine.store('auth');
@@ -104,9 +113,7 @@ function initializeCallbacks() {
         // Handle expired magic link
         if (callbackInfo.hasExpired) {
             // Dispatch event for magic link handler
-            window.dispatchEvent(new CustomEvent('manifest:auth:callback:expired', {
-                detail: callbackInfo
-            }));
+            await dispatchCallback('expired', callbackInfo);
             return { handled: true, type: 'expired' };
         }
 
@@ -120,15 +127,11 @@ function initializeCallbacks() {
                 return { handled: true, type: 'team' };
             } else if (callbackInfo.isOAuth) {
                 // OAuth callback - dispatch event
-                window.dispatchEvent(new CustomEvent('manifest:auth:callback:oauth', {
-                    detail: callbackInfo
-                }));
+                await dispatchCallback('oauth', callbackInfo);
                 return { handled: true, type: 'oauth' };
             } else {
                 // Magic link callback - dispatch event
-                window.dispatchEvent(new CustomEvent('manifest:auth:callback:magic', {
-                    detail: callbackInfo
-                }));
+                await dispatchCallback('magic', callbackInfo);
                 return { handled: true, type: 'magic' };
             }
         }

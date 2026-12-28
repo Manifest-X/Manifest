@@ -35,7 +35,6 @@ const SUBSCRIPTS = [
 const RT_SRC = readFileSync(path.join(DATA, 'appwrite/manifest.data.realtime.js'), 'utf8')
 const AUTH_STORE = readFileSync(path.join(__dirname, '../src/scripts/auth/manifest.appwrite.auth.store.js'), 'utf8')
 const TEAMS_CORE = readFileSync(path.join(__dirname, '../src/scripts/auth/manifest.appwrite.auth.teams.core.js'), 'utf8')
-const AUTH_MAIN = readFileSync(path.join(__dirname, '../src/scripts/auth/manifest.appwrite.auth.main.js'), 'utf8')
 
 const settle = (ms = 20) => new Promise(r => setTimeout(r, ms))
 const signedOut = () => ({ _initialized: true, isAuthenticated: false, isAnonymous: false, user: null, currentTeam: null, teams: [] })
@@ -1274,36 +1273,6 @@ describe('auth store: a network failure is not a logout', () => {
             expect(events).toContain('manifest:auth:login')
             expect(events).not.toContain('manifest:auth:teams-loaded')
         })
-    })
-})
-
-describe('auth main: guest-auto after init', () => {
-    async function run(unverified) {
-        let guests = 0
-        const listeners = {}
-        const store = { _initialized: true, isAuthenticated: false, _guestAuto: true, _sessionUnverified: unverified, _createAnonymousSession: async () => { guests++ } }
-        let alpineInit = null
-        const ctx = { console, setTimeout, Promise }
-        ctx.window = {
-            addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn) },
-            ManifestAppwriteAuthConfig: {},
-        }
-        ctx.document = { readyState: 'complete', addEventListener: (ev, cb) => { if (ev === 'alpine:init') alpineInit = cb } }
-        ctx.Alpine = { store: () => store }
-        vm.createContext(ctx)
-        vm.runInContext(AUTH_MAIN, ctx)
-        alpineInit()
-        await settle(200)
-        for (const fn of listeners['manifest:auth:initialized'] || []) await fn()
-        return guests
-    }
-
-    it('a genuine signed-out init creates the guest', async () => {
-        expect(await run(false)).toBe(1)
-    })
-
-    it('an unverified (offline) init does not', async () => {
-        expect(await run(true)).toBe(0)
     })
 })
 

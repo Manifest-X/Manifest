@@ -156,7 +156,7 @@ function initializeOAuth() {
 // Handle OAuth callbacks via events
 function handleOAuthCallbacks() {
     // Handle OAuth callback
-    window.addEventListener('manifest:auth:callback:oauth', async (event) => {
+    const handleReturn = async (event) => {
         const store = Alpine.store('auth');
         if (!store) return;
 
@@ -319,7 +319,8 @@ function handleOAuthCallbacks() {
         } finally {
             store.inProgress = false;
         }
-    });
+    };
+    window.addEventListener('manifest:auth:callback:oauth', event => event.detail.waitUntil(handleReturn(event)));
 
     // Refused by Appwrite or the provider: the current session, guest or not, is untouched
     window.addEventListener('manifest:auth:callback:oauth-refused', (event) => {

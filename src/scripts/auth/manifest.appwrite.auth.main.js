@@ -34,6 +34,8 @@ async function initializeAppwriteAuthPlugin() {
                 _initHandled = true;
                 const callbacks = window.ManifestAppwriteAuthCallbacks;
                 const callbackInfo = callbacks ? callbacks.detect() : null;
+                const returning = !!callbackInfo && !!(callbackInfo.hasCallback || callbackInfo.hasExpired || callbackInfo.oauthError);
+                store._callbackPending = returning;
                 // Store methods this work calls attach on the other modules' 100 ms timers: wait briefly for them
                 const needed = [];
                 if (store._guestAuto) needed.push('_createAnonymousSession');
@@ -54,14 +56,16 @@ async function initializeAppwriteAuthPlugin() {
                 }
 
                 // Process callbacks after store is initialized
-                if (callbacks && (callbackInfo.hasCallback || callbackInfo.hasExpired || callbackInfo.oauthError)) {
-                    callbacks.process(callbackInfo);
+                if (returning) {
+                    try {
+                        await callbacks.process(callbackInfo);
+                    } catch (error) {
+                        console.warn('[Manifest Appwrite Auth] Callback failed:', error);
+                    }
+                    store._callbackPending = false;
                 }
 
-                // If no session and guest-auto is enabled, create guest session (not while unverified or a link awaits confirmation)
-                if (!store.isAuthenticated && !store.signInPending && !store._sessionUnverified && store._guestAuto && store._createAnonymousSession) {
-                    store._createAnonymousSession();
-                }
+                store._ensureGuest();
             };
             // Init may have finished inside the start delay
             if (store._initAnnounced) onInitialized();

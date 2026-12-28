@@ -193,6 +193,8 @@ function initializeAuthStore() {
         magicLinkSent: false,
         magicLinkExpired: false,
         signInPending: false, // A sign-in link awaits confirmation
+        _callbackPending: false, // A sign-in callback is being handled
+        _guestRequest: null, // guest-auto creation in flight
         otpSent: false, // OTP (email/phone): a code has been sent and is awaiting entry
         otpExpired: false, // OTP (email/phone): the entered code was wrong/expired
         otpPhrase: null, // Email OTP: security phrase to display (when enabled; phone has none)
@@ -798,7 +800,7 @@ function initializeAuthStore() {
                 syncStateToStorage(this);
                 // Rows shown for the last-known user drop
                 if (prevId) window.dispatchEvent(new CustomEvent('manifest:auth:session-cleared'));
-                if (this._guestAuto && this._createAnonymousSession) await this._createAnonymousSession();
+                await this._ensureGuest();
                 return;
             } finally {
                 this._rechecking = false;
@@ -814,6 +816,13 @@ function initializeAuthStore() {
             if (this.isAuthenticated) {
                 window.dispatchEvent(new CustomEvent(this.isAnonymous ? 'manifest:auth:anonymous' : 'manifest:auth:login', { detail: { user: this.user } }));
             }
+        },
+
+        // guest-auto: create the guest, unless someone is signed in, may be, or is signing in
+        _ensureGuest() {
+            if (!this._guestAuto || this.isAuthenticated || this._sessionUnverified || this.signInPending || this._callbackPending || !this._createAnonymousSession) return;
+            if (!this._guestRequest) this._guestRequest = this._createAnonymousSession().finally(() => { this._guestRequest = null; });
+            return this._guestRequest;
         },
 
         _clearIdentity() {
