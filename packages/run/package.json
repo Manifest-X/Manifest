@@ -12,6 +12,7 @@
     "preview-edit.js",
     "html-entities.json",
     "preview-edit-elements.json",
+    "locales",
     "README.md"
   ],
   "publishConfig": {

@@ -3487,6 +3487,15 @@ function themeList() {
   }
   return { status: 'ok', file: t.rel, vars: [...vars.values()], tags: tagFonts(readFileSync(t.file, 'utf8')) };
 }
+// The edit bar's translations, packages/run/locales/<lang>.json, keyed by its English text.
+const localeCache = new Map();
+function editLocale(p) {
+  const lang = p && p.lang;
+  if (typeof lang !== 'string' || !/^[a-z]{2}$/.test(lang)) return { status: 'error', reason: 'malformed edit' };
+  if (!localeCache.has(lang)) { try { localeCache.set(lang, JSON.parse(readFileSync(new URL('./locales/' + lang + '.json', import.meta.url), 'utf8'))); } catch { localeCache.set(lang, null); } }
+  const strings = localeCache.get(lang);
+  return strings ? { status: 'ok', lang, strings } : { status: 'error', reason: 'No translation for ' + lang + '.' };
+}
 // Font roles (--font-<name>) and which role each kind of text uses, as rules in the theme's base layer.
 const FONT_TAGS = { body: [':where(html)', ':host'], headings: [':where(h1, h2, h3, h4, h5, h6)'], code: [':where(code, kbd, samp, pre)'] };
 const selKey = (s) => s.replace(/\s+/g, '').toLowerCase();
@@ -4076,7 +4085,7 @@ const server = createServer((req, res) => {
     return;
   }
 
-  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/pages' || urlPath === '/__edit/restore' || urlPath === '/__edit/theme' || urlPath === '/__edit/reveal' || urlPath === '/__edit/fonts' || urlPath === '/__edit/font' || urlPath === '/__edit/copy' || urlPath === '/__edit/component') {
+  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/pages' || urlPath === '/__edit/restore' || urlPath === '/__edit/theme' || urlPath === '/__edit/reveal' || urlPath === '/__edit/fonts' || urlPath === '/__edit/font' || urlPath === '/__edit/copy' || urlPath === '/__edit/component' || urlPath === '/__edit/locale') {
     if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
@@ -4114,6 +4123,7 @@ const server = createServer((req, res) => {
         else if (urlPath === '/__edit/pages') out = pagesEdit(body, manifest);
         else if (urlPath === '/__edit/theme') out = body && body.op === 'set' ? themeSet(body) : body && body.op ? themeFonts(body, manifest) : themeList();
         else if (urlPath === '/__edit/copy') out = copyEdit(body, manifest);
+        else if (urlPath === '/__edit/locale') out = editLocale(body);
         else if (urlPath === '/__edit/component') out = body && body.op === 'delete' ? deleteComponent(body, manifest) : { status: 'error', reason: 'malformed edit' };
         else out = writeTextEdit(body, manifest);
       } catch (e) { out = { status: 'error', reason: String(e && e.message || e) }; }
