@@ -10,9 +10,9 @@
   var BOUND = /^(x-edit|x-text-edit)(\.|$)/;
   var SIMPLE_EXPR = /^\s*\$?[\w$]+(\??\.[\w$]+|\[\d+\])*\s*$/;
   var MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-  var OPT = MAC ? '⌥' : 'Alt', ALT = MAC ? '⌥' : 'Alt+', SHIFT = MAC ? '⇧' : 'Shift+', MOD = MAC ? '⌘' : 'Ctrl+', RET = MAC ? '↵' : 'Enter', HIDE_KEY = ALT + 'H', THEME_KEY = ALT + 'T';
+  var OPT = MAC ? '⌥' : 'Alt', ALT = MAC ? '⌥' : 'Alt+', SHIFT = MAC ? '⇧' : 'Shift+', MOD = MAC ? '⌘' : 'Ctrl+', RET = MAC ? '↵' : 'Enter', HIDE_KEY = ALT + 'H', THEME_KEY = ALT + 'T', LAYERS_KEY = ALT + 'L';
   var barHidden = false, active = null, hover = null, quiet = {}, mode = false, altDown = 0, passing = false, info = null, host, root, menu, help, toastEl, toastTimer = 0;
-  var sel = null, target = null, chip, chipEl = null, fmenu, panel, popState = null, themeDlg, pageFrame, intoBox, gapLine, plusBtn, adding = false, gap = null, pageH = {};
+  var sel = null, target = null, chip, chipEl = null, fmenu, panel, popState = null, themeDlg, pageFrame, intoBox, gapLine, plusBtn, adding = false, gap = null, pageH = {}, layers, ltree, layersOn = false;
 
   function store(k, v) { try { if (v === undefined) return JSON.parse(localStorage.getItem('preview-edit:' + k)); localStorage.setItem('preview-edit:' + k, JSON.stringify(v)); } catch (e) { } }
   function session(k, v) { try { if (v === undefined) return JSON.parse(sessionStorage.getItem('preview-edit:' + k)); sessionStorage.setItem('preview-edit:' + k, JSON.stringify(v)); } catch (e) { } }
@@ -24,6 +24,7 @@
     'html[data-preview-editing] body *{cursor:default!important}' +
     '[data-preview-edit-hover]{outline:1px solid rgb(var(--preview-edit-line) / .55)!important;outline-offset:1px!important}' +
     '[data-preview-edit-hover][data-locked]{outline-style:dashed!important}' +
+    '[data-preview-edit-hidden]{visibility:hidden!important}' +
     '[data-preview-edit-target]{outline:2px dashed rgb(var(--preview-edit-line))!important;outline-offset:1px!important}' +
     '[data-preview-edit-selected]{outline:2px solid rgb(var(--preview-edit-line))!important;outline-offset:1px!important}' +
     '[data-preview-edit-selected][data-locked]{outline-style:dashed!important}' +
@@ -229,6 +230,7 @@
     if (pageFrame) pageFrame.hidden = !isPage(el);
     if (el) { setTarget(null); setHover(null); el.setAttribute('data-preview-edit-selected', !isPage(el) && isText(el) ? 'text' : ''); showChip(el); }
     else hideChip();
+    if (layers && !layers.hidden) queueLayers(true);
   }
 
   // Talking to the dev server
@@ -710,6 +712,9 @@
     italic: '<line x1="19" x2="10" y1="4" y2="4"/><line x1="14" x2="5" y1="20" y2="20"/><line x1="15" x2="9" y1="4" y2="20"/>',
     link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
     plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+    layers: '<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/>',
+    eyeOff: '<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>',
+    shut: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/>',
     check: '<path d="M20 6 9 17l-5-5"/>',
     unlink: '<path d="m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71"/><path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71"/><line x1="8" x2="8" y1="2" y2="5"/><line x1="2" x2="5" y1="8" y2="8"/><line x1="16" x2="16" y1="19" y2="22"/><line x1="19" x2="22" y1="16" y2="16"/>',
     open: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
@@ -747,6 +752,19 @@
     ':host{--field:rgba(255,255,255,.7);--inv:#fff;--bg:rgba(255,255,255,.92);--line:rgba(0,0,0,.1);--fg:#52525b;--strong:#18181b;--on:rgba(0,0,0,.08);--hover:rgba(0,0,0,.05);--mute:#71717a;--err:#b42318;--shadow:0 8px 28px rgba(0,0,0,.12),0 1px 3px rgba(0,0,0,.08)}' +
     ':host([data-scheme=dark]){--field:rgba(0,0,0,.25);--inv:#18181b;--bg:rgba(30,30,33,.92);--line:rgba(255,255,255,.12);--fg:#a1a1aa;--strong:#fafafa;--on:rgba(255,255,255,.14);--hover:rgba(255,255,255,.07);--mute:#8b8b94;--err:#f97066;--shadow:0 8px 28px rgba(0,0,0,.5),0 1px 3px rgba(0,0,0,.4)}' +
     '*{box-sizing:border-box}' +
+    '.layers{position:fixed;top:12px;bottom:12px;left:12px;width:260px;display:flex;flex-direction:column;border-radius:12px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);color:var(--fg);overflow:hidden}' +
+    '.layers[hidden]{display:none}.layers.right{left:auto;right:12px}' +
+    '.layers.narrow{top:50%;left:50%;right:auto;bottom:auto;transform:translate(-50%,-50%);width:min(340px,calc(100vw - 24px));height:min(70vh,520px)}' +
+    '.layers.narrow [data-lact=shut]{display:none}.layers.shut{bottom:auto;width:auto;height:auto}.layers.shut .ltree,.layers.shut .lhead strong,.layers.shut [data-lact=close]{display:none}.layers.shut .lhead{border:0;padding:4px}' +
+    '.lhead{display:flex;align-items:center;gap:2px;padding:6px 6px 6px 12px;border-bottom:1px solid var(--line)}.lhead strong{flex:1;font-weight:600;color:var(--strong)}.lhead button{width:26px;height:26px;border-radius:6px}' +
+    '.ltree{position:relative;flex:1;overflow:auto;padding:4px;outline:none}' +
+    '.lrow{display:flex;align-items:center;gap:2px;height:26px;padding-right:2px;border-radius:6px;color:var(--strong);white-space:nowrap;cursor:default;outline:none}' +
+    '.lrow:hover{background:var(--hover)}.lrow[aria-selected=true]{background:var(--on)}.lrow:focus-visible{box-shadow:inset 0 0 0 2px var(--mute)}' +
+    '.lrow .tw{flex:none;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;color:var(--mute)}.lrow .tw svg{transition:transform .1s}.lrow[aria-expanded=false] .tw svg{transform:rotate(-90deg)}' +
+    '.lrow .nm{flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis}.lrow .tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--mute);padding-left:4px}' +
+    '.lrow button{flex:none;width:22px;height:22px;border-radius:5px;opacity:0;color:var(--mute)}.lrow:hover button,.lrow button.on{opacity:1}' +
+    '.lrow.data .nm,.lrow.off .nm,.lrow.off .tx{opacity:.5}.lrow.lifted{opacity:.4}.lrow.into{box-shadow:inset 0 0 0 2px var(--strong)}' +
+    '.ldrop{position:absolute;height:2px;border-radius:1px;background:var(--strong);pointer-events:none}.ldrop[hidden]{display:none}.lmore{padding:6px 8px;color:var(--mute);font-size:12px}' +
     '.bar{display:flex;align-items:center;gap:2px;padding:4px;border-radius:999px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}' +
     'button{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:999px;color:var(--fg);cursor:pointer}' +
     'button:hover{background:var(--hover);color:var(--strong)}button[aria-pressed=true]{background:var(--on);color:var(--strong)}button:focus-visible{outline:2px solid var(--mute);outline-offset:1px}' +
@@ -837,6 +855,7 @@
     root = host.attachShadow({ mode: 'open' });
     root.innerHTML = '<style>' + STYLE + '</style>' +
       '<div class="pageframe" hidden></div><div class="into" hidden></div><div class="dropline" hidden></div><div class="gapline" hidden></div><div class="ui chip" hidden></div><button class="ui plus" data-act="plus" hidden></button><div class="ui fmenu" role="menu" hidden></div><div class="ui panel" role="dialog" aria-label="Element" hidden></div>' +
+      '<div class="ui layers" role="dialog" aria-label="Layers" hidden><div class="lhead"><button data-lact="shut" aria-label="Collapse layers" title="Collapse">' + svg('shut', 15) + '</button><strong>Layers</strong><button data-lact="close" aria-label="Close layers" title="Close (' + LAYERS_KEY + ')">' + svg('close', 15) + '</button></div><div class="ltree" role="tree" aria-label="Page elements"></div></div>' +
       '<div class="ui wrap">' +
       '<div class="toast" role="status" hidden></div>' +
       '<div class="menu" role="menu" hidden></div>' +
@@ -854,6 +873,7 @@
     chip = root.querySelector('.chip'); fmenu = root.querySelector('.fmenu'); panel = root.querySelector('.panel'); dropLine = root.querySelector('.dropline');
     pageFrame = root.querySelector('.pageframe'); intoBox = root.querySelector('.into'); gapLine = root.querySelector('.gapline'); plusBtn = root.querySelector('.plus');
     plusBtn.innerHTML = svg('plus', 12);
+    layers = root.querySelector('.layers'); ltree = layers.querySelector('.ltree'); wireLayers();
     root.addEventListener('input', function (e) { if (e.target.closest('.theme') || e.target.name === 'picker') themeInput(e); else popInput(e); });
     root.addEventListener('change', function (e) { if (e.target.name === 'addimage') addImage(e.target.files[0]); else if (e.target.name === 'file') chooseFile(e.target.files[0]); else if (e.target.name === 'options' && popState) saveOptions(popState.el, e.target.value); else if (e.target.closest('.theme') || e.target.name === 'picker') themeChange(e); else { popInput(e); if (e.target.closest('.panel') && popState && /^(href|alt|title|src|tip|blank|role|a:.*|flag:.*)$/.test(e.target.name)) commitPop(); } });
     // Clicking into a field selects what's in it.
@@ -895,6 +915,7 @@
       else if (act === 'help') openHelp();
       else if (act === 'close') { if (help.open) help.close(); if (themeDlg.open) themeDlg.close(); }
       else if (act === 'theme') openTheme();
+      else if (act === 'layers') { openMenu(false); toggleLayers(true); }
       else if (act === 'tfile') { if (themeData) openFile(themeData.file); }
       else if (act === 'reveal') { openMenu(false); post('/__edit/reveal', {}).then(function (r) { if (r.status !== 'ok') toast(r.reason || 'Couldn\'t open the folder.', true); }, function (e) { toast(serverError(e).replace('Not saved', 'Couldn\'t open the folder'), true); }); }
       else if (act === 'pin') { setPin(b.getAttribute('data-v')); render(); }
@@ -979,6 +1000,7 @@
       '<button data-act="undo" aria-label="Undo" title="Undo (' + MOD + 'Z)"' + (canUndo ? '' : ' disabled') + '>' + svg('undo', 15) + '</button>' +
       '<button data-act="redo" aria-label="Redo" title="Redo (' + MOD + SHIFT + 'Z)"' + (canRedo ? '' : ' disabled') + '>' + svg('redo', 15) + '</button></div>' +
       (p.plan === 'free' && p.project ? '<a class="row up" role="menuitem" href="' + esc(dashLink()) + '" target="_blank" rel="noopener"><span class="upt"><span><strong>Upgrade to Pro</strong><small>Remove the badge, add your team, keep analytics for all time, and more.</small></span></span>' + svg('open', 14) + '</a><div class="foot">' : '<div>') +
+      '<button class="row" role="menuitem" data-act="layers"><span>Layers</span><kbd>' + LAYERS_KEY + '</kbd></button>' +
       '<button class="row" role="menuitem" data-act="theme"><span>Edit theme</span><kbd>' + THEME_KEY + '</kbd></button>' +
       '<button class="row" role="menuitem" data-act="reveal"><span>Open project folder</span></button>' +
       (p.project ? link(dashLink(), 'Go to project dashboard') : '') + '</div>' +
@@ -1002,7 +1024,7 @@
       key(['Tap ' + OPT], 'Switch between preview and edit') + key([OPT + ' click'], 'Use the page while editing') +
       key([RET], 'Edit text, or select inside') + key(['Esc'], 'Select parent') +
       key([MOD + 'C', MOD + 'X', MOD + 'V'], 'Copy, cut, paste after') + key([MOD + 'D'], 'Duplicate') + key([MAC ? '⌫' : 'Delete'], 'Delete') +
-      key([MOD + 'B', MOD + 'I', MOD + 'U', MOD + 'K'], 'Bold, italic, underline, link') + key([MOD + 'Z', MOD + SHIFT + 'Z'], 'Undo, redo (or ' + ALT + 'Z)') + key([THEME_KEY], 'Edit theme') + key([HIDE_KEY], 'Hide or show the bar') + '</div>' +
+      key([MOD + 'B', MOD + 'I', MOD + 'U', MOD + 'K'], 'Bold, italic, underline, link') + key([MOD + 'Z', MOD + SHIFT + 'Z'], 'Undo, redo (or ' + ALT + 'Z)') + key([LAYERS_KEY], 'Show or hide layers') + key([THEME_KEY], 'Edit theme') + key([HIDE_KEY], 'Hide or show the bar') + '</div>' +
       '<div class="links"><a href="' + DOCS + '" target="_blank" rel="noopener">Manifest docs' + svg('open', 13) + '</a></div></div></div>';
   }
   function openHelp() { openMenu(false); hideToast(); if (!help.open) { help.innerHTML = helpHtml(); help.showModal(); help.focus(); } }
@@ -2303,13 +2325,13 @@
     if (on) document.documentElement.setAttribute('data-preview-editing', ''); else document.documentElement.removeAttribute('data-preview-editing');
     if (!on) { if (active) commit(); endCode(true); closeEditPop(); setHover(null); dropGap(); closePanel(); select(null); setTarget(null); hideChip(); }
     session('mode', on);
-    render();
+    render(); showLayers();
   }
   var planRetry = false;
   // The hosted badge's wordmark (Manifest-MCP src/host/badge.ts); keep the two the same.
   var WORDMARK = '<svg class="m" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 437.4 110.8" fill="currentColor" aria-hidden="true"><path d="M19.2 110.8Q13.2 110.8 9.5 107.2Q5.9 103.5 5.9 97.5V66.6Q5.9 65.4 5.2 64.4L0.9 58.2Q0 56.9 0 55.4Q0 53.9 0.9 52.6L5.2 46.4Q5.9 45.3 5.9 44.2V13.3Q5.9 7.3 9.5 3.6Q13.2 0 19.2 0H25.8V9.9H19.9Q18.2 9.9 17 11.1Q15.9 12.3 15.9 14V44.2Q15.9 48.6 13.3 52.2L11 55.4L13.3 58.6Q15.9 62.2 15.9 66.6V96.9Q15.9 98.5 17 99.7Q18.2 100.9 19.9 100.9H25.8V110.8ZM31.9 89.4V17.4H41.4L67.4 71.6L93.4 17.4H102.9V89.4H93.1V40.1L69.8 89.4H65L41.8 40.1V89.4ZM127.2 90.9Q121.2 90.9 117.1 88.7Q113.1 86.5 111 82.8Q109 79.1 109 74.7Q109 70.6 110.4 67.5Q111.9 64.4 114.7 62.2Q117.5 60 121.7 58.7Q125.3 57.7 129.8 56.8Q134.4 56 139.4 55.3Q144.4 54.7 149.4 53.9L145.6 56.1Q145.7 49.7 142.9 46.6Q140.1 43.6 133.4 43.6Q129.2 43.6 125.6 45.5Q122.1 47.5 120.7 52.1L110.9 49.1Q112.9 42.1 118.5 38Q124.1 33.9 133.5 33.9Q140.8 33.9 146.1 36.4Q151.5 38.9 154 44.2Q155.3 46.9 155.6 49.8Q155.9 52.8 155.9 56.1V89.4H146.6V77.1L148.4 78.6Q145.1 84.8 139.9 87.9Q134.7 90.9 127.2 90.9ZM129.1 82.4Q133.5 82.4 136.7 80.8Q139.9 79.2 141.9 76.7Q143.8 74.3 144.4 71.7Q145.2 69.3 145.4 66.3Q145.5 63.2 145.5 61.5L148.9 62.7Q144 63.5 139.9 64Q135.8 64.6 132.6 65.2Q129.3 65.8 126.8 66.6Q124.6 67.3 122.9 68.4Q121.2 69.4 120.3 71Q119.3 72.5 119.3 74.6Q119.3 76.7 120.3 78.5Q121.4 80.2 123.5 81.3Q125.7 82.4 129.1 82.4ZM201.8 89.4V62.9Q201.8 59.7 201.3 56.4Q200.7 53.1 199.3 50.2Q197.8 47.3 195.1 45.6Q192.5 43.8 188.2 43.8Q185.4 43.8 182.9 44.8Q180.4 45.7 178.5 47.8Q176.6 49.8 175.5 53.2Q174.4 56.5 174.4 61.3L167.9 58.9Q167.9 51.5 170.7 45.9Q173.4 40.3 178.6 37.1Q183.8 33.9 191 33.9Q196.6 33.9 200.4 35.8Q204.3 37.6 206.6 40.5Q209 43.4 210.3 46.9Q211.5 50.3 212 53.6Q212.4 56.9 212.4 59.4V89.4ZM163.8 89.4V35.4H173.2V51H174.4V89.4ZM221.4 26.5V16.4H231.9V26.5ZM221.4 89.4V35.4H231.9V89.4ZM246.8 89.4V33.5Q246.8 31.4 246.9 29.1Q247.1 26.8 247.8 24.5Q248.5 22.3 250.2 20.4Q252.3 18.1 254.8 17.2Q257.2 16.2 259.6 16.1Q262.1 15.9 264.1 15.9H270.9V24.5H264.6Q260.9 24.5 259.1 26.3Q257.3 28.2 257.3 31.5V89.4ZM237.9 43.8V35.4H270.9V43.8ZM297.9 90.9Q289.8 90.9 283.7 87.4Q277.7 83.8 274.3 77.5Q270.9 71.2 270.9 62.9Q270.9 54 274.2 47.5Q277.6 41 283.5 37.5Q289.4 33.9 297.3 33.9Q305.6 33.9 311.4 37.7Q317.2 41.6 320.1 48.6Q322.9 55.7 322.4 65.3H311.9V61.5Q311.8 52.2 308.3 47.7Q304.8 43.2 297.7 43.2Q289.9 43.2 286 48.1Q282 53.1 282 62.4Q282 71.3 286 76.2Q289.9 81 297.3 81Q302.2 81 305.8 78.8Q309.4 76.6 311.4 72.4L321.6 75.7Q318.5 82.9 312.1 86.9Q305.7 90.9 297.9 90.9ZM278.6 65.3V57.2H317.1V65.3ZM349.2 90.9Q339.3 90.9 333.1 86.5Q326.9 82.2 325.6 74.3L336.3 72.6Q337.3 76.8 340.9 79.2Q344.5 81.7 349.9 81.7Q354.8 81.7 357.6 79.7Q360.3 77.7 360.3 74.2Q360.3 72.1 359.4 70.8Q358.4 69.6 355.3 68.4Q352.2 67.3 345.8 65.6Q338.9 63.7 334.8 61.7Q330.8 59.6 329 56.8Q327.3 54.1 327.3 50.1Q327.3 45.2 329.9 41.6Q332.5 37.9 337.2 35.9Q342 33.9 348.3 33.9Q354.5 33.9 359.4 35.9Q364.2 37.8 367.2 41.4Q370.2 45 370.8 49.8L360.1 51.7Q359.6 47.8 356.5 45.6Q353.3 43.3 348.4 43.1Q343.6 42.9 340.7 44.7Q337.8 46.5 337.8 49.6Q337.8 51.4 338.9 52.6Q340 53.8 343.3 55Q346.5 56.2 352.9 57.8Q359.7 59.5 363.6 61.6Q367.6 63.7 369.4 66.7Q371.1 69.6 371.1 73.8Q371.1 81.8 365.3 86.3Q359.5 90.9 349.2 90.9ZM408.1 89.4Q403 90.4 398.1 90.2Q393.2 90.1 389.3 88.3Q385.5 86.6 383.5 82.8Q381.7 79.5 381.6 76Q381.5 72.6 381.5 68.2V20.4H392V67.6Q392 70.9 392.1 73.3Q392.1 75.7 393.1 77.3Q394.9 80.4 398.8 80.9Q402.8 81.3 408.1 80.5ZM371.2 43.8V35.4H408.1V43.8ZM418.1 110.8H411.6V100.9H417.4Q419.1 100.9 420.3 99.7Q421.5 98.5 421.5 96.9V66.6Q421.5 62.2 424 58.6L426.4 55.4L424 52.2Q421.5 48.6 421.5 44.2V14Q421.5 12.3 420.3 11.1Q419.1 9.9 417.4 9.9H411.6V0H418.1Q424.2 0 427.8 3.6Q431.4 7.3 431.4 13.3V44.2Q431.4 45.3 432.1 46.4L436.5 52.6Q437.4 53.9 437.4 55.4Q437.4 56.9 436.5 58.2L432.1 64.4Q431.4 65.4 431.4 66.6V97.5Q431.4 103.5 427.8 107.2Q424.2 110.8 418.1 110.8Z"/></svg>';
   var PINS = [['top', 'Top', 'pinTop'], ['left', 'Left', 'pinLeft'], ['bottom', 'Bottom', 'pinBottom'], ['right', 'Right', 'pinRight']], pin = 'bottom';
-  function setPin(v) { pin = PINS.some(function (k) { return k[0] === v; }) ? v : 'bottom'; host.setAttribute('data-pin', pin); store('pin', pin === 'bottom' ? null : pin); placeChip(); placePanel(); }
+  function setPin(v) { pin = PINS.some(function (k) { return k[0] === v; }) ? v : 'bottom'; host.setAttribute('data-pin', pin); store('pin', pin === 'bottom' ? null : pin); placeChip(); placePanel(); if (layers) dockLayers(); }
   // What Free hosting adds to every page, shown here too so the preview matches.
   function badge() {
     var b = root.querySelector('.badge'), on = !!(info && info.plan === 'free');
@@ -2325,8 +2347,163 @@
   barHidden = !!store('hidden'); place();
   var saved = session('mode');
   setMode(!barHidden && (saved != null ? saved : !!store('startInEdit')));
+  layersOn = !!session('layers'); showLayers();
   var notice = session('notice');
   if (notice) { session('notice', null); toast(notice.text || notice); }
+
+  // Layers: the page's elements as a tree, beside the page. Hiding is for this preview only.
+  var lopen = new WeakSet(), lrows = [], lframe = 0, lfollow = false, ltime = 0, lpress = null, ldrag = null, ldragged = false, lobs = null, LMAX = 1500;
+  function layerKids(n) {
+    if (!isPage(n) && leafAt(n) === n) return [];
+    return Array.prototype.filter.call(n.children, function (c) {
+      return !SKIPKID.test(c.tagName) && !c.hasAttribute('data-preview-edit-ui') && (visible(c) || c.hasAttribute('data-preview-edit-hidden') || !!c._manifestComponent);
+    });
+  }
+  function toggleLayers(on) {
+    layersOn = on; session('layers', on);
+    if (on && !mode && !barHidden) setMode(true); else showLayers();
+    if (on && !layers.hidden && !layers.classList.contains('shut')) { var r = ltree.querySelector('[aria-selected=true]') || ltree.querySelector('.lrow'); if (r) r.focus({ preventScroll: true }); }
+  }
+  function showLayers() {
+    if (!layers) return;
+    var on = layersOn && mode && !barHidden;
+    layers.hidden = !on;
+    if (!lobs) lobs = new MutationObserver(function (list) { if (list.some(function (m) { return !mine(m.target); })) queueLayers(false); });
+    lobs.disconnect();
+    if (!on) { lrows = []; ltree.innerHTML = ''; return; }
+    lobs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-locked', 'hidden', 'open', 'style', 'class'] });
+    dockLayers(); queueLayers(true);
+  }
+  function dockLayers() {
+    layers.classList.toggle('right', pin === 'left');
+    layers.classList.toggle('narrow', innerWidth < 900);
+    layers.classList.toggle('shut', !!store('layersShut') && innerWidth >= 900);
+  }
+  // At most a few times a second: pages that animate change all the time.
+  function queueLayers(follow) {
+    if (follow) lfollow = true;
+    if (lframe || ldrag) return;
+    var wait = Math.max(0, ltime + 250 - Date.now());
+    lframe = setTimeout(function () { lframe = 0; requestAnimationFrame(drawLayers); }, follow ? 0 : wait);
+  }
+  function drawLayers() {
+    if (!layers || layers.hidden) return;
+    ltime = Date.now();
+    if (lfollow && sel) for (var p = sel.parentElement; p && p !== document.documentElement; p = p.parentElement) lopen.add(p);
+    var focused = root.activeElement && root.activeElement.closest && root.activeElement.closest('.lrow'), fel = focused && lrows[+focused.dataset.i];
+    var html = '', rows = [], more = false;
+    (function walk(el, d) {
+      if (rows.length >= LMAX) { more = true; return; }
+      var kids = layerKids(el), page = isPage(el), open = page || lopen.has(el), i = rows.length;
+      rows.push(el);
+      var hidden = el.hasAttribute('data-preview-edit-hidden'), lock = el.hasAttribute('data-locked'), under = !lock && !!lockedRoot(el), data = !page && inData(el);
+      var leaf = !kids.length && !page && (el.textContent || el.getAttribute('alt') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      html += '<div class="lrow' + (data ? ' data' : '') + (hidden ? ' off' : '') + '" role="treeitem" tabindex="-1" data-i="' + i + '" aria-level="' + (d + 1) + '"' + (kids.length && !page ? ' aria-expanded="' + open + '"' : '') + ' aria-selected="' + (el === sel) + '" style="padding-left:' + (4 + d * 14) + 'px"' + (data ? ' title="Shown from data: edit it in the page, not here"' : '') + '>' +
+        '<span class="tw"' + (kids.length && !page ? ' data-lact="twist"' : '') + '>' + (kids.length && !page ? svg('chev', 12) : '') + '</span>' +
+        '<span class="nm">' + esc(page ? 'Page' : labelOf(el)) + '</span><span class="tx">' + (leaf ? esc(leaf) : '') + '</span>' +
+        (page ? '' : '<button data-lact="hide" class="' + (hidden ? 'on' : '') + '" aria-label="' + (hidden ? 'Show' : 'Hide') + ' in this preview" title="' + (hidden ? 'Show' : 'Hide') + ' in this preview">' + svg(hidden ? 'eyeOff' : 'eye', 13) + '</button>' +
+          '<button data-lact="lock" class="' + (lock || under ? 'on' : '') + '"' + (under ? ' disabled' : '') + ' aria-label="' + (lock ? 'Unlock' : 'Lock') + '" title="' + (under ? 'Locked with what\'s around it' : lock ? 'Unlock' : 'Lock') + '">' + svg('lock', 12) + '</button>') +
+        '</div>';
+      if (open) kids.forEach(function (k) { walk(k, d + 1); });
+    })(document.body, 0);
+    if (more) html += '<div class="lmore">Showing the first ' + LMAX + '. Collapse some to see more.</div>';
+    var top = ltree.scrollTop;
+    ltree.innerHTML = html + '<div class="ldrop" hidden></div>';
+    ltree.scrollTop = top; lrows = rows;
+    if (fel && rows.indexOf(fel) >= 0) { var fr = ltree.querySelector('[data-i="' + rows.indexOf(fel) + '"]'); if (fr) fr.focus({ preventScroll: true }); }
+    if (lfollow) { lfollow = false; var sr = ltree.querySelector('[aria-selected=true]'); if (sr) sr.scrollIntoView({ block: 'nearest' }); }
+  }
+  function rowEl(n) { var r = n && n.closest && n.closest('.lrow'); return r ? lrows[+r.dataset.i] : null; }
+  function pickLayer(el) {
+    if (!el) return;
+    if (active) commit();
+    select(el);
+    if (!isPage(el)) { var r = el.getBoundingClientRect(); if (r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) el.scrollIntoView({ block: 'center' }); }
+  }
+  function layersKey(e) {
+    var el = rowEl(e.composedPath()[0]); if (!el) return false;
+    var i = lrows.indexOf(el), focusRow = function (j) { var r = ltree.querySelector('[data-i="' + j + '"]'); if (r) { r.focus(); pickLayer(lrows[j]); } };
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { var j = i + (e.key === 'ArrowUp' ? -1 : 1); if (j >= 0 && j < lrows.length) focusRow(j); return true; }
+    if (e.key === 'ArrowRight') { if (!isPage(el) && layerKids(el).length && !lopen.has(el)) { lopen.add(el); drawLayers(); } else if (i + 1 < lrows.length && lrows[i + 1].parentElement === el) focusRow(i + 1); return true; }
+    if (e.key === 'ArrowLeft') { if (lopen.has(el)) { lopen.delete(el); drawLayers(); } else { var p = el.parentElement, k = lrows.indexOf(p); if (k >= 0) focusRow(k); } return true; }
+    if (e.key === 'Enter' && !e.shiftKey) { pickLayer(el); return true; }
+    if (e.key === 'Escape') { toggleLayers(false); return true; }
+    return false;
+  }
+  // Where a dragged row would land: above, below or inside the row under the pointer.
+  function layerDrop(x, y) {
+    var hit = root.elementFromPoint ? root.elementFromPoint(x, y) : null, row = hit && hit.closest && hit.closest('.lrow'), t = row && lrows[+row.dataset.i], el = ldrag.el;
+    if (!t || t === el || el.contains(t)) return null;
+    var r = row.getBoundingClientRect(), f = (y - r.top) / r.height, page = isPage(t);
+    var where = page ? 'inside' : f < .3 ? 'before' : f > .7 ? 'after' : holds(t) ? 'inside' : f < .5 ? 'before' : 'after';
+    if (where === 'inside') {
+      var key = t._manifestComponent ? compName(t) : fileKey(t);
+      if (!(page || holds(t)) || inData(t) || !(key === fileKey(el) || (el._manifestComponent && key === 'page'))) return null;
+    } else if (inData(t) || fileKey(t) !== fileKey(el) || (lockedRoot(t.parentElement || t) && !isPage(t.parentElement))) return null;
+    return { el: t, where: where, row: row };
+  }
+  function showLayerDrop(d) {
+    ldrag.to = d;
+    ltree.querySelectorAll('.lrow.into').forEach(function (n) { n.classList.remove('into'); });
+    var line = ltree.querySelector('.ldrop');
+    showBox(intoBox, d && (d.where === 'inside' ? d.el : d.el.parentElement));
+    if (!d || d.where === 'inside') { line.hidden = true; if (d) d.row.classList.add('into'); return; }
+    var tr = ltree.getBoundingClientRect(), r = d.row.getBoundingClientRect(), pad = parseFloat(d.row.style.paddingLeft) || 0;
+    line.hidden = false; line.style.left = (r.left - tr.left + pad + 16) + 'px'; line.style.right = '6px';
+    line.style.top = ((d.where === 'before' ? r.top : r.bottom) - tr.top + ltree.scrollTop - 1) + 'px';
+  }
+  function endLayerDrag(drop) {
+    var d = ldrag; ldrag = null; lpress = null;
+    document.removeEventListener('mousemove', layerMove, true); document.removeEventListener('mouseup', layerUp, true);
+    intoBox.hidden = true;
+    if (!d) return;
+    ldragged = true; setTimeout(function () { ldragged = false; }, 0);
+    if (drop && d.to) {
+      var t = d.to.el, target = identity(t), tinst = d.to.where !== 'inside' && instanceOf(t);
+      if (tinst) target.instance = tinst;
+      if (d.to.where === 'inside') lopen.add(t);
+      structure('move', d.el, { target: target, where: d.to.where }, { el: t, where: d.to.where });
+    }
+    drawLayers();
+  }
+  function layerMove(e) {
+    if (!lpress) return;
+    if (!(e.buttons & 1)) { endLayerDrag(false); return; }
+    if (!ldrag && Math.hypot(e.clientX - lpress.x, e.clientY - lpress.y) > 4) {
+      ldrag = { el: lpress.el, to: null };
+      if (active) commit();
+      if (lpress.el !== sel) select(lpress.el);
+      closePanel(); hideChip(); showGap(null);
+      var r = ltree.querySelector('[data-i="' + lrows.indexOf(lpress.el) + '"]'); if (r) r.classList.add('lifted');
+    }
+    if (ldrag) { e.preventDefault(); showLayerDrop(layerDrop(e.clientX, e.clientY)); }
+  }
+  function layerUp(e) { if (ldrag) { e.preventDefault(); e.stopPropagation(); endLayerDrag(true); } else { lpress = null; document.removeEventListener('mousemove', layerMove, true); document.removeEventListener('mouseup', layerUp, true); } }
+  function wireLayers() {
+    layers.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var b = e.target.closest('[data-lact]'), act = b && b.getAttribute('data-lact');
+      if (act === 'close') { toggleLayers(false); return; }
+      if (act === 'shut') { store('layersShut', !store('layersShut')); dockLayers(); return; }
+      if (ldragged) return;
+      var el = rowEl(e.target); if (!el) return;
+      if (act === 'twist') { if (lopen.has(el)) lopen.delete(el); else lopen.add(el); drawLayers(); return; }
+      if (act === 'hide') { el.toggleAttribute('data-preview-edit-hidden'); drawLayers(); return; }
+      if (act === 'lock') { toggleLock(el); return; }
+      pickLayer(el);
+      var r = ltree.querySelector('[data-i="' + lrows.indexOf(el) + '"]'); if (r) r.focus({ preventScroll: true });
+    });
+    layers.addEventListener('dblclick', function (e) { var el = rowEl(e.target); if (el && !e.target.closest('[data-lact]') && !isPage(el) && layerKids(el).length) { if (lopen.has(el)) lopen.delete(el); else lopen.add(el); drawLayers(); } });
+    layers.addEventListener('mousedown', function (e) {
+      if (e.button !== 0 || e.target.closest('[data-lact]')) return;
+      var el = rowEl(e.target); if (!el || isPage(el) || lockedRoot(el) || inData(el)) return;
+      lpress = { x: e.clientX, y: e.clientY, el: el };
+      document.addEventListener('mousemove', layerMove, true); document.addEventListener('mouseup', layerUp, true);
+    });
+    ltree.addEventListener('mousemove', function (e) { if (ldrag) return; var el = rowEl(e.target); setHover(el && !isPage(el) ? el : null); });
+    ltree.addEventListener('mouseleave', function () { if (!ldrag) setHover(null); });
+    addEventListener('resize', function () { if (!layers.hidden) dockLayers(); });
+  }
 
   // Input. Holding Option/Alt flips the mode for one click: use the page while editing, or edit once while previewing.
   function isAlt(e) { return e.key === 'Alt' || e.code === 'AltLeft' || e.code === 'AltRight' || e.keyCode === 18; }
@@ -2343,8 +2520,11 @@
       return;
     }
     if (!barHidden && !help.open && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === 'KeyT' && (themeDlg.open || !typingIn(e.composedPath()[0]))) { e.preventDefault(); e.stopPropagation(); altDown = 0; if (themeDlg.open) themeDlg.close(); else openTheme(); return; }
+    if (ldrag && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); endLayerDrag(false); return; }
+    if (!barHidden && !help.open && !themeDlg.open && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === 'KeyL' && !typingIn(e.composedPath()[0])) { e.preventDefault(); e.stopPropagation(); altDown = 0; toggleLayers(layers.hidden); return; }
     if (help.open || themeDlg.open) return;
     var inner = e.composedPath()[0];
+    if (e.target === host && inner && inner.closest && inner.closest('.layers') && layersKey(e)) { e.preventDefault(); e.stopPropagation(); return; }
     if (e.target === host && inner && inner.name === 'linkurl') {
       if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); applyLink(true); }
       else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelLink(); }
@@ -2473,6 +2653,7 @@
   }, true);
   // Hover shows only an outline; the label comes with selecting.
   document.addEventListener('mousemove', function (e) {
+    if (ldrag) return;
     if (press && !(e.buttons & 1)) press = null;
     // A slip on an element that isn't selected yet needs more travel before it counts as a drag.
     if (press && !drag && Math.hypot(e.clientX - press.x, e.clientY - press.y) > (press.el === sel ? 5 : 10)) startDrag(press.el);
