@@ -2461,7 +2461,7 @@ function listPages(manifest) {
   }
   for (const pg of pages) {
     if (pg.pattern || pg.route === '/') { pg.linked = true; continue; }
-    const r = escapeReg(pg.route), re = new RegExp('["\'(=]' + r + '(?=["\'#?/)])|^[ \\t]*(?:-[ \\t]*)?(?:[\\w-]+:[ \\t]*)?' + r + '[ \\t]*$', 'm');
+    const r = escapeReg(pg.route), re = new RegExp('["\'(=]' + r + '(?=["\'#?)])|^[ \\t]*(?:-[ \\t]*)?(?:[\\w-]+:[ \\t]*)?' + r + '[ \\t]*$', 'm');
     pg.linked = [...texts.values()].some(t => re.test(t));
   }
   if (!pages.some(p => p.route === '/')) pages.unshift({ route: '/', token: '', implicit: true, linked: true, title: '' });
@@ -2480,14 +2480,16 @@ function pageAt(p) {
 function withToken(value, from, to) {
   const parts = value.split(','), i = parts.findIndex(x => x.trim() === from); if (i < 0) return null;
   if (to == null) { parts.splice(i, 1); return parts.map(x => x.trim()).filter(Boolean).join(', '); }
-  const lead = parts[i].match(/^\s*/)[0], exact = from.startsWith('=') ? '=' : '';
-  parts[i] = lead + (to === '/' ? '/' : exact + to); return parts.join(',');
+  parts[i] = parts[i].match(/^\s*/)[0] + tokenLike(from, to); return parts.join(',');
 }
+// A new address written the way the old one was: exact (=) and path (/) prefixes kept.
+function tokenLike(from, to) { return to === '/' ? '/' : (from === '/' ? '/' : (from.match(/^[=/]?/)[0])) + to; }
+const positive = (value) => value.split(',').some(x => x.trim() && !x.trim().startsWith('!'));
 function cleanToken(t) { if (typeof t !== 'string') return null; t = t.trim().replace(/^\/+|\/+$/g, ''); return t === '' ? '/' : ROUTE_TOKEN.test(t) ? t.toLowerCase() : null; }
-function relink(texts, from, to, skip) {
-  const re = new RegExp('(\\shref\\s*=\\s*["\'])' + escapeReg(from) + '(?=["\'#?/])', 'gi'), out = new Map();
-  for (const [f, t] of texts) { if (skip && skip.has(f)) continue; const u = t.replace(re, (m, a) => a + to); if (u !== t) out.set(f, u); }
-  return out;
+function relink(texts, from, to) {
+  const re = new RegExp('(\\shref\\s*=\\s*["\'])' + escapeReg(from) + '(?=["\'#?])', 'g'), out = new Map(); let count = 0;
+  for (const [f, t] of texts) { const u = t.replace(re, (m, a) => { count++; return a + to; }); if (u !== t) out.set(f, u); }
+  return { out, count };
 }
 function pagesEdit(p, manifest) {
   if (!p || typeof p.op !== 'string') return { status: 'error', reason: 'malformed edit' };
@@ -2495,7 +2497,7 @@ function pagesEdit(p, manifest) {
   const pages = listPages(manifest), at = pageAt(p); if (at.error) return { status: 'error', reason: at.error };
   const { file, html, n, open, rel } = at, token = typeof p.token === 'string' ? p.token : '';
   if (!p.value.split(',').some(x => x.trim() === token) || /[*:!]/.test(token)) return { status: 'error', reason: 'malformed edit' };
-  const from = routeOf(token), taken = (r) => pages.some(pg => pg.route === r && !(pg.file === rel && pg.at === p.at && pg.token === token));
+  const from = routeOf(token), taken = (r) => pages.some(pg => pg.route.toLowerCase() === r.toLowerCase() && !(pg.file === rel && pg.at === p.at && pg.token === token));
   const put = (value) => html.slice(0, n.tagStart) + setAttr(open, 'x-route', value) + html.slice(n.openEnd + 1);
   const save = (files, extra) => { const id = snapshot(files); writeAll(files); return { status: 'written', file: rel, undo: id, ...extra }; };
   if (p.op === 'rename' || p.op === 'duplicate') {
@@ -2503,20 +2505,21 @@ function pagesEdit(p, manifest) {
     const route = to === '/' ? '/' : '/' + to; if (route === from && p.op === 'rename') return { status: 'noop', file: rel };
     if (taken(route)) return { status: 'error', reason: `Another page already uses ${route}.` };
     if (p.op === 'duplicate') {
-      const one = setAttr(open, 'x-route', to === '/' ? '/' : to), copy = one + html.slice(n.openEnd + 1, n.closeEnd);
+      if (allElements(parseHTML(html)).some(k => !k.implied && k !== n && k.tagStart > n.tagStart && k.closeEnd <= n.closeEnd && attrOf(openOf(html, k), 'x-route') != null)) return { status: 'error', reason: 'This page has other pages inside it, so it can\'t be duplicated here. Ask your AI to copy it.' };
+      const one = setAttr(open, 'x-route', tokenLike(token, to)), copy = one + html.slice(n.openEnd + 1, n.closeEnd);
       return save(new Map([[file, insertAfter(html, n, copy, lineOf(html, n).indent)]]), { route });
     }
     const value = withToken(p.value, token, to); if (value == null) return { status: 'error', reason: 'malformed edit' };
     const files = new Map([[file, put(value)]]); let links = 0;
     if (p.links && from !== '/') {
       const texts = new Map(); for (const f of pageFiles(manifest)) { try { texts.set(f, f === file ? files.get(file) : readFileSync(f, 'utf8')); } catch { } }
-      for (const [f, t] of relink(texts, from, route)) { links += (texts.get(f).match(new RegExp('href\\s*=\\s*["\']' + escapeReg(from) + '(?=["\'#?/])', 'gi')) || []).length; files.set(f, t); }
+      const moved = relink(texts, from, route); links = moved.count; for (const [f, t] of moved.out) files.set(f, t);
     }
     return save(files, { route, links });
   }
   if (p.op === 'delete') {
     const value = withToken(p.value, token, null);
-    if (value) return save(new Map([[file, put(value)]]));
+    if (value && positive(value)) return save(new Map([[file, put(value)]]));
     return save(new Map([[file, removeNode(html, n)]]));
   }
   if (p.op === 'home') {
@@ -2531,7 +2534,8 @@ function pagesEdit(p, manifest) {
     }
     const hf = resolveRel(home.file), hh = hf === file ? null : readFileSync(hf, 'utf8');
     const first = put(withToken(p.value, token, '/'));
-    const base = hh == null ? first : hh, hn = allElements(parseHTML(base)).find(k => !k.implied && attrOf(openOf(base, k), 'x-route') === home.value && (hh != null ? k.tagStart === home.at : true));
+    const base = hh == null ? first : hh, hat = hh == null && home.at > n.tagStart ? home.at + first.length - html.length : home.at;
+    const hn = allElements(parseHTML(base)).find(k => !k.implied && k.tagStart === hat && attrOf(openOf(base, k), 'x-route') === home.value);
     if (!hn) return { status: 'error', reason: 'The page changed in its file since this list was read. Try again.' };
     const hv = withToken(home.value, home.token, away), hout = base.slice(0, hn.tagStart) + setAttr(openOf(base, hn), 'x-route', hv) + base.slice(hn.openEnd + 1);
     return save(hh == null ? new Map([[file, hout]]) : new Map([[file, first], [hf, hout]]), { route: '/' });

@@ -794,7 +794,8 @@
         busyUntil = 0;
         if (res.status !== 'written') { failed(res.reason || 'not saved.'); return; }
         if (du) { hush(res.files); select(null); (back ? du.back : du.fwd)(); done(); return; }
-        done(); location.reload();
+        done(); var to = entry.go && (back ? entry.go.back : entry.go.fwd);
+        if (to && to !== routeHere()) location.assign(to); else location.reload();
       }, function (e) { busyUntil = 0; release(); toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
       return;
     }
@@ -917,7 +918,7 @@
     '.ltabs{display:flex;gap:2px}.ltabs button{width:auto!important;padding:0 8px;font-weight:500;color:var(--mute)}.ltabs button[aria-selected=true]{color:var(--strong);background:var(--hover)}' +
     '.lpages{flex:1;overflow:auto;padding:4px}.lpages[hidden]{display:none}.prow{display:flex;align-items:center;gap:6px;min-height:28px;padding:0 2px 0 8px;border-radius:6px;color:var(--strong);cursor:default}.prow:hover{background:var(--hover)}.prow.here{background:var(--on)}.prow.pat{color:var(--mute)}' +
     '.prow .li{flex:none;color:var(--mute)}.prow .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.prow button{flex:none;width:22px;height:22px;border-radius:5px;color:var(--mute);opacity:0}.prow:hover button,.prow button.on{opacity:1}.prow .flag{flex:none;color:var(--mute);display:flex}' +
-    '.pform{display:flex;flex-direction:column;gap:6px;padding:8px;margin:2px 0 6px;border-radius:8px;background:var(--hover)}.pform label{font-size:12px;color:var(--mute)}.pform input[type=text]{all:unset;box-sizing:border-box;height:28px;padding:0 8px;border-radius:6px;background:var(--field);border:1px solid var(--line);color:var(--strong);font:13px system-ui,-apple-system,sans-serif}.pform .row{display:flex;gap:6px;align-items:center;justify-content:flex-end}.pform .row label{flex:1;display:flex;gap:6px;align-items:center}.pform .row button{width:auto;height:26px;padding:0 10px;border-radius:6px;background:var(--bg);border:1px solid var(--line)}.pform .row button.go{background:var(--strong);color:var(--inv);border-color:transparent}.pform .row button.bad{background:#dc2626;color:#fff;border-color:transparent}' +
+    '.pform{display:flex;flex-direction:column;gap:6px;padding:8px;margin:2px 0 6px;border-radius:8px;background:var(--hover)}.pform label{font-size:12px;color:var(--mute)}.pform input[type=text]{all:unset;box-sizing:border-box;height:28px;padding:0 8px;border-radius:6px;background:var(--field);border:1px solid var(--line);color:var(--strong);font:13px system-ui,-apple-system,sans-serif}.pform .row{display:flex;gap:6px;align-items:center;justify-content:flex-end}.pform .check{display:flex;gap:6px;align-items:center;white-space:nowrap}.pform .row button{width:auto;height:26px;padding:0 10px;border-radius:6px;background:var(--bg);border:1px solid var(--line)}.pform .row button.go{background:var(--strong);color:var(--inv);border-color:transparent}.pform .row button.bad{background:#dc2626;color:#fff;border-color:transparent}' +
     '.ins{position:fixed;width:330px;height:360px;display:flex;flex-direction:column;padding:6px;gap:6px;border-radius:12px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);color:var(--fg)}.ins[hidden]{display:none}' +
     '.ins .seg{align-self:flex-start}.ins .seg button[aria-pressed=true]{background:var(--inv);color:var(--strong);box-shadow:0 1px 2px rgba(0,0,0,.15)}' +
     '.ins input{all:unset;box-sizing:border-box;width:100%;height:30px;padding:0 10px;border-radius:8px;background:var(--field);border:1px solid var(--line);color:var(--strong);font:13px system-ui,-apple-system,sans-serif}' +
@@ -2855,16 +2856,16 @@
     if (k === 'delete') return '<div class="pform"><label>Delete ' + esc(p.route) + ' and everything on it?' + (p.linked ? ' Links to it will lead nowhere.' : '') + '</label><div class="row"><button data-pact="cancel">Cancel</button><button class="bad" data-pact="ok">Delete</button></div></div>';
     var label = k === 'rename' ? 'Address' : k === 'duplicate' ? 'Address of the copy' : 'New address for the current home page';
     return '<div class="pform"><label for="pf-in">' + label + '</label><input id="pf-in" type="text" name="pageto" spellcheck="false" autocomplete="off" value="' + esc(pform.value != null ? pform.value : val) + '">' +
-      '<div class="row">' + (k === 'rename' && p.linked && p.route !== '/' ? '<label><input type="checkbox" name="relink" checked> Update links</label>' : '') + '<button data-pact="cancel">Cancel</button><button class="go" data-pact="ok">' + (k === 'rename' ? 'Rename' : k === 'duplicate' ? 'Duplicate' : 'Make home') + '</button></div></div>';
+      (k === 'rename' && p.linked && p.route !== '/' ? '<label class="check"><input type="checkbox" name="relink" checked> Update links to this page</label>' : '') + '<div class="row"><button data-pact="cancel">Cancel</button><button class="go" data-pact="ok">' + (k === 'rename' ? 'Rename' : k === 'duplicate' ? 'Duplicate' : 'Make home') + '</button></div></div>';
   }
   function pageMenu(i) {
     var p = pagesList && pagesList[i]; if (!p) return;
     var r = lpages.querySelector('.prow[data-i="' + i + '"]').getBoundingClientRect(), items = [];
     if (!p.pattern) items.push(['go', 'Open', 'open']);
     if (!p.pattern && !p.implicit) items.push(['rename', 'Change address', 'type'], ['duplicate', 'Duplicate', 'copy']);
-    if (!p.pattern && !p.implicit && p.route !== '/') items.push(['home', 'Make home page', 'home']);
+    if (!p.pattern && !p.implicit && p.route !== '/' && pagesList.some(function (h) { return h.route === '/' && !h.implicit; })) items.push(['home', 'Make home page', 'home']);
     if (p.file) items.push(['source', 'Open source file', 'code']);
-    if (!p.implicit) items.push(['delete', 'Delete page', 'trash']);
+    if (!p.implicit && !p.pattern) items.push(['delete', 'Delete page', 'trash']);
     closePanel(); openMenu(false); openFmt(false);
     fmenu.innerHTML = items.map(function (it) { return (it[0] === 'delete' ? '<hr>' : '') + '<button class="it' + (it[0] === 'delete' ? ' danger' : '') + '" role="menuitem" data-act="pagemenu" data-v="' + it[0] + '" data-i="' + i + '"><span class="ico">' + svg(ICON[it[2]] ? it[2] : 'page', 14) + esc(it[1]) + '</span></button>'; }).join('');
     fmenu.hidden = false;
@@ -2894,8 +2895,8 @@
     post('/__edit/pages', body).then(function (res) {
       if (res.status === 'noop') { pform = null; drawPages(); return; }
       if (res.status !== 'written') { toast(res.reason || 'Not changed.', true); return; }
-      remember({ kind: 'struct', id: res.undo, label: res.file });
       var back = k === 'rename' && p.route === routeHere() ? res.route : k === 'delete' && p.route === routeHere() ? '/' : k === 'home' && p.route === routeHere() ? '/' : null;
+      remember({ kind: 'struct', id: res.undo, label: res.file, go: back ? { back: p.route, fwd: back } : null });
       session('notice', { text: k === 'rename' ? 'Address changed to ' + res.route + (res.links ? ', and ' + res.links + (res.links === 1 ? ' link' : ' links') + ' updated.' : '.') : k === 'duplicate' ? 'Copied to ' + res.route + '.' : k === 'home' ? p.route + ' is now the home page.' : 'Page deleted.' });
       pform = null;
       if (back) location.assign(back); else location.reload();
