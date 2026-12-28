@@ -416,3 +416,31 @@ it('adds inside the page ahead of its closing scripts, and changes the page in n
     r = await structure({ op: 'insert', page: '/', tag: 'body', match: {}, before: [], where: 'inside', element: 'h2' })
     expect(src('index.html')).toContain('<body>\n  <h2>Heading 2</h2>\n  <script src="a.js"></script>')
 })
+
+it('turns text into list items, splits items and leaves a list', async () => {
+    let r = await structure({ op: 'blocks', ...second, blocks: [{ tag: 'ul', items: ['Two <b>bold</b>'] }] })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('    <ul>\n      <li class="lead">Two <b>bold</b></li>\n    </ul>\n  </section>')
+    const item = { tag: 'li', match: { class: 'lead' }, before: ['Two ', 'bold'] }
+    r = await structure({ op: 'blocks', ...item, blocks: [{ tag: 'li', inner: 'Two' }, { tag: 'li', inner: '<b>bold</b>' }] })
+    expect(src('index.html')).toContain('<li class="lead">Two</li>\n      <li><b>bold</b></li>\n    </ul>')
+    r = await structure({ op: 'blocks', tag: 'li', match: {}, before: ['bold'], nth: 0, count: 1, blocks: [], after: '' })
+    expect(r.after).toBe('<p></p>')
+    expect(src('index.html')).toContain('<li class="lead">Two</li>\n    </ul>\n    <p></p>\n  </section>')
+    expect((await structure({ op: 'blocks', ...second, blocks: [{ tag: 'ul', items: ['<script>x</script>'] }] })).status).toBe('error')
+    expect((await structure({ op: 'blocks', ...hero, blocks: [{ tag: 'ul', items: ['x'] }] })).status).toBe('error')
+    writeFileSync(path.join(dir, 'index.html'), PAGE)
+    r = await structure({ op: 'blocks', ...second, blocks: [{ tag: 'p', inner: 'Before' }, { tag: 'ol', items: ['Item'] }, { tag: 'p', inner: 'After' }] })
+    expect(src('index.html')).toContain('<p class="lead">Before</p>\n    <ol>\n      <li>Item</li>\n    </ol>\n    <p>After</p>')
+    expect((await restore({ id: r.undo, back: true })).status).toBe('written')
+    expect(src('index.html')).toBe(PAGE)
+})
+
+it('keeps an Iconify icon in saved text', async () => {
+    let r = await structure({ op: 'inner', ...second, inner: 'Two <span x-icon="lucide:star"></span>' })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<p class="lead">Two <span x-icon="lucide:star"></span></p>')
+    r = await structure({ op: 'inner', ...second, before: ['Two '], inner: 'Three <span x-icon="lucide:star"></span>' })
+    expect(r.status).toBe('written')
+    expect((await structure({ op: 'inner', ...second, before: ['Three '], inner: '<span x-icon="bad name"></span>' })).status).toBe('error')
+})

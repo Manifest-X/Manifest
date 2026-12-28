@@ -2589,6 +2589,8 @@ function cleanInner(markup) {
       let tag = '<' + name; const seen = new Set();
       for (const a of m[3].matchAll(ATTR)) {
         const k = a[1], v = a[2];
+        // An Iconify icon placed in text: a span or i with only its name.
+        if (k === 'x-icon' && (name === 'span' || name === 'i') && !seen.has(k) && /^[a-z0-9]+(?:-[a-z0-9]+)*:[a-z0-9]+(?:-[a-z0-9]+)*$/.test(v || '')) { seen.add(k); tag += ' x-icon="' + v + '"'; continue; }
         if (!INLINE_ATTRS.has(k) || seen.has(k)) return { why: `The ${k} attribute can't be saved in text formatting here.` };
         seen.add(k);
         if ((k === 'href' || k === 'cite') && !safeUrl(v || '')) return { why: 'That link can\'t be used.' };
@@ -2665,12 +2667,50 @@ function structureEdit(p, manifest) {
     const clean = cleanInner(p.inner); if (clean.why) return { status: 'error', reason: clean.why };
     if (n.void || hasAttrNamed(found.match.open, (a) => BOUND_TEXT.test(a))) return { status: 'error', reason: 'This text is filled in by the page, so its formatting can\'t be changed here. Ask your AI to change it.' };
     const kids = allElements(parseHTML(html, n.innerStart, n.innerEnd));
-    if (kids.some(k => !k.implied && (!INLINE_FORMAT.has(k.name) || hasAttrNamed(openOf(html, k), DIRECTIVE)))) return { status: 'error', reason: 'This text has parts the page fills in, so its formatting can\'t be changed here. Ask your AI to change it.' };
+    if (kids.some(k => !k.implied && (!INLINE_FORMAT.has(k.name) || hasAttrNamed(openOf(html, k), (d) => DIRECTIVE(d) && !(d === 'x-icon' && /^(span|i)$/.test(k.name)))))) return { status: 'error', reason: 'This text has parts the page fills in, so its formatting can\'t be changed here. Ask your AI to change it.' };
     if (html.slice(n.innerStart, n.innerEnd).includes('<!--')) return { status: 'error', reason: 'This text has notes in its source, so its formatting can\'t be changed here. Ask your AI to change it.' };
     const src = html.slice(n.innerStart, n.innerEnd), lead = src.match(/^\s*/)[0], trail = src.slice(lead.length).match(/\s*$/)[0];
     const next = lead + clean.markup.trim() + trail;
     if (next === src) return { status: 'noop', file: rel };
     return write(new Map([[file, html.slice(0, n.innerStart) + next + html.slice(n.innerEnd)]]), { line: lineAt(html, n.tagStart) });
+  }
+  // Text turned into list items or split into paragraphs: the element is replaced by the blocks given.
+  if (p.op === 'blocks') {
+    const no = { status: 'error', reason: 'This text can\'t be turned into a list here. Ask your AI to change it.' };
+    if (p.instance || !/^(p|li)$/.test(n.name) || inTemplate(n) || inForeign(n) || n.void || hasAttrNamed(found.match.open, (a) => BOUND_TEXT.test(a) || DIRECTIVE(a))) return no;
+    const kids = allElements(parseHTML(html, n.innerStart, n.innerEnd));
+    if (kids.some(k => !k.implied && (!INLINE_FORMAT.has(k.name) || hasAttrNamed(openOf(html, k), (a) => DIRECTIVE(a) && a !== 'x-icon')))) return no;
+    if (html.slice(n.innerStart, n.innerEnd).includes('<!--')) return no;
+    const list = Array.isArray(p.blocks) ? p.blocks : null, tail = p.after == null ? null : p.after;
+    if (!list || list.length > 3 || tail != null && (typeof tail !== 'string' || n.name !== 'li' || n.parent.children.filter(k => !k.implied).pop() !== n)) return { status: 'error', reason: 'malformed edit' };
+    const own = found.match.open.replace(/^<[a-z][a-z0-9-]*/i, ''), unit = indentUnit(html), clean = (v) => { const c = cleanInner(typeof v === 'string' ? v : ''); return c.why ? null : c.markup.trim(); };
+    let kept = false; const keep = (tag) => { if (kept || tag !== n.name && !(tag === 'li' && n.name === 'p')) return '<' + tag + '>'; kept = true; return '<' + tag + own; };
+    const parts = [];
+    for (const b of list) {
+      if (!b || typeof b !== 'object') return { status: 'error', reason: 'malformed edit' };
+      if (b.tag === 'ul' || b.tag === 'ol') {
+        if (n.name !== 'p' || !Array.isArray(b.items) || !b.items.length || b.items.length > 50) return { status: 'error', reason: 'malformed edit' };
+        const why = placeRefusal(n.parent, b.tag); if (why) return { status: 'error', reason: why };
+        const items = b.items.map(clean); if (items.some(x => x == null)) return { status: 'error', reason: 'Only bold, italic, links and other text formatting can be saved here.' };
+        parts.push('<' + b.tag + '>\n' + items.map(x => unit + keep('li') + x + '</li>').join('\n') + '\n</' + b.tag + '>');
+      } else if (b.tag === n.name) {
+        const x = clean(b.inner); if (x == null) return { status: 'error', reason: 'Only bold, italic, links and other text formatting can be saved here.' };
+        parts.push(keep(b.tag) + x + '</' + b.tag + '>');
+      } else return { status: 'error', reason: 'malformed edit' };
+    }
+    const made = parts.map((m, k) => k ? '\n' + at.indent + reindent(m, '', at.indent) : reindent(m, '', at.indent)).join('');
+    if (tail == null) {
+      if (!parts.length) return { status: 'error', reason: 'malformed edit' };
+      return write(new Map([[file, html.slice(0, n.tagStart) + made + html.slice(n.closeEnd)]]), { markup: parts.join('\n') });
+    }
+    // Leaving a list: the empty last item goes, and a paragraph follows the list.
+    const x = clean(tail); if (x == null || parts.length) return { status: 'error', reason: 'malformed edit' };
+    const ul = n.parent, para = '<p>' + x + '</p>', why = placeRefusal(ul.parent, 'p'); if (why) return { status: 'error', reason: why };
+    if (ul.children.filter(k => !k.implied).length === 1) return write(new Map([[file, html.slice(0, ul.tagStart) + para + html.slice(ul.closeEnd)]]), { markup: '', after: para, whole: true });
+    const less = removeNode(html, n), listEl = allElements(parseHTML(less)).find(k => k.tagStart === ul.tagStart && k.name === ul.name);
+    if (!listEl) return no;
+    const pl = placement(less, listEl, 'after', para, '');
+    return write(new Map([[file, less.slice(0, pl.start) + pl.text + less.slice(pl.end)]]), { markup: '', after: para });
   }
   if (p.op === 'move' || p.op === 'insert') {
     const where = p.where;
