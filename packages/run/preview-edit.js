@@ -1458,7 +1458,7 @@
 
   // A + between elements, where the pointer is near the gap, and in the middle of an empty container: it opens the add list there.
   var SKIPKID = /^(SCRIPT|STYLE|TEMPLATE|LINK|META|NOSCRIPT|PREVIEW-EDIT-BAR)$/;
-  function kidsOf(n) { return Array.prototype.filter.call(n.children, function (c) { return !SKIPKID.test(c.tagName) && !c.hasAttribute('data-preview-edit-ui') && c.getClientRects().length > 0; }); }
+  function kidsOf(n) { return Array.prototype.filter.call(n.children, function (c) { return !SKIPKID.test(c.tagName) && !c.hasAttribute('data-preview-edit-ui') && visible(c); }); }
   // Holds other elements, as written: not text, a component's tag or a list filled from data.
   function canHold(n) {
     if (isPage(n)) return true;
@@ -1467,6 +1467,8 @@
     return block || !/\S/.test(n.textContent);
   }
   function fromData(n) { return Array.prototype.some.call(n.children, function (c) { return c.tagName === 'TEMPLATE' && (c.hasAttribute('x-for') || c.hasAttribute('x-if')); }); }
+  // Inside something a data list or a condition shows: what's written there can't be added to here.
+  function inData(n) { for (var a = n; a && a !== document.body; a = a.parentElement) if (a.parentElement && fromData(a.parentElement)) return true; return false; }
   function sameLine(a, b) { return Math.abs(a.top - b.top) < Math.min(a.height, b.height) / 2; }
   function gapAt(x, y, t) {
     if (!t || t.nodeType !== 1 || t === host) return null;
@@ -1474,7 +1476,7 @@
     if (n === document.documentElement) n = document.body;
     var lf = leafAt(n); if (lf) n = lf;
     while (n && !canHold(n)) n = n.parentElement;
-    if (!n || lockedRoot(n)) return null;
+    if (!n || lockedRoot(n) || inData(n)) return null;
     var kids = fromData(n) ? null : kidsOf(n);
     if (kids && !kids.length) {
       if (n.textContent.trim() || instanceOf(n) || (!isPage(n) && getComputedStyle(n).backgroundImage !== 'none')) return null;
@@ -1483,7 +1485,7 @@
       return { el: n, where: 'inside', x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2 };
     }
     // Over an element only its edge counts; in the container's own space (the real gap) a little more.
-    var best = null, R = t === n ? 10 : 6;
+    var best = null, R = t === n || (isPage(n) && t === document.documentElement) ? 10 : 6;
     var consider = function (list, i, rs, rowish) {
       var c = list[i], r = rs[i];
       [['before', i - 1], ['after', i + 1]].forEach(function (p) {
@@ -1495,18 +1497,20 @@
         if (q && !row && rowish) { row = true; q = null; }
         if (row) {
           line = back ? r.left : q ? (q.left + r.right) / 2 : r.right;
-          if (y < r.top - 28 || y > r.bottom) return; d = Math.abs(x - line); lo = r.top; hi = r.bottom;
+          if (y < r.top - 28 || y > r.bottom) return; d = q && x >= r.right && x <= q.left ? 0 : Math.abs(x - line); lo = r.top; hi = r.bottom;
         } else {
           line = back ? r.top : q && q.top >= r.bottom ? (q.top + r.bottom) / 2 : r.bottom;
-          if (x < r.left - 28 || x > r.right) return; d = Math.abs(y - line); lo = r.left; hi = r.right;
+          if (x < r.left - 28 || x > r.right) return; d = q && y >= r.bottom && y <= q.top ? 0 : Math.abs(y - line); lo = r.left; hi = r.right;
         }
         if (d > R || (best && d >= best.d)) return;
         // The + sits at the start of the line, outside the element where there's room, so it never covers what's clicked.
-        var px = row ? line : lo >= 26 ? lo - 14 : lo + 10, py = row ? (lo >= 26 ? lo - 14 : lo + 10) : line;
+        var end = function (lo, hi, max) { return lo >= 26 ? lo - 14 : hi + 26 <= max ? hi + 14 : lo + 10; };
+        var px = row ? line : end(lo, hi, innerWidth), py = row ? end(lo, hi, innerHeight) : line;
         best = { el: c, where: p[0], d: d, row: row, line: line, lo: lo, hi: hi, x: px, y: py };
       });
     };
-    var near = function (r) { return x >= r.left - 28 && x <= r.right + R && y >= r.top - 28 && y <= r.bottom + R; };
+    // Reaches across the gap to the next element, so the middle of a wide gap counts.
+    var near = function (r, q) { return x >= r.left - 28 && x <= Math.max(r.right, q ? q.left : 0) + R && y >= r.top - 28 && y <= Math.max(r.bottom, q ? q.top : 0) + R; };
     var levels = [];
     if (kids) levels.push({ list: kids, only: null });
     for (var a = n; a && !isPage(a); a = a.parentElement) {
@@ -1515,13 +1519,14 @@
     }
     levels.forEach(function (lv) {
       var list = lv.list, rs = list.map(function (c) { return c.getBoundingClientRect(); }), par = list[0] && list[0].parentElement;
-      var cs = par && getComputedStyle(par), rowish = !!cs && (/grid/.test(cs.display) || /flex/.test(cs.display) && /^row/.test(cs.flexDirection));
-      for (var i = 0; i < list.length; i++) if ((!lv.only || list[i] === lv.only) && near(rs[i]) && !lockedRoot(list[i])) consider(list, i, rs, rowish);
+      // Side by side when any two share a line; a lone element in a flex row counts too.
+      var rowish = list.length > 1 ? rs.some(function (r, i) { return i > 0 && sameLine(rs[i - 1], r); }) : !!par && /flex/.test(getComputedStyle(par).display) && /^row/.test(getComputedStyle(par).flexDirection);
+      for (var i = 0; i < list.length; i++) if ((!lv.only || list[i] === lv.only) && near(rs[i], rs[i + 1]) && !lockedRoot(list[i])) consider(list, i, rs, rowish);
     });
     return best;
   }
   function showGap(g) {
-    if (g && gap && g.el === gap.el && g.where === gap.where && g.x === gap.x && g.y === gap.y) return;
+    if (g && gap && g.el === gap.el && g.where === gap.where && g.x === gap.x && g.y === gap.y && g.line === gap.line && g.lo === gap.lo && g.hi === gap.hi) return;
     if (!g && !gap) return;
     gap = g;
     if (!g) { plusBtn.hidden = true; gapLine.hidden = true; return; }
@@ -1533,6 +1538,7 @@
     else { st.left = g.lo + 'px'; st.top = g.line - 1 + 'px'; st.width = g.hi - g.lo + 'px'; st.height = '2px'; }
   }
   var gapFrame = 0, gapEv = null;
+  function dropGap() { if (gapFrame) cancelAnimationFrame(gapFrame); gapFrame = 0; showGap(null); }
   function queueGap(e) {
     gapEv = e;
     if (!gapFrame) gapFrame = requestAnimationFrame(function () {
@@ -2279,7 +2285,7 @@
   function setMode(on) {
     mode = on;
     if (on) document.documentElement.setAttribute('data-preview-editing', ''); else document.documentElement.removeAttribute('data-preview-editing');
-    if (!on) { if (active) commit(); endCode(true); closeEditPop(); setHover(null); showGap(null); closePanel(); select(null); setTarget(null); hideChip(); }
+    if (!on) { if (active) commit(); endCode(true); closeEditPop(); setHover(null); dropGap(); closePanel(); select(null); setTarget(null); hideChip(); }
     session('mode', on);
     render();
   }
@@ -2405,7 +2411,7 @@
   }
   document.addEventListener('keyup', function (e) {
     if (isAlt(e) && altDown && Date.now() - altDown < 600 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !barHidden && !help.open) setMode(!mode);
-    if (isAlt(e)) { altDown = 0; if (hover && !mode) setHover(null); }
+    if (isAlt(e)) { altDown = 0; if (hover && !mode) setHover(null); if (!mode) dropGap(); }
   }, true);
   window.addEventListener('blur', function () { altDown = 0; setHover(null); press = null; if (drag) endDrag(false); });
 
@@ -2455,10 +2461,10 @@
     // A slip on an element that isn't selected yet needs more travel before it counts as a drag.
     if (press && !drag && Math.hypot(e.clientX - press.x, e.clientY - press.y) > (press.el === sel ? 5 : 10)) startDrag(press.el);
     if (drag) { setHover(null); showDrop(dropAt(e.clientX, e.clientY)); return; }
-    if (e.target !== host) { if (editing(e)) queueGap(e); else showGap(null); }
+    if (e.target !== host) { if (editing(e)) queueGap(e); else dropGap(); }
     setHover(editing(e) && !mine(e.target) && !(active && active.el.contains(e.target)) ? pickAt(e.target) : null);
   }, true);
-  document.documentElement.addEventListener('mouseleave', function () { setHover(null); showGap(null); });
+  document.documentElement.addEventListener('mouseleave', function () { setHover(null); dropGap(); });
   document.addEventListener('contextmenu', function (e) {
     if (mine(e.target) || !editing(e) || (active && active.el.contains(e.target))) return;
     var el = pickAt(e.target) || (e.target === document.body || e.target === document.documentElement ? document.body : null); if (!el) return;
