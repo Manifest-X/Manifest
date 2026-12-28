@@ -22,7 +22,7 @@
   </nav>
 
   <!-- Page -->
-  <section class="col gap-3">
+  <section x-route="/" class="col gap-3">
     <small class="text-content-subtle">Source: index.html</small>
     <h1>Edit anything you can read</h1>
     <p>This paragraph has <b>bold words</b>, a <a href="https://manifestx.dev">link</a> and plain text around them.</p>
@@ -33,14 +33,14 @@
   </section>
 
   <!-- Images and links -->
-  <section class="col gap-3">
+  <section x-route="/" class="col gap-3">
     <small class="text-content-subtle">Source: index.html (click an image or link to select it, or right-click it)</small>
     <img src="/assets/images/hero.svg" alt="A blue banner" class="rounded">
     <p><a href="/about">About us</a> · <a href="https://manifestx.dev/docs" target="_blank">Manifest docs</a></p>
   </section>
 
   <!-- Component -->
-  <section class="col gap-3">
+  <section x-route="/" class="col gap-3">
     <small class="text-content-subtle">Source: components/feature-card.html (used twice, so both change)</small>
     <div class="row gap-4">
       <x-feature-card></x-feature-card>
@@ -49,13 +49,13 @@
   </section>
 
   <!-- Markdown -->
-  <section class="col gap-3">
+  <section x-route="/" class="col gap-3">
     <small class="text-content-subtle">Source: content/about.md</small>
     <div x-markdown="'/content/about.md'"></div>
   </section>
 
   <!-- JSON -->
-  <section class="col gap-3">
+  <section x-route="/" class="col gap-3">
     <small class="text-content-subtle">Source: data/team.json (photos too)</small>
     <ul>
       <template x-for="person in $x.team" :key="person.id">
@@ -65,7 +65,7 @@
   </section>
 
   <!-- CSV -->
-  <section class="col gap-3">
+  <section x-route="/" class="col gap-3">
     <small class="text-content-subtle">Source: data/products.csv (prices are computed, so they can't be edited)</small>
     <table>
       <tbody>
@@ -77,13 +77,13 @@
   </section>
 
   <!-- YAML -->
-  <section class="col gap-3">
+  <section x-route="/" class="col gap-3">
     <small class="text-content-subtle">Source: data/site.yaml</small>
     <p x-text="$x.site.tagline">Placeholder the page replaces</p>
   </section>
 
   <!-- Translations -->
-  <section class="col gap-3">
+  <section x-route="/" class="col gap-3">
     <small class="text-content-subtle">Source: data/strings.csv (switch language, then edit)</small>
     <div class="row gap-2">
       <button @click="$locale.set('en')">English</button>
@@ -95,7 +95,7 @@
 
   <!-- Pages -->
   <section x-route="about" class="col gap-3">
-    <small class="text-content-subtle">Page: /about (shown only there; the link above reaches it)</small>
+    <small class="text-content-subtle">Page: /about (the About us link on the home page reaches it)</small>
     <h2>About us</h2>
     <p>This section is its own page.</p>
   </section>
