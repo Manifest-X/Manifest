@@ -12,7 +12,7 @@
   var MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   var OPT = MAC ? '⌥' : 'Alt', ALT = MAC ? '⌥' : 'Alt+', SHIFT = MAC ? '⇧' : 'Shift+', MOD = MAC ? '⌘' : 'Ctrl+', RET = MAC ? '↵' : 'Enter', HIDE_KEY = ALT + 'H', THEME_KEY = ALT + 'T';
   var barHidden = false, active = null, hover = null, quiet = {}, mode = false, altDown = 0, passing = false, info = null, host, root, menu, help, toastEl, toastTimer = 0;
-  var sel = null, target = null, chip, chipEl = null, fmenu, panel, popState = null, themeDlg;
+  var sel = null, target = null, chip, chipEl = null, fmenu, panel, popState = null, themeDlg, pageFrame, intoBox, gapLine, plusBtn, adding = false, gap = null;
 
   function store(k, v) { try { if (v === undefined) return JSON.parse(localStorage.getItem('preview-edit:' + k)); localStorage.setItem('preview-edit:' + k, JSON.stringify(v)); } catch (e) { } }
   function session(k, v) { try { if (v === undefined) return JSON.parse(sessionStorage.getItem('preview-edit:' + k)); sessionStorage.setItem('preview-edit:' + k, JSON.stringify(v)); } catch (e) { } }
@@ -27,6 +27,7 @@
     '[data-preview-edit-target]{outline:2px dashed rgb(var(--preview-edit-line))!important;outline-offset:1px!important}' +
     '[data-preview-edit-selected]{outline:2px solid rgb(var(--preview-edit-line))!important;outline-offset:1px!important}' +
     '[data-preview-edit-selected][data-locked]{outline-style:dashed!important}' +
+    'body[data-preview-edit-selected]{outline:none!important}' +
     '[data-preview-edit-dragging]{opacity:.4!important}' +
     'html[data-preview-editing] [data-preview-edit-selected=text]{cursor:text!important}' +
     'html[data-preview-dragging],html[data-preview-dragging] *{cursor:grabbing!important;-webkit-user-select:none!important;user-select:none!important}' +
@@ -160,6 +161,9 @@
   function isText(el) { return !!el && leafAt(el) === el && !lockedRoot(el); }
   function firstChild(el) { for (var c = el.firstElementChild; c; c = c.nextElementSibling) if (visible(c) && !/^(SCRIPT|STYLE|TEMPLATE)$/.test(c.tagName)) return c; return null; }
   function parentOf(el) { var p = el.parentElement; return p && p !== document.body && p !== document.documentElement ? p : null; }
+  // What selecting the parent reaches: an element's parent, then the page.
+  function upOf(el) { return el === document.body ? null : parentOf(el) || (el.parentElement === document.body ? document.body : null); }
+  function isPage(el) { return el === document.body; }
   // Attributes Manifest adds while the page runs; never in the source.
   var RUNTIME_ATTR = /^(contenteditable|data-component|data-processed|data-pre-rendered|data-original-placeholder|data-order)$/;
   function attrsOf(el) {
@@ -221,7 +225,8 @@
     if (coding && el !== coding.el) endCode(true);
     if (sel) sel.removeAttribute('data-preview-edit-selected');
     sel = el; if (panel && panelEl && panelEl !== el) closePanel();
-    if (el) { setTarget(null); setHover(null); el.setAttribute('data-preview-edit-selected', isText(el) ? 'text' : ''); showChip(el); }
+    if (pageFrame) pageFrame.hidden = !isPage(el);
+    if (el) { setTarget(null); setHover(null); el.setAttribute('data-preview-edit-selected', !isPage(el) && isText(el) ? 'text' : ''); showChip(el); }
     else hideChip();
   }
 
@@ -817,6 +822,11 @@
     '.sw{all:unset;box-sizing:border-box;width:22px;height:22px;border-radius:6px;box-shadow:inset 0 0 0 1px var(--line);cursor:pointer;background-clip:padding-box}.sw.flat{cursor:default}' +
     '.help input[type=text]{box-sizing:border-box;width:100%;height:30px;margin:0;padding:0 8px;border-radius:7px;border:1px solid var(--line);background:var(--field);color:var(--strong);font:12px ui-monospace,SFMono-Regular,Menlo,monospace}.help input[type=text]:focus{outline:2px solid var(--mute);outline-offset:-1px}' +
     '.dlg .head .seg button{width:auto}.pk{position:fixed;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none}' +
+    '.pageframe{position:fixed;inset:0;border:2px solid rgb(82 82 91);pointer-events:none}:host([data-scheme=dark]) .pageframe{border-color:rgb(212 212 216)}' +
+    '.into{position:fixed;border-radius:4px;background:rgb(82 82 91 / .07);box-shadow:inset 0 0 0 1px rgb(82 82 91 / .3);pointer-events:none}:host([data-scheme=dark]) .into{background:rgb(212 212 216 / .08);box-shadow:inset 0 0 0 1px rgb(212 212 216 / .3)}' +
+    '.gapline{position:fixed;border-radius:1px;background:rgb(82 82 91 / .45);pointer-events:none}:host([data-scheme=dark]) .gapline{background:rgb(212 212 216 / .45)}' +
+    '.plus{position:fixed;display:flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border-radius:50%;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);color:var(--strong);cursor:pointer}.plus:hover{background:var(--inv)}' +
+    '.pageframe[hidden],.into[hidden],.gapline[hidden],.plus[hidden]{display:none}.ptop .ttl{padding:4px 6px;font-size:12px;font-weight:600;color:var(--strong)}' +
     '.dropline{position:fixed;border-radius:2px;background:rgb(82 82 91);box-shadow:0 0 0 1px rgba(255,255,255,.8);pointer-events:none}.dropline[hidden]{display:none}:host([data-scheme=dark]) .dropline{background:rgb(212 212 216);box-shadow:0 0 0 1px rgba(0,0,0,.6)}' +
     '.row0{display:flex;align-items:center;justify-content:space-between;color:var(--strong);font-weight:600}.adds{display:grid;grid-template-columns:1fr 1fr;gap:4px}.adds button{justify-content:flex-start;background:var(--hover)}.adds button:hover{background:var(--on)}.seg button[disabled]{opacity:.4;cursor:default;background:none}' +
     '.dz{display:flex;flex-direction:column;align-items:flex-start;gap:3px}.dz button{width:auto;height:28px;padding:0 10px;border-radius:7px;font-size:12px;background:var(--hover);color:var(--strong)}.dz small{font-size:11px;color:var(--mute)}';
@@ -825,7 +835,7 @@
     host = document.createElement('preview-edit-bar');
     root = host.attachShadow({ mode: 'open' });
     root.innerHTML = '<style>' + STYLE + '</style>' +
-      '<div class="dropline" hidden></div><div class="ui chip" hidden></div><div class="ui fmenu" role="menu" hidden></div><div class="ui panel" role="dialog" aria-label="Element" hidden></div>' +
+      '<div class="pageframe" hidden></div><div class="into" hidden></div><div class="dropline" hidden></div><div class="gapline" hidden></div><button class="ui plus" data-act="plus" hidden></button><div class="ui chip" hidden></div><div class="ui fmenu" role="menu" hidden></div><div class="ui panel" role="dialog" aria-label="Element" hidden></div>' +
       '<div class="ui wrap">' +
       '<div class="toast" role="status" hidden></div>' +
       '<div class="menu" role="menu" hidden></div>' +
@@ -841,6 +851,8 @@
     // Out of the bar's moving container, so the non-modal theme dialog can centre on the window.
     themeDlg.classList.add('ui'); root.appendChild(root.querySelector('.tback')); root.appendChild(themeDlg);
     chip = root.querySelector('.chip'); fmenu = root.querySelector('.fmenu'); panel = root.querySelector('.panel'); dropLine = root.querySelector('.dropline');
+    pageFrame = root.querySelector('.pageframe'); intoBox = root.querySelector('.into'); gapLine = root.querySelector('.gapline'); plusBtn = root.querySelector('.plus');
+    plusBtn.innerHTML = svg('plus', 12);
     root.addEventListener('input', function (e) { if (e.target.closest('.theme') || e.target.name === 'picker') themeInput(e); else popInput(e); });
     root.addEventListener('change', function (e) { if (e.target.name === 'addimage') addImage(e.target.files[0]); else if (e.target.name === 'file') chooseFile(e.target.files[0]); else if (e.target.name === 'options' && popState) saveOptions(popState.el, e.target.value); else if (e.target.closest('.theme') || e.target.name === 'picker') themeChange(e); else { popInput(e); if (e.target.closest('.panel') && popState && /^(href|alt|title|src|tip|blank|role|a:.*|flag:.*)$/.test(e.target.name)) commitPop(); } });
     // Clicking into a field selects what's in it.
@@ -856,10 +868,10 @@
     root.addEventListener('dragleave', function (e) { var d = e.target.closest && e.target.closest('.drop'); if (d) d.classList.remove('over'); });
     root.addEventListener('drop', function (e) { var d = e.target.closest && e.target.closest('.drop'); if (d) { e.preventDefault(); d.classList.remove('over'); chooseFile(e.dataTransfer.files[0]); } });
     // The note's button keeps focus in the text, so the edit (and its note) stays open.
-    root.addEventListener('mousedown', function (e) { if (e.target.closest('.toast button,.chip button,.fmenu button')) e.preventDefault(); });
+    root.addEventListener('mousedown', function (e) { if (e.target.closest('.toast button,.chip button,.fmenu button,.plus')) e.preventDefault(); });
     // The selected element's name is a drag handle, also while its text is being edited.
     root.addEventListener('mousedown', function (e) {
-      if (e.button !== 0 || coding || !e.target.closest('.chip .ename') || !chipEl || lockedRoot(chipEl)) return;
+      if (e.button !== 0 || coding || !e.target.closest('.chip .ename') || !chipEl || chipEl === document.body || lockedRoot(chipEl)) return;
       e.preventDefault(); e.stopPropagation();
       press = { x: e.clientX, y: e.clientY, run: function () {}, el: chipEl };
     });
@@ -890,6 +902,7 @@
       else if (act === 'font') chooseFont(b);
       else if (act === 'classnames') { store('classNames', !store('classNames')); render(); if (panelEl && panelTab === 'styles') fillStyles(qValue()); }
       else if (act === 'start') { store('startInEdit', !store('startInEdit')); render(); }
+      else if (act === 'plus') openAdd();
       else if (act === 'toast' && toastEl._action) { var fn = toastEl._action; hideToast(); fn(); }
       else if (e.target.closest('.panel')) panelAct(act, b);
       else if (act === 'panel') { var el = sel; if (el) { if (!panel.hidden && panelEl === el) closePanel(); else openPanel(el, null, lastTab()); } }
@@ -1019,13 +1032,13 @@
   // The element label and its panel (Element, Styles and Settings tabs): one template for ⋯ and right-click
   function btn(act, label, title, v) { return '<button data-act="' + act + '"' + (v != null ? ' data-v="' + esc(v) + '"' : '') + (title ? ' title="' + esc(title) + '" aria-label="' + esc(title) + '"' : '') + '>' + label + '</button>'; }
   // Whether the element can be changed into another kind: written in the source as itself, not a component copy.
-  function swappable(el) { return !lockedRoot(el) && !instanceOf(el) && !/^X-/.test(el.tagName) && !SKIP.test(el.tagName) && !el.closest('template,svg,math'); }
+  function swappable(el) { return !isPage(el) && !lockedRoot(el) && !instanceOf(el) && !/^X-/.test(el.tagName) && !SKIP.test(el.tagName) && !el.closest('template,svg,math'); }
   // The selected element's label: its name (a menu to change what it is), text formatting for editable text, ⋯ for its panel.
   function showChip(el) {
     if (drag) return;
     chipEl = el; openFmt(false);
-    var lock = lockedRoot(el), own = lock === el, words = isText(el) && !bound(el) && !calculated(el) && !cloudTarget(el);
-    chip.innerHTML = '<span class="ename' + (lock ? ' fixed' : '') + '"' + (own ? ' title="Locked"' : '') + '>' + (own ? svg('lock', 12) : '') + esc(labelOf(el)) + '</span><span class="sep"></span>' +
+    var page = isPage(el), lock = lockedRoot(el), own = lock === el, words = !page && isText(el) && !bound(el) && !calculated(el) && !cloudTarget(el);
+    chip.innerHTML = '<span class="ename' + (lock || page ? ' fixed' : '') + '"' + (own ? ' title="Locked"' : '') + '>' + (own ? svg('lock', 12) : '') + esc(page ? 'Page' : labelOf(el)) + '</span><span class="sep"></span>' +
       (words ? btn('fmt', svg('bold', 14), 'Bold (' + MOD + 'B)', 'strong') + btn('fmt', svg('italic', 14), 'Italic (' + MOD + 'I)', 'em') + btn('linkfmt', svg('link', 14), 'Link (' + MOD + 'K)') + btn('fmore', svg('type', 14), 'More formatting') + '<span class="sep"></span>' : '') +
       btn('panel', svg('dots', 14), 'More options');
     chip.hidden = false; placeChip();
@@ -1033,12 +1046,19 @@
   function placeChip() {
     if (!chipEl || chip.hidden) return;
     if (!chipEl.isConnected) { if (chipEl === sel) select(null); else hideChip(); return; }
+    if (isPage(chipEl)) { var at = pageCorner(); chip.style.left = at.x + 'px'; chip.style.top = at.y + 'px'; return; }
     var r = chipEl.getBoundingClientRect(), h = chip.offsetHeight, top = r.top - h - 6;
     if (top < 4) top = r.bottom + 6 + h <= innerHeight - floor() - 4 ? r.bottom + 6 : Math.max(4, r.top + 4);
     chip.style.left = Math.min(Math.max(4, r.left), innerWidth - chip.offsetWidth - 4) + 'px'; chip.style.top = top + 'px';
   }
   function hideChip() { chip.hidden = true; chipEl = null; openFmt(false); }
-  function selectParent() { var p = sel && parentOf(sel); if (!p) return; if (active) commit(); var open = !panel.hidden, tab = panelTab; select(p); if (open) openPanel(p, null, tab); }
+  // The page's label stays in the window's top left corner, clear of the bar.
+  function pageCorner() {
+    var b = root.querySelector('.bar').getBoundingClientRect(), x = 8, y = 8, w = chip.offsetWidth || 120, h = chip.offsetHeight || 28;
+    if (!barHidden && b.width && b.left < x + w + 8 && b.top < y + h + 8) { if (pin === 'left') x = b.right + 8; else y = b.bottom + 8; }
+    return { x: x, y: y };
+  }
+  function selectParent() { var p = sel && upOf(sel); if (!p) return; if (active) commit(); var open = !panel.hidden, tab = panelTab; select(p); if (open) openPanel(p, null, tab); }
   function selectChild() {
     if (!sel) return;
     if (lockedRoot(sel)) { toast('This is locked. Unlock it to change what\'s inside.'); return; }
@@ -1063,6 +1083,7 @@
     popState = keep;
     panelForm = form || null;
     var r = el.getBoundingClientRect(), w = 360, h = panelHeight(), vw = innerWidth, vh = innerHeight - floor(), g = 10;
+    if (isPage(el)) { panelSide = 'page'; showTab(tab || 'element', focus); return; }
     panelSide = vw - r.right >= w + g + 8 ? 'right' : r.left >= w + g + 8 ? 'left' : vh - r.bottom >= h + g + 8 ? 'below' : r.top >= h + g + 8 ? 'above' : null;
     if (!panelSide) { var c = chip.getBoundingClientRect(); at = at || (chip.hidden ? { x: r.left, y: r.top } : { x: c.left, y: c.bottom + 4 }); panelSide = { dx: at.x - r.left, dy: at.y - r.top }; }
     showTab(tab || 'element', focus);
@@ -1073,14 +1094,17 @@
     if (!panelEl.isConnected) { closePanel(); return; }
     var r = panelEl.getBoundingClientRect(), w = 360, h = panelHeight(), vw = innerWidth, vh = innerHeight - floor(), g = 10, x, y;
     panel.style.height = h + 'px';
-    if (panelSide === 'right' || panelSide === 'left') { x = panelSide === 'right' ? r.right + g : r.left - g - w; y = r.top; }
+    if (panelSide === 'page') { var c = chip.getBoundingClientRect(); x = c.left; y = c.bottom + 6; }
+    else if (panelSide === 'right' || panelSide === 'left') { x = panelSide === 'right' ? r.right + g : r.left - g - w; y = r.top; }
     else if (panelSide === 'below' || panelSide === 'above') { x = r.left; y = panelSide === 'below' ? r.bottom + g : r.top - g - h; }
+    else if (panelSide.fixed) { x = panelSide.dx; y = panelSide.dy; }
     else { x = r.left + panelSide.dx; y = r.top + panelSide.dy; }
     panel.style.left = Math.min(Math.max(8, x), vw - w - 8) + 'px';
     panel.style.top = Math.min(Math.max(8, y), vh - h - 8) + 'px';
   }
   function panelTop(tab) {
     var el = panelEl;
+    if (adding) return '<div class="ptop"><span class="ttl">' + esc(addWhere === 'inside' ? 'Add inside ' + (isPage(el) ? 'the page' : labelOf(el).toLowerCase()) : 'Add ' + addWhere + ' ' + labelOf(el).toLowerCase()) + '</span></div>';
     return '<div class="ptop"><span class="tabs even" role="tablist">' + TABS.map(function (t) {
       var label = t[2] ? t[1] : labelOf(el) + (lockedRoot(el) === el ? ' (locked)' : '');
       return '<button role="tab" data-act="tab" data-v="' + t[0] + '" aria-selected="' + (t[0] === tab) + '" title="' + esc(label) + '" aria-label="' + esc(label) + '">' + svg(t[2] || 'menu', 15) + '</button>';
@@ -1107,13 +1131,13 @@
   }
   function closePanel(revert) {
     if (popState) { if (revert) closePop(true); else savePop(); }
-    panel.hidden = true; panelEl = null; panelForm = null;
+    panel.hidden = true; panelEl = null; panelForm = null; adding = false;
   }
   function panelMove(dir) {
     var bs = Array.prototype.slice.call(panel.querySelectorAll('.pbody .it:not([disabled]),.pbody .tile')), i = bs.indexOf(root.activeElement);
     if (bs.length) bs[(i + dir + bs.length) % bs.length].focus();
   }
-  function tabMove(dir) { var i = TABS.map(function (t) { return t[0]; }).indexOf(panelTab); showTab(TABS[(i + dir + TABS.length) % TABS.length][0], '[aria-selected=true]'); }
+  function tabMove(dir) { if (adding) return; var i = TABS.map(function (t) { return t[0]; }).indexOf(panelTab); showTab(TABS[(i + dir + TABS.length) % TABS.length][0], '[aria-selected=true]'); }
 
   // Element tab
   function lastTab() { var t = session('tab'); return t === 'styles' || t === 'settings' || t === 'add' ? t : 'element'; }
@@ -1199,7 +1223,8 @@
         '<small class="hint">Saved as its own file in components/. Copies you place later all share it.</small>' +
         '<div class="acts"><span class="grow"></span><button data-act="form-cancel" class="ghost">Cancel</button><button data-act="make" class="primary">Make component</button></div></div>';
     }
-    var par = parentOf(el), inst = instanceOf(el), lock = lockedRoot(el), own = lock === el;
+    if (isPage(el)) return item('child', 'Select first child', RET, !firstChild(el)) + item('source', 'Open source file') + '<hr>' + item('ptheme', 'Edit theme…', MAC ? '⌥T' : 'Alt+T');
+    var par = upOf(el), inst = instanceOf(el), lock = lockedRoot(el), own = lock === el;
     return item('parent', 'Select parent', 'Esc', !par) +
       (isText(el) ? '' : item('child', 'Select first child', RET, !!lock || !firstChild(el))) +
       item('source', inst || ownerRoot(el) ? 'Open component file' : 'Open source file') + '<hr>' +
@@ -1216,7 +1241,7 @@
 
   // Lock or unlock: an attribute in the source (a component copy's own tag), shown at once.
   function toggleLock(el) {
-    el = el || sel; if (!el) return;
+    el = el || sel; if (!el || isPage(el)) return;
     var lock = lockedRoot(el);
     if (lock && lock !== el) { toast('Something around this is locked. Select it to unlock.'); return; }
     if (active) commit();
@@ -1239,6 +1264,7 @@
   // Structural edits change the files, then the page reloads (undo history and the mode survive it).
   function structure(op, el, extra, local) {
     el = el || sel; if (!el) return;
+    if (isPage(el) && !(op === 'insert' && extra && extra.where === 'inside')) { toast('The page itself can\'t be ' + (op === 'paste' ? 'pasted after' : 'changed that way') + '. Select an element on it.'); return; }
     if (lockedRoot(el) && op !== 'copy') { toast('This is locked. Unlock it to change it.'); return; }
     if (active) commit();
     if (popState) savePop();
@@ -1397,8 +1423,14 @@
     var r = t.getBoundingClientRect(), row = sideBySide(t);
     return { el: t, where: (row ? x < r.left + r.width / 2 : y < r.top + r.height / 2) ? 'before' : 'after', row: row };
   }
+  function showBox(box, n) {
+    if (!n || n === document.body || n === document.documentElement) { box.hidden = true; return; }
+    var r = n.getBoundingClientRect(), st = box.style;
+    box.hidden = false; st.left = r.left + 'px'; st.top = r.top + 'px'; st.width = r.width + 'px'; st.height = r.height + 'px';
+  }
   function showDrop(d) {
     drag.to = d; setTarget(d && d.where === 'inside' ? d.el : null);
+    showBox(intoBox, d && (d.where === 'inside' ? d.el : d.el.parentElement));
     if (!d || d.where === 'inside') { dropLine.hidden = true; return; }
     var r = d.el.getBoundingClientRect(), st = dropLine.style, at = d.where === 'before';
     dropLine.hidden = false;
@@ -1408,29 +1440,101 @@
   function startDrag(el) {
     if (active) commit();
     if (el !== sel) select(el);
-    closePanel(); hideChip();
+    closePanel(); hideChip(); showGap(null);
     drag = { el: el, to: null };
     el.setAttribute('data-preview-edit-dragging', ''); document.documentElement.setAttribute('data-preview-dragging', '');
   }
   function endDrag(drop) {
     var d = drag; drag = null; if (!d) return;
     d.el.removeAttribute('data-preview-edit-dragging'); document.documentElement.removeAttribute('data-preview-dragging');
-    dropLine.hidden = true; setTarget(null);
+    dropLine.hidden = true; intoBox.hidden = true; setTarget(null);
     if (!drop || !d.to) { if (d.el === sel) showChip(d.el); else select(d.el); return; }
     var t = d.to.el, inst = instanceOf(d.el), tinst = d.to.where !== 'inside' && instanceOf(t), target = identity(t);
     if (tinst) target.instance = tinst;
     structure('move', d.el, { target: target, where: d.to.where }, { el: t, where: d.to.where });
   }
 
+  // A + between elements, where the pointer is near the gap, and in the middle of an empty container: it opens the add list there.
+  var SKIPKID = /^(SCRIPT|STYLE|TEMPLATE|LINK|META|NOSCRIPT|PREVIEW-EDIT-BAR)$/;
+  function kidsOf(n) { return Array.prototype.filter.call(n.children, function (c) { return !SKIPKID.test(c.tagName) && visible(c) && !c.hasAttribute('data-preview-edit-ui'); }); }
+  function canHold(n) { return isPage(n) || (holds(n) && !n.closest('template,svg,math') && !codeBlock(n)); }
+  function gapAt(x, y, t) {
+    if (!t || t.nodeType !== 1 || t === host) return null;
+    var n = t.closest('svg') ? t.closest('svg').parentElement : t;
+    if (n === document.documentElement) n = document.body;
+    var lf = leafAt(n); if (lf) n = lf;
+    while (n && !canHold(n)) n = n.parentElement;
+    if (!n || lockedRoot(n)) return null;
+    var kids = kidsOf(n);
+    if (!kids.length) {
+      if (n.textContent.trim()) return null;
+      var b = isPage(n) ? { left: 0, top: 0, right: innerWidth, bottom: innerHeight - floor() } : n.getBoundingClientRect();
+      if (b.right - b.left < 24 || b.bottom - b.top < 20) return null;
+      return { el: n, where: 'inside', x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2 };
+    }
+    // The gaps among this container's elements, then each enclosing element's own edges.
+    var best = null, R = 10;
+    var consider = function (c, list) {
+      var i = list.indexOf(c), r = c.getBoundingClientRect(), row = sideBySide(c);
+      [['before', list[i - 1]], ['after', list[i + 1]]].forEach(function (p) {
+        var o = p[1], q = o && o.getBoundingClientRect(), line, lo, hi, d;
+        if (row) {
+          line = p[0] === 'before' ? (q && q.right <= r.left ? (q.right + r.left) / 2 : r.left) : (q && q.left >= r.right ? (q.left + r.right) / 2 : r.right);
+          if (y < r.top || y > r.bottom) return; d = Math.abs(x - line); lo = r.top; hi = r.bottom;
+        } else {
+          line = p[0] === 'before' ? (q && q.bottom <= r.top ? (q.bottom + r.top) / 2 : r.top) : (q && q.top >= r.bottom ? (q.top + r.bottom) / 2 : r.bottom);
+          if (x < r.left || x > r.right) return; d = Math.abs(y - line); lo = r.left; hi = r.right;
+        }
+        // A gap between two elements belongs to the first one ("after"), so it shows once.
+        if (p[0] === 'before' && o) return;
+        if (d > R || (best && d >= best.d)) return;
+        var along = Math.min(Math.max(row ? y : x, lo + 12), hi - 12);
+        best = { el: c, where: p[0], d: d, row: row, line: line, lo: lo, hi: hi, x: row ? line : along, y: row ? along : line };
+      });
+    };
+    kids.forEach(function (c) { if (!lockedRoot(c)) consider(c, kids); });
+    for (var a = n; a && !isPage(a); a = a.parentElement) {
+      var p = a.parentElement; if (!p || !canHold(p) || lockedRoot(a)) break;
+      consider(a, kidsOf(p));
+    }
+    return best;
+  }
+  function showGap(g) {
+    gap = g;
+    if (!g) { plusBtn.hidden = true; gapLine.hidden = true; return; }
+    plusBtn.hidden = false; plusBtn.style.left = g.x - 10 + 'px'; plusBtn.style.top = g.y - 10 + 'px';
+    plusBtn.title = plusBtn.ariaLabel = g.where === 'inside' ? 'Add inside' : 'Add ' + g.where + ' this ' + labelOf(g.el).toLowerCase();
+    if (g.where === 'inside') { gapLine.hidden = true; return; }
+    var st = gapLine.style; gapLine.hidden = false;
+    if (g.row) { st.left = g.line - 1 + 'px'; st.top = g.lo + 'px'; st.width = '2px'; st.height = g.hi - g.lo + 'px'; }
+    else { st.left = g.lo + 'px'; st.top = g.line - 1 + 'px'; st.width = g.hi - g.lo + 'px'; st.height = '2px'; }
+  }
+  // The add list on its own, by the +: what's chosen goes there.
+  function openAdd() {
+    var g = gap; if (!g || !g.el.isConnected) return;
+    if (active) commit();
+    if (popState) savePop();
+    closePanel(); openMenu(false); openFmt(false);
+    var r = g.el.getBoundingClientRect();
+    panelEl = g.el; panelForm = null; addWhere = g.where; adding = true; panelH = 380;
+    panelSide = isPage(g.el) && g.where === 'inside' ? { dx: g.x - 180, dy: g.y + 16 } : { dx: g.x - 180 - r.left, dy: g.y + 16 - r.top };
+    if (isPage(g.el)) panelSide.fixed = true;
+    showGap(null);
+    showTab('add');
+  }
+
   // The Add tab: the project's components, Manifest's elements and every HTML element. Swapping uses the same list.
   var addWhere = 'after';
   function components() { return (info && info.components) || []; }
   function addTab(el) {
-    var inside = holds(el) && !instanceOf(el), swap = swappable(el);
-    if (addWhere === 'inside' && !inside || addWhere === 'replace' && !swap) addWhere = 'after';
+    var page = isPage(el), inside = holds(el) && !instanceOf(el), swap = swappable(el);
+    if (page) addWhere = 'inside';
+    else if (addWhere === 'inside' && !inside || addWhere === 'replace' && !swap) addWhere = 'after';
+    if (adding) return '<div class="sh"><label class="cbx">' + svg('search', 14) + '<input type="search" name="q" placeholder="Search elements…" spellcheck="false" autocomplete="off" aria-label="Search elements"></label></div>' +
+      '<div class="list" role="menu"></div><input type="file" name="addimage" accept="' + MEDIA.image + '" hidden>';
     var seg = function (v, label, off) { return '<button data-act="where" data-v="' + v + '" aria-pressed="' + (addWhere === v) + '" title="' + label + '" aria-label="' + label + '"' + (off ? ' disabled' : '') + '>' + svg(v, 14) + '</button>'; };
     return '<div class="sh"><label class="cbx">' + svg('search', 14) + '<input type="search" name="q" placeholder="' + WHERE_HINT[addWhere] + '" spellcheck="false" autocomplete="off" aria-label="Search elements">' +
-      '<span class="seg" role="group" aria-label="Where">' + seg('before', 'Add before') + seg('after', 'Add after') + seg('inside', 'Add inside', !inside) + seg('replace', 'Replace', !swap) + '</span></label></div>' +
+      '<span class="seg" role="group" aria-label="Where">' + seg('before', 'Add before', page) + seg('after', 'Add after', page) + seg('inside', 'Add inside', !inside) + seg('replace', 'Replace', !swap) + '</span></label></div>' +
       '<div class="list" role="menu"></div>' +
       '<input type="file" name="addimage" accept="' + MEDIA.image + '" hidden>';
   }
@@ -1902,6 +2006,7 @@
     else if (act === 'child') selectChild();
     else if (act === 'lock') toggleLock(el);
     else if (act === 'source') { closePanel(); openSource(el); }
+    else if (act === 'ptheme') { closePanel(); openTheme(); }
     else if (act === 'code') { closePanel(); copyCode(el); }
     else if (act === 'component') { panelForm = 'component'; showTab('element', '[name=cname]'); }
     else if (act === 'form-cancel') { panelForm = null; showTab('element'); }
@@ -2143,7 +2248,7 @@
   function setMode(on) {
     mode = on;
     if (on) document.documentElement.setAttribute('data-preview-editing', ''); else document.documentElement.removeAttribute('data-preview-editing');
-    if (!on) { if (active) commit(); endCode(true); closeEditPop(); setHover(null); closePanel(); select(null); setTarget(null); hideChip(); }
+    if (!on) { if (active) commit(); endCode(true); closeEditPop(); setHover(null); showGap(null); closePanel(); select(null); setTarget(null); hideChip(); }
     session('mode', on);
     render();
   }
@@ -2247,7 +2352,7 @@
     else if (e.key === '?' && !e.altKey && !e.metaKey && !e.ctrlKey && !typingIn(e.target)) { e.preventDefault(); openHelp(); }
     else if (e.key === 'Escape' && !panel.hidden) closePanel(true);
     else if (e.key === 'Escape' && !menu.hidden) openMenu(false);
-    else if (e.key === 'Escape' && sel) { if (parentOf(sel)) selectParent(); else select(null); }
+    else if (e.key === 'Escape' && sel) { if (upOf(sel)) selectParent(); else select(null); }
     else if (e.key === 'Escape' && mode) setMode(false);
   }, true);
   // Keys for the selected element. Copy leaves selected page text to the browser.
@@ -2285,14 +2390,14 @@
     if (e.button !== 0 || !editing(e) || (active && active.el.contains(e.target))) return;
     e.preventDefault(); e.stopPropagation();
     // A click selects; clicking the selected element again edits its text, or opens an image's settings.
-    var el = pickAt(e.target); if (!el) { select(null); return; }
+    var el = pickAt(e.target); if (!el) { if (e.target === document.body || e.target === document.documentElement) select(document.body); else select(null); return; }
     var leaf = !lockedRoot(el) && leafAt(e.target), x = e.clientX, y = e.clientY, run;
     if (leaf && (el === sel ? leaf === sel || leaf.contains(sel) : sel === leaf && sel.contains(el) && !el.closest('a'))) run = function () { begin(leaf, x, y); };
     else if (el === sel && e.detail > 1 && kindOf(el) === 'image' && !lockedRoot(el)) run = function () { openPanel(el, null, 'settings'); };
     else if (el === sel && codeBlock(el) === el) run = function () { beginCode(el); };
     else run = function () { select(el); };
     // A press waits: a click does the above, dragging moves the element (the selection, when pressed inside it).
-    var mover = sel && sel.contains(el) ? sel : el;
+    var mover = sel && !isPage(sel) && sel.contains(el) ? sel : el;
     if (!lockedRoot(mover) && !active) { press = { x: x, y: y, run: run, el: mover }; return; }
     run();
   }, true);
@@ -2319,12 +2424,13 @@
     // A slip on an element that isn't selected yet needs more travel before it counts as a drag.
     if (press && !drag && Math.hypot(e.clientX - press.x, e.clientY - press.y) > (press.el === sel ? 5 : 10)) startDrag(press.el);
     if (drag) { setHover(null); showDrop(dropAt(e.clientX, e.clientY)); return; }
+    if (e.target !== host) showGap(editing(e) && !press && !coding && !adding && !(active && active.el.contains(e.target)) ? gapAt(e.clientX, e.clientY, e.target) : null);
     setHover(editing(e) && !mine(e.target) && !(active && active.el.contains(e.target)) ? pickAt(e.target) : null);
   }, true);
-  document.documentElement.addEventListener('mouseleave', function () { setHover(null); });
+  document.documentElement.addEventListener('mouseleave', function () { setHover(null); showGap(null); });
   document.addEventListener('contextmenu', function (e) {
     if (mine(e.target) || !editing(e) || (active && active.el.contains(e.target))) return;
-    var el = pickAt(e.target); if (!el) return;
+    var el = pickAt(e.target) || (e.target === document.body || e.target === document.documentElement ? document.body : null); if (!el) return;
     e.preventDefault(); e.stopPropagation();
     if (active) commit();
     if (!panel.hidden) closePanel();
@@ -2344,7 +2450,7 @@
   var reflowing = 0;
   function reflow() {
     if (reflowing) return;
-    reflowing = requestAnimationFrame(function () { reflowing = 0; placeChip(); placePanel(); });
+    reflowing = requestAnimationFrame(function () { reflowing = 0; placeChip(); placePanel(); showGap(null); });
   }
   window.addEventListener('scroll', reflow, true);
   window.addEventListener('resize', reflow);

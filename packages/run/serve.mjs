@@ -2489,6 +2489,11 @@ function placement(html, t, where, markup, fromIndent, flat = markup) {
   if (where === 'after') return { start: t.closeEnd, end: t.closeEnd, text: tl.alone ? '\n' + tl.indent + reindent(markup, fromIndent, tl.indent) : ' ' + flat };
   if (where === 'before') return tl.alone ? { start: tl.start, end: tl.start, text: tl.indent + reindent(markup, fromIndent, tl.indent) + '\n' } : { start: t.tagStart, end: t.tagStart, text: flat + ' ' };
   if (where !== 'inside' || t.void) return null;
+  // Added at the end, but ahead of the scripts a page ends with.
+  const own = t.children.filter(k => !k.implied);
+  let tail = own.length;
+  while (tail > 0 && own[tail - 1].name === 'script') tail--;
+  if (tail < own.length && tail > 0) return placement(html, own[tail], 'before', markup, fromIndent, flat);
   const inner = html.slice(t.innerStart, t.innerEnd), base = tl.alone ? tl.indent : '', step = indentUnit(html);
   if (!inner.trim()) return { start: t.innerStart, end: t.innerEnd, text: tl.alone ? '\n' + base + step + reindent(markup, fromIndent, base + step) + '\n' + base : flat };
   const last = t.children.filter(k => !k.implied).pop(), ll = last && lineOf(html, last);
@@ -2611,7 +2616,8 @@ function structureEdit(p, manifest) {
   if (!found) return { status: 'error', reason: 'This isn\'t written in the page\'s files (it comes from data, markdown or a script), so it can\'t be changed here. Ask your AI to change it.' };
   if (found.error) return { status: 'error', reason: found.error };
   const { file, html, n } = found.match, rel = relKey(relative(root, file));
-  if (['html', 'head', 'body'].includes(n.name) || n.implied) return { status: 'error', reason: 'This element can\'t be changed here.' };
+  // The page itself only takes new elements inside it.
+  if (['html', 'head'].includes(n.name) || n.name === 'body' && !(p.op === 'insert' && p.where === 'inside' && p.target == null) || n.implied) return { status: 'error', reason: 'This element can\'t be changed here.' };
   if (p.op === 'lock') {
     const open = setAttr(found.match.open, 'data-locked', p.locked ? '' : null).replace(/ data-locked=""/, ' data-locked');
     if (open === found.match.open) return { status: 'noop', file: rel };

@@ -394,3 +394,17 @@ it('sets, changes and removes a tooltip as one quoted string, never code', async
     expect(src('index.html')).toContain('<h1>Title</h1>')
     expect((await attr({ ...h1, set: { 'x-text': 'msg' } })).reason).toMatch(/refused/)
 })
+
+it('adds inside the page ahead of its closing scripts, and changes the page in no other way', async () => {
+    const page = { tag: 'body', match: {}, before: [] }
+    let r = await structure({ op: 'insert', ...page, where: 'inside', element: 'h2' })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<x-badge tone="brand"></x-badge>\n  <h2>Heading 2</h2>\n</body>')
+    writeFileSync(path.join(dir, 'index.html'), PAGE.replace('</body>', '  <script src="app.js"></script>\n  <script>start()</script>\n</body>'))
+    r = await structure({ op: 'insert', ...page, where: 'inside', element: 'h2' })
+    expect(src('index.html')).toContain('<x-badge tone="brand"></x-badge>\n  <h2>Heading 2</h2>\n  <script src="app.js"></script>')
+    writeFileSync(path.join(dir, 'index.html'), PAGE)
+    for (const op of [{ op: 'delete' }, { op: 'duplicate' }, { op: 'insert', where: 'after', element: 'h2' }, { op: 'lock', locked: true }])
+        expect((await structure({ ...op, ...page })).reason).toMatch(/can't be changed here/)
+    expect(src('index.html')).toBe(PAGE)
+})
