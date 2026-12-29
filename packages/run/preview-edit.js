@@ -135,6 +135,9 @@
     return NAMES[t] || t.charAt(0) + t.slice(1).toLowerCase();
   }
   function kindOf(el) { return { IMG: 'image', VIDEO: 'video', AUDIO: 'audio', IFRAME: 'frame' }[el.tagName] || (el.tagName === 'A' && el.hasAttribute('href') ? 'link' : null); }
+  // A media element's kind, counting an SVG whose x-svg names one file.
+  function mediaKind(el) { var k = kindOf(el); if (MEDIA[k]) return k; var v = el.getAttribute && el.getAttribute('x-svg'); return v != null && SVG_FILE.test(v.trim()) ? 'svg' : null; }
+  var SVG_FILE = /^'\/?(?![\/\\])[\w%.-][^'\\\s"<>`:]*'$/;
   // Files the page can show, by kind: what the chooser offers.
   var MEDIA = {
     image: 'image/png,image/jpeg,image/gif,image/webp,image/avif,image/svg+xml,image/x-icon',
@@ -150,6 +153,7 @@
   function pickAt(t) {
     if (!t || t.nodeType !== 1 || t === host) return null;
     var s = t.closest('svg'); if (s) t = s;
+    var xs = t.closest('[x-svg]'); if (xs) t = xs;
     var cb = codeBlock(t); if (cb) t = cb;
     if (t === document.body || t === document.documentElement || !document.body.contains(t)) return null;
     return lockedRoot(t) || t;
@@ -1038,6 +1042,7 @@
   var DOCS = 'https://manifestx.dev/docs/platform/introduction';
   var DASH = 'https://dash.manifestx.dev';
   var ICON = {
+    folderOpen: '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>',
     eye: '<path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0"/><circle cx="12" cy="12" r="3"/>',
     pencil: '<path d="M21.17 6.81a1 1 0 0 0-3.99-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z"/><path d="m15 5 4 4"/>',
     pinTop: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 7h10"/>',
@@ -1191,7 +1196,7 @@
     '.panel input[type=text],.panel input[type=search],.panel select{-webkit-appearance:none;appearance:none;box-sizing:border-box;width:100%;height:32px;margin:0;padding:0 9px;border-radius:7px;border:1px solid var(--line);background:var(--field);color:var(--strong);font:13px system-ui,-apple-system,"Segoe UI",sans-serif}' +
     '.panel select{padding-right:24px;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 13px) 14px,calc(100% - 9px) 14px;background-size:4px 4px;background-repeat:no-repeat}' +
     '.panel input:focus,.panel select:focus{outline:2px solid var(--mute);outline-offset:-1px}' +
-    '.arow{display:flex;align-items:flex-end;gap:4px}.arow .fld{flex:1;min-width:0}.arow button{width:28px;height:32px;border-radius:7px}' +
+    '.arow{display:flex;align-items:flex-end;gap:4px}.inb{position:relative;display:block}.inb input{padding-right:32px!important}.inb .ib{position:absolute;right:3px;top:50%;transform:translateY(-50%);display:grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:none;color:var(--mute);cursor:pointer}.inb .ib:hover{background:var(--hover);color:var(--strong)}.arow .fld{flex:1;min-width:0}.arow button{width:28px;height:32px;border-radius:7px}' +
     '.addattr{display:flex;gap:4px}.addattr input{flex:1;min-width:0}.fld textarea{box-sizing:border-box;width:100%;margin:0;padding:6px 8px;border-radius:7px;border:1px solid var(--line);background:var(--field);color:var(--strong);font:12px ui-monospace,SFMono-Regular,Menlo,monospace;resize:vertical}.fld textarea:focus{outline:2px solid var(--mute);outline-offset:-1px}.addattr button{width:auto;height:32px;padding:0 10px;border-radius:7px;font-size:12px}' +
     '.ro{display:flex;gap:8px;font-size:12px;min-width:0}.ro code{flex:none;font:11px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--strong)}.ro span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mute)}' +
     '.swr{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:24px;color:var(--strong);cursor:pointer}' +
@@ -1538,13 +1543,6 @@
   // Dropdowns in the Manifest style (never a native select): a button that opens a checked list.
   var PICKS = {
     uilang: function () { return { cur: store('uiLang') || '', items: [['', 'Auto (' + LANGS[autoLang()] + ')']].concat(Object.keys(LANGS).sort().map(function (k) { return [k, LANGS[k], 'translate="no" lang="' + k + '"', k]; })), set: function (v) { store('uiLang', v || null); loadLang(); render(); } }; },
-    folder: function () {
-      var st = popState, dd = st && panel.querySelector('[name=folder]'); if (!dd || !st.paths) return null;
-      return { cur: dd.value, items: st.paths.map(function (p) { return [p, p, 'translate="no"']; }).concat([['', 'New folder']]), set: function (v) {
-        dd.value = v; st.folder = v; var pb = panel.querySelector('[data-act=pickopen][data-k=folder] span'); if (pb) pb.textContent = v || 'New folder';
-        panel.querySelector('.nf').hidden = v !== ''; if (!v) panel.querySelector('[name=newfolder]').focus();
-      } };
-    }
   };
   function pickBtn(k, label, aria, raw) { return '<button class="dd" data-act="pickopen" data-k="' + k + '" aria-haspopup="menu" aria-label="' + esc(aria) + '"><span' + (raw ? ' translate="no"' : '') + '>' + esc(label) + '</span>' + svg('chev', 12) + '</button>'; }
   function pickOpen(b) {
@@ -1638,7 +1636,7 @@
     if (drag) return;
     chipEl = el; openFmt(false);
     var page = isPage(el), lock = lockedRoot(el), own = lock === el, words = !page && isText(el) && !bound(el) && !calculated(el) && !cloudTarget(el);
-    chip.innerHTML = '<span class="ename' + (lock || page ? ' fixed' : '') + '"' + (own ? ' title="Locked"' : '') + '>' + (own ? svg('lock', 12) : '') + esc(page ? 'Page' : labelOf(el)) + '</span><span class="sep"></span>' +
+    chip.innerHTML = '<span class="ename' + (lock || page ? ' fixed' : '') + '"' + (own ? ' title="Locked"' : '') + '>' + (own ? svg('lock', 12) : '') + esc(page ? 'Page' : labelOf(el.tagName === 'LI' && listOf(el) || el)) + '</span><span class="sep"></span>' +
       (words ? btn('fmt', svg('bold', 14), 'Bold (' + MOD + 'B)', 'strong') + btn('fmt', svg('italic', 14), 'Italic (' + MOD + 'I)', 'em') + btn('linkfmt', svg('link', 14), 'Link (' + MOD + 'K)') + btn('insert', svg('smile', 14), 'Emoji and icons') + btn('fmore', svg('type', 14), 'More formatting') + '<span class="sep"></span>' : '') +
       btn('panel', svg('dots', 14), 'More options');
     chip.hidden = false; placeChip();
@@ -2184,11 +2182,11 @@
   }
   // A list is one block: its items are added with Return, so no + inside it.
   function listFree(g) { if (!g) return null; var li = g.el.closest('li'); return li && textItem(li) || g.where === 'inside' && /^(UL|OL)$/.test(g.el.tagName) && textItem(g.el.firstElementChild) ? null : g; }
-  // A text list is one block until it's selected: then its items are picked and typed in one by one.
+  // A text list is one block: it's hovered and picked whole, and its items are typed in directly.
   function listOf(el) { var li = el && el.closest && el.closest('li'); return li && textItem(li) ? outerList(li) : null; }
   function listUnit(el) {
     var o = listOf(el); if (!o || lockedRoot(el)) return el;
-    return (sel && (sel === o || o.contains(sel))) || (active && o.contains(active.el)) ? el : o;
+    return active && o.contains(active.el) ? null : o;
   }
   // A list of text, not one used for navigation or cards.
   function textItem(li) { return !!li && proseItem(li) && !li.querySelector('div,section,article,header,footer,aside,nav,h1,h2,h3,h4,h5,h6,p,figure,img,picture,video,form,table,button,input,select,textarea'); }
@@ -2312,22 +2310,34 @@
     var noun = { image: 'an image', svg: 'an SVG', video: 'a video', audio: 'an audio file' }[FROM_FILE[v]];
     list.innerHTML = '<div class="set"><div class="grp">Add ' + noun + '</div>' +
       dropZone('add-upload', 'Click to add ' + noun, false) +
-      '<label class="fld"><span>Or use a web address</span><input type="text" name="addsrc" placeholder="https://" spellcheck="false" autocomplete="off"></label>' +
+      srcField('addsrc', '', 'add-upload', v === 'svgs') +
       '<div class="acts"><span class="grow"></span><button data-act="add-back" class="ghost">Back</button><button data-act="add-url" class="primary">Add</button></div></div>';
     list.querySelector('[name=addsrc]').focus();
   }
   function addFromUrl() {
     var i = panel.querySelector('[name=addsrc]'), u = i && i.value.trim(); if (!i) return;
-    if (!/^https:\/\/[^\s"'<>`\\]+$/.test(u)) { toast('Use a full web address starting with https://', true); i.focus(); return; }
+    var svgs = addKey === 'svgs', web = !svgs && /^https:\/\/[^\s"'<>`\\]+$/.test(u);
+    if (!web && (!/^\/[\w%][\w%.\/ -]*$/.test(u) || /\.\./.test(u))) { toast(svgs ? 'Use an SVG file in this project, like /assets/icon.svg.' : 'Use a full web address starting with https://, or a file in this project like /assets/photo.jpg.', true); i.focus(); return; }
     insert(addKey, u);
+  }
+  // Where a new file goes: the folder the project keeps that kind in, else the last one used, else assets.
+  function uploadFolder(kind) {
+    return post('/__edit/folders', {}).then(function (r) {
+      var paths = ((r && r.folders) || []).map(function (f) { return f.path; });
+      var own = kind === 'video' || kind === 'audio' ? paths.filter(function (p) { return p.indexOf(kind) >= 0; })[0] || 'assets/' + (kind === 'video' ? 'videos' : 'audio') : null;
+      return own || (paths.indexOf(store('folder')) >= 0 ? store('folder') : paths.filter(function (p) { return /^assets(\/|$)/.test(p); })[0] || paths[0] || 'assets');
+    }, function () { return 'assets'; });
+  }
+  // A file's address: typed, or chosen with the button at its end.
+  function srcField(name, value, act, svgOnly) {
+    var lbl = svgOnly ? 'File' : 'File or web address';
+    return '<div class="fld"><span>' + lbl + '</span><span class="inb"><input type="text" name="' + name + '" value="' + esc(value == null ? '' : value) + '" placeholder="' + (svgOnly ? '/assets/icon.svg' : 'https://') + '" aria-label="' + lbl + '" spellcheck="false" autocomplete="off">' +
+      '<button type="button" class="ib" data-act="' + act + '" data-tip="Choose a file" aria-label="Choose a file">' + svg('folderOpen', 14) + '</button></span></div>';
   }
   function addImage(file) {
     var key = addKey, kind = FROM_FILE[key] || 'image';
     if (!fileFits(kind, file)) { toast(NOT_FILE[kind], true); return; }
-    post('/__edit/folders', {}).then(function (r) {
-      var paths = ((r && r.folders) || []).map(function (f) { return f.path; });
-      var own = kind === 'video' || kind === 'audio' ? paths.filter(function (p) { return p.indexOf(kind) >= 0; })[0] || 'assets/' + (kind === 'video' ? 'videos' : 'audio') : null;
-      var folder = own || (paths.indexOf(store('folder')) >= 0 ? store('folder') : paths.filter(function (p) { return /^assets(\/|$)/.test(p); })[0] || paths[0] || 'assets');
+    uploadFolder(kind).then(function (folder) {
       return fetch('/__edit/upload', { method: 'POST', headers: { 'X-Manifest-Edit': token, 'X-File-Name': encodeURIComponent(file.name), 'X-Folder': encodeURIComponent(folder) }, body: file }).then(function (x) { return x.json(); });
     }).then(function (u) {
       if (!u || u.status !== 'ok') throw new Error((u && u.reason) || 'the upload failed');
@@ -2600,15 +2610,14 @@
   function settingsTab(el) {
     if (!popState || popState.el !== el) popState = { el: el, ident: identity(el), orig: attrsOf(el), set: {} };
     var st = popState, a = attrsOf(el), k = kindOf(el), shown = {}, html = '<div class="set">';
-    if (MEDIA[k]) {
-      var noun = { image: 'image', video: 'video', audio: 'audio file' }[k];
-      shown.src = shown.alt = shown.srcset = 1;
-      html += dropZone('pop-choose', 'Click to replace ' + noun, k === 'image') +
-        '<input type="file" name="file" accept="' + MEDIA[k] + '" hidden>' +
-        field('src', 'Or use a web address', st.file ? st.ident.match.src || '' : a.src, ' placeholder="https://"', 'A full web address, or a file in this project like /assets/photo.jpg') +
-        '<div class="fld up"><span>Save new ' + (k === 'image' ? 'images' : k === 'video' ? 'videos' : 'audio files') + ' to</span><input type="hidden" name="folder">' + pickBtn('folder', '…', 'Folder', true) + '</div>' +
-        '<label class="fld nf" hidden><span>New folder</span><input type="text" name="newfolder" placeholder="assets/' + (k === 'image' ? 'images' : k === 'video' ? 'videos' : 'audio') + '" spellcheck="false" autocomplete="off"></label>' +
-        (k === 'image' ? field('alt', 'Description', a.alt, null, 'Read aloud by screen readers and used by search engines') : '');
+    var mk = mediaKind(el);
+    if (mk) {
+      var noun = { image: 'image', video: 'video', audio: 'audio file', svg: 'SVG' }[mk], isSvg = mk === 'svg';
+      shown.src = shown.alt = shown.srcset = shown['x-svg'] = 1;
+      html += dropZone('pop-choose', 'Click to replace ' + noun, mk === 'image') +
+        '<input type="file" name="file" accept="' + MEDIA[mk] + '" hidden>' +
+        srcField(isSvg ? 'svgsrc' : 'src', isSvg ? tipText(a['x-svg'] || "''") : st.file ? st.ident.match.src || '' : a.src, 'pop-choose', isSvg) +
+        (mk === 'image' ? field('alt', 'Description', a.alt, null, 'Read aloud by screen readers and used by search engines') : '');
     }
     if (k === 'frame') {
       shown.src = shown.title = 1;
@@ -2672,29 +2681,18 @@
     { k: 'disabled', a: 'disabled', v: '', label: 'Disabled', when: function (el) { return /^(BUTTON|INPUT|SELECT|TEXTAREA|FIELDSET)$/.test(el.tagName); } }
   ];
   function afterSettings() {
-    var st = popState; if (!st || !MEDIA[kindOf(st.el)]) return;
+    var st = popState; if (!st || !mediaKind(st.el)) return;
     var th = panel.querySelector('.thumb'); if (th) th.src = st.url || st.el.currentSrc || st.el.src;
-    if (st.folders) fillFolders(st, st.folders);
-    else post('/__edit/folders', {}).then(function (r) { st.folders = (r && r.folders) || []; if (popState === st && panelTab === 'settings') fillFolders(st, st.folders); }, function () { st.folders = []; if (popState === st) fillFolders(st, []); });
-  }
-  function fillFolders(st, folders) {
-    var dd = panel.querySelector('[name=folder]'); if (!dd) return;
-    var cur = null;
-    try { var u = new URL(st.orig.src || '', location.href); if (u.origin === location.origin) cur = decodeURIComponent(u.pathname).replace(/^\/+/, '').split('/').slice(0, -1).join('/'); } catch (e) { }
-    var paths = folders.map(function (f) { return f.path; }), pick = st.folder || (cur && paths.indexOf(cur) >= 0 ? cur : paths.indexOf(store('folder')) >= 0 ? store('folder') : paths.filter(function (p) { return /^assets(\/|$)/.test(p); })[0] || paths[0] || 'assets');
-    if (paths.indexOf(pick) < 0) paths.unshift(pick);
-    dd.value = pick; st.paths = paths;
-    var pb = panel.querySelector('[data-act=pickopen][data-k=folder] span'); if (pb) pb.textContent = pick;
   }
   function liveSet(n, v) { var st = popState; if (!st) return; st.set[n] = v; try { setAttrs(st.el, (function () { var o = {}; o[n] = v; return o; })()); } catch (e) { } }
   function chooseFile(file) {
-    var st = popState, k = st && kindOf(st.el); if (!st || !MEDIA[k] || !file) return;
+    var st = popState, k = st && mediaKind(st.el); if (!st || !k || !file) return;
     if (!fileFits(k, file)) { toast(NOT_FILE[k], true); return; }
     st.file = file;
     if (st.url) URL.revokeObjectURL(st.url);
     st.url = URL.createObjectURL(file);
-    st.el.removeAttribute('srcset'); st.el.src = st.url;
-    delete st.set.src;
+    if (k !== 'svg') { st.el.removeAttribute('srcset'); st.el.src = st.url; }
+    delete st.set.src; delete st.set['x-svg'];
     var th = panel.querySelector('.thumb'); if (th) th.src = st.url;
     uploadImage(st);
   }
@@ -2707,6 +2705,7 @@
     else if (t.name === 'tip') { var tn = tipName(st.orig) || 'x-tooltip'; liveSet(tn, t.value.trim() ? tipValue(t.value) : null); }
     else if (t.name === 'blank') liveSet('target', t.checked ? '_blank' : st.orig.target === '_blank' ? null : st.orig.target == null ? null : st.orig.target);
     else if (t.name === 'src') { if (st.orig.srcset != null) liveSet('srcset', null); liveSet('src', t.value); }
+    else if (t.name === 'svgsrc') st.set['x-svg'] = tipValue(t.value.trim());
     else if (t.name && t.name.indexOf('a:') === 0) liveSet(t.name.slice(2), t.value);
     else if (t.name && t.name.indexOf('flag:') === 0) { var fl = FLAGS.filter(function (f) { return f.k === t.name.slice(5); })[0]; if (fl) liveSet(fl.a, t.checked ? fl.v : null); }
   }
@@ -2762,27 +2761,31 @@
     Object.keys(set).forEach(function (n) { if (set[n] == null) delete m[n]; else m[n] = set[n]; });
     st.ident = Object.assign({}, st.ident, { match: m });
   }
-  // A chosen image uploads straight away, to the folder picked (else the old image's, else assets).
+  // A chosen file uploads straight away: beside the old file if it was in the project, else where that kind is kept.
   function uploadImage(st) {
-    var v = function (n) { var i = panel.querySelector('[name=' + n + ']'); return i ? i.value : null; }, sel0 = v('folder');
-    var folder = st.folder != null ? st.folder : sel0;
-    if (folder === '') folder = v('newfolder') || '';
-    else if (folder == null) { try { var u = new URL(st.orig.src || '', location.href); folder = u.origin === location.origin ? decodeURIComponent(u.pathname).replace(/^\/+/, '').split('/').slice(0, -1).join('/') : ''; } catch (e) { folder = ''; } folder = folder || 'assets'; }
-    folder = String(folder).trim().replace(/^\/+|\/+$/g, '');
-    var file = st.file, back = function () { st.file = null; setAttrs(st.el, { src: st.ident.match.src == null ? null : st.ident.match.src, srcset: st.ident.match.srcset == null ? null : st.ident.match.srcset }); var th = panel.querySelector('.thumb'); if (th && popState === st) th.src = st.el.currentSrc || st.el.src; };
-    if (!folder) { back(); toast('Name the new folder first.', true); var nf = panel.querySelector('[name=newfolder]'); if (nf) nf.focus(); return; }
-    store('folder', folder);
-    queuePop(st, function () {
-      return fetch('/__edit/upload', { method: 'POST', headers: { 'X-Manifest-Edit': token, 'X-File-Name': encodeURIComponent(file.name), 'X-Folder': encodeURIComponent(folder) }, body: file })
-        .then(function (r) { if (r.status === 403) throw new Error('stale'); return r.json(); }, function () { throw new Error('down'); })
-        .then(function (r) {
-          if (r.status !== 'ok') throw new Error(r.reason);
-          var set = { src: srcLike(st.ident.match.src, r.path.split('/').map(encodeURIComponent).join('/')) };
-          if (st.ident.match.srcset != null) set.srcset = null;
-          st.el.setAttribute('src', set.src); var af = popState === st && panel.querySelector('[name=src]'); if (af) af.value = set.src;
-          return saveAttrs(st.el, st.ident, set).then(function (ok) { st.file = null; if (ok) { savedPop(st, set); if (popState === st) st.orig = Object.assign({}, st.ident.match); } else back(); });
-        })
-        .catch(function (e) { back(); toast(e.message === 'stale' || e.message === 'down' ? serverError(e) : 'Not saved: ' + e.message, true); });
+    var k = mediaKind(st.el), isSvg = k === 'svg', old = isSvg ? tipText(st.ident.match['x-svg'] || "''") : st.ident.match.src, local = null, file = st.file;
+    try { var u = new URL(old || '', isSvg ? location.origin + '/' : location.href); if (old && u.origin === location.origin) local = decodeURIComponent(u.pathname).replace(/^\/+/, '').split('/').slice(0, -1).join('/'); } catch (e) { }
+    var back = function () {
+      st.file = null; if (isSvg) return;
+      setAttrs(st.el, { src: st.ident.match.src == null ? null : st.ident.match.src, srcset: st.ident.match.srcset == null ? null : st.ident.match.srcset });
+      var th = panel.querySelector('.thumb'); if (th && popState === st) th.src = st.el.currentSrc || st.el.src;
+    };
+    (local ? Promise.resolve(local) : uploadFolder(k)).then(function (folder) {
+      folder = String(folder || '').trim().replace(/^\/+|\/+$/g, '') || 'assets';
+      if (k === 'image') store('folder', folder);
+      queuePop(st, function () {
+        return fetch('/__edit/upload', { method: 'POST', headers: { 'X-Manifest-Edit': token, 'X-File-Name': encodeURIComponent(file.name), 'X-Folder': encodeURIComponent(folder) }, body: file })
+          .then(function (r) { if (r.status === 403) throw new Error('stale'); return r.json(); }, function () { throw new Error('down'); })
+          .then(function (r) {
+            if (r.status !== 'ok') throw new Error(r.reason);
+            var path = srcLike(old, r.path.split('/').map(encodeURIComponent).join('/')), set = {};
+            if (isSvg) set['x-svg'] = tipValue(path);
+            else { set.src = path; if (st.ident.match.srcset != null) set.srcset = null; st.el.setAttribute('src', path); }
+            var af = popState === st && panel.querySelector(isSvg ? '[name=svgsrc]' : '[name=src]'); if (af) af.value = path;
+            return saveAttrs(st.el, st.ident, set).then(function (ok) { st.file = null; if (ok) { savedPop(st, set); if (popState === st) st.orig = Object.assign({}, st.ident.match); } else back(); });
+          })
+          .catch(function (e) { back(); toast(e.message === 'stale' || e.message === 'down' ? serverError(e) : 'Not saved: ' + e.message, true); });
+      });
     });
   }
   // A new image's address, written the way the old one was: root-relative unless it was relative.
@@ -3725,16 +3728,17 @@
     // A click selects; clicking the selected element again edits its text, or opens an image's settings.
     var el = pickAt(e.target); if (!el) { if (e.target === document.body || e.target === document.documentElement) select(isPage(sel) ? null : document.body); else select(null); return; }
     if (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) { var deep = el; select(deep); openPanel(deep, null, 'styles'); return; }
-    var unit = listUnit(el), inside = unit === el && listOf(el);
-    el = unit;
+    // Text in a list is typed in with one click; links, icons, and controls in it are picked on their own.
+    var lst = !lockedRoot(el) && !e.target.closest('a,input,select,textarea,button,svg,[x-icon],[x-svg]') && listOf(el);
     var leaf = !lockedRoot(el) && leafAt(e.target), x = e.clientX, y = e.clientY, run;
-    if (leaf && inside && leaf.tagName === 'LI' && sel && inside.contains(sel) && !e.target.closest('a,input,select,textarea,button,svg,[x-icon]')) run = function () { begin(leaf, x, y); };
+    if (lst && leaf && leaf.tagName === 'LI' && !bound(leaf) && !calculated(leaf)) run = function () { begin(leaf, x, y); };
+    else if (lst) run = function () { select(lst); };
     else if (leaf && (el === sel ? leaf === sel || leaf.contains(sel) : sel === leaf && sel.contains(el) && !el.closest('a'))) run = function () { begin(leaf, x, y); };
     else if (el === sel && e.detail > 1 && kindOf(el) === 'image' && !lockedRoot(el)) run = function () { openPanel(el, null, 'settings'); };
     else if (el === sel && codeBlock(el) === el) run = function () { beginCode(el); };
     else run = function () { select(el); };
     // A press waits: a click does the above, dragging moves the element (the selection, when pressed inside it).
-    var mover = sel && !isPage(sel) && sel.contains(el) ? sel : el;
+    var mover = lst || (sel && !isPage(sel) && sel.contains(el) ? sel : el);
     if (!lockedRoot(mover) && !active) { press = { x: x, y: y, run: run, el: mover }; return; }
     run();
   }, true);
@@ -3773,7 +3777,7 @@
   document.documentElement.addEventListener('mouseleave', function () { setHover(null); dropGap(); });
   document.addEventListener('contextmenu', function (e) {
     if (mine(e.target) || !editing(e) || (active && active.el.contains(e.target))) return;
-    var el = listUnit(pickAt(e.target)) || (e.target === document.body || e.target === document.documentElement ? document.body : null); if (!el) return;
+    var pk = pickAt(e.target), el = (pk && !e.target.closest('a,input,select,textarea,button,svg,[x-icon],[x-svg]') && !lockedRoot(pk) && listOf(pk) || pk) || (e.target === document.body || e.target === document.documentElement ? document.body : null); if (!el) return;
     e.preventDefault(); e.stopPropagation();
     if (active) commit();
     if (!panel.hidden) closePanel();

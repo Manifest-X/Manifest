@@ -382,6 +382,14 @@ it('keeps table parts in tables, blocks out of text, and page-filled content whe
     expect(r.markup).toContain(`popovertarget="${id}"`)
 })
 
+it('lets the bar point an SVG element at one file, never an expression', async () => {
+    writeFileSync(path.join(dir, 'index.html'), PAGE.replace('<h1>Title</h1>', `<h1>Title</h1><div class="size-10" x-svg="'/assets/a.svg'"></div>`))
+    const svg = { tag: 'div', match: { class: 'size-10', 'x-svg': "'/assets/a.svg'" }, before: ['Title'] }
+    for (const v of ["'https://x.com/a.svg'", "'//evil.com/a.svg'", "'javascript:alert(1)'", '$x.icons.a', "'/a.svg'+x", "''", null]) expect((await attr({ ...svg, set: { 'x-svg': v } })).reason, String(v)).toMatch(/one file in this project/)
+    expect((await attr({ ...svg, set: { 'x-svg': "'images/b.svg'" } })).status).toBe('written')
+    expect(src('index.html')).toContain(`x-svg="'images/b.svg'"`)
+})
+
 it('sets, changes and removes a tooltip as one quoted string, never code', async () => {
     const h1 = { tag: 'h1', match: {}, before: ['Title'] }
     expect((await attr({ ...h1, set: { 'x-tooltip': "'The page title (it\\'s $5; [new])'" } })).status).toBe('written')

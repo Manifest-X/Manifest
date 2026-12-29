@@ -1201,6 +1201,8 @@ function attrRefusal(name, value, tag, bar) {
   const n = String(name || '').trim().toLowerCase(), t = String(tag || '').toLowerCase();
   if (!n || !/^[a-z_][\w:.-]*$/i.test(n)) return 'invalid name';
   if (TIP_NAME.test(n)) return value != null && !plainTip(value) ? 'tooltips hold plain text here' : null;
+  // In the preview bar, an SVG element may name one file in the project, quoted, never an expression.
+  if (bar && n === 'x-svg') return value != null && /^'\/?(?![\/\\])[\w%.-][^'\\\s"<>`:]*'$/.test(String(value).trim()) ? null : 'SVG elements take one file in this project here';
   if (n === 'text' || n === 'srcdoc' || n === 'action' || n === 'formaction' || n.startsWith('on') || n.startsWith('x-') || n.startsWith('data-edit-')) return 'refused name';
   // In the preview bar, an embedded page may show a web address or one of the site's pages, never script.
   if (bar && t === 'iframe' && n === 'src' && (value == null || /^(https?:\/\/[^\s"'<>\\]+|\/(?![\/\\])[^\s"'<>\\]*)$/i.test(String(value).trim()))) return null;
@@ -3075,6 +3077,7 @@ function structureEdit(p, manifest) {
       if (!web && (!/^\/?[\w%][\w%./ -]*$/.test(src) || /\.\./.test(src))) return { status: 'error', reason: 'malformed edit' };
       const kinds = { img: IMAGE_EXT, figure: IMAGE_EXT, svgs: new Set(['.svg']), video: VIDEO_EXT, audio: AUDIO_EXT }, fits = Object.hasOwn(kinds, key) ? kinds[key] : null;
       if (!fits) return { status: 'error', reason: 'malformed edit' };
+      if (web && key === 'svgs') return { status: 'error', reason: 'SVG elements take a file in this project.' };
       if (!web && !fits.has(extname(src).toLowerCase())) return { status: 'error', reason: 'That kind of file can\'t go in this element.' };
       const a = escAttr(src);
       add = { img: `<img src="${a}" alt="">`, figure: `<figure><img src="${a}" alt=""><figcaption>Caption</figcaption></figure>`, svgs: `<div class="size-10" x-svg="'${a}'"></div>`, video: `<video controls src="${a}"></video>`, audio: `<audio controls src="${a}"></audio>` }[key];
