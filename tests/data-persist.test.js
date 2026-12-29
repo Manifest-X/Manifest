@@ -220,6 +220,35 @@ describe('boot tier', () => {
         expect(ids(data().chats)).toEqual(['c0', 'c1'])
         expect($x().chats.$stale).toBe(false)
     })
+
+    // Both orders inside one frame: `fresh` is queued before or after the snapshot, applied with it
+    for (const first of ['fresh', 'snapshot']) {
+        for (const [source, saved, live, seen] of [
+            ['chats', [...rows('c', 2), { $id: 'gone' }], rows('c', 2), d => ids(d)],
+            ['settings', { theme: 'light' }, { theme: 'dark' }, d => d.theme],
+        ]) {
+            it(`a snapshot queued in the same frame as a fresh landing never replaces it (${source}, ${first} first)`, async () => {
+                const { store, persist, data } = await load()
+                idb.seed(DB(), record('', source, saved))
+                persist.state.hydrated.delete(source)
+                const land = store.landRows
+                const landFresh = () => land(source, live, { loading: false, ready: true, fresh: true })
+                let landing
+                store.landRows = (name, r, o) => {
+                    if (!o.persistHydration) return land(name, r, o)
+                    if (first === 'fresh') landing = landFresh()
+                    const queued = land(name, r, o)
+                    if (first === 'snapshot') landing = landFresh()
+                    return queued
+                }
+                await persist.hydrate([source])
+                await landing
+                expect(landing).toBeDefined()
+                expect(seen(data()[source])).toEqual(seen(live))
+                expect(data()[`_${source}_state`].stale).toBe(false)
+            })
+        }
+    }
 })
 
 describe('lazy tier', () => {
