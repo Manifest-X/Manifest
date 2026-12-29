@@ -138,10 +138,10 @@ it('makes a component and undoes it, removing the new file', async () => {
 it('adds and removes classes', async () => {
     let r = await attr({ ...hero, classes: { add: ['bg-brand-surface', 'p-8'], remove: ['p-4'] } })
     expect(r.status).toBe('written')
-    expect(src('index.html')).toContain('<section class="hero bg-brand-surface p-8">')
-    r = await attr({ ...hero, match: { class: 'hero bg-brand-surface p-8 runtime' }, classes: { add: [], remove: ['missing'] } })
+    expect(src('index.html')).toContain('<section class="hero p-8 bg-brand-surface">')
+    r = await attr({ ...hero, match: { class: 'hero p-8 bg-brand-surface runtime' }, classes: { add: [], remove: ['missing'] } })
     expect(r.reason).toMatch(/added by the page's logic/)
-    r = await attr({ ...hero, match: { class: 'hero bg-brand-surface p-8' }, classes: { add: [], remove: ['hero', 'bg-brand-surface', 'p-8'] } })
+    r = await attr({ ...hero, match: { class: 'hero p-8 bg-brand-surface' }, classes: { add: [], remove: ['hero', 'bg-brand-surface', 'p-8'] } })
     expect(src('index.html')).toContain('  <section>\n')
     expect((await attr({ ...second, classes: { add: ['a"b'] } })).reason).toBe('malformed edit')
 })
@@ -532,4 +532,44 @@ it('starts a list in other text blocks: inside a caption, splitting a heading', 
     // A heading can't hold a list, so it never goes inside one.
     writeFileSync(path.join(dir, 'index.html'), '<!doctype html>\n<html>\n<body>\n  <h2>One</h2>\n</body>\n</html>\n')
     expect((await structure({ op: 'blocks', tag: 'h2', match: {}, before: ['One'], inside: true, blocks: [{ tag: 'ul', items: ['One'] }] })).status).toBe('error')
+})
+
+it('joins a list item into the line above on Backspace, and removes empty ones', async () => {
+    const list = (items) => PAGE.replace('  <x-card></x-card>\n  <x-card></x-card>\n', '  <ul>\n' + items.map(x => '    ' + x + '\n').join('') + '  </ul>\n')
+    const li = (t, inner = t) => ({ tag: 'li', match: {}, before: t ? [t] : [], nth: 0, count: 1, inner })
+    writeFileSync(path.join(dir, 'index.html'), list(['<li>One</li>', '<li>Two <b>bold</b></li>']))
+    let r = await structure({ op: 'join', ...li('Two '), before: ['Two ', 'bold'], inner: 'Two <b>bold</b>' })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('  <ul>\n    <li>OneTwo <b>bold</b></li>\n  </ul>')
+    expect(r.region).toContain('<li>OneTwo <b>bold</b></li>')
+    writeFileSync(path.join(dir, 'index.html'), list(['<li>One\n      <ul>\n        <li>Deep</li>\n      </ul>\n    </li>', '<li>Two</li>']))
+    expect((await structure({ op: 'join', ...li('Two') })).status).toBe('written')
+    expect(src('index.html')).toContain('<li>DeepTwo</li>')
+    writeFileSync(path.join(dir, 'index.html'), list(['<li><br></li>', '<li>Two</li>']))
+    expect((await structure({ op: 'join', ...li('', '') })).status).toBe('written')
+    expect(src('index.html')).toContain('  <ul>\n    <li>Two</li>\n  </ul>')
+    writeFileSync(path.join(dir, 'index.html'), list(['<li>One</li>', '<li>Two</li>']))
+    expect((await structure({ op: 'join', ...li('One') })).status).toBe('error')
+    writeFileSync(path.join(dir, 'index.html'), list(['<li>One\n      <ul>\n        <template x-for="x in xs"><li x-text="x"></li></template>\n      </ul>\n    </li>', '<li>Two</li>']))
+    expect((await structure({ op: 'join', ...li('Two') })).status).toBe('error')
+})
+
+it('tells identical elements apart by their neighbours, and refuses when the neighbours prove nothing', async () => {
+    const page = (body) => writeFileSync(path.join(dir, 'index.html'), PAGE.replace('  <x-card></x-card>\n  <x-card></x-card>\n', body))
+    page('  <h2>Top</h2>\n  <p><br></p>\n  <p><br></p>\n  <p>End</p>\n')
+    const empty = { tag: 'p', match: {}, before: [], nth: 3, count: 5 }
+    let r = await structure({ op: 'delete', ...empty, near: { prev: 'p:', next: 'p:End', parent: 'body' } })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<h2>Top</h2>\n  <p><br></p>\n  <p>End</p>')
+    page('  <div>\n    <hr>\n  </div>\n  <section>\n    <hr>\n  </section>\n  <article x-markdown="post"></article>\n')
+    r = await structure({ op: 'delete', tag: 'hr', match: {}, before: [], nth: 2, count: 3, near: { prev: 'p:Hello', next: 'p:World', parent: 'div' } })
+    expect(r.status).toBe('error')
+    r = await structure({ op: 'delete', tag: 'hr', match: {}, before: [], nth: 2, count: 3, near: { prev: '', next: '', parent: 'div' } })
+    expect(r.status).toBe('error')
+})
+
+it('puts new utility classes in order of kind, leaving other classes where they are', async () => {
+    const r = await attr({ ...hero, classes: { add: ['shadow', 'text-sm', 'bg-red-500', 'md:flex', 'border', 'sr-only'], remove: [] } })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<section class="hero p-4 md:flex text-sm bg-red-500 border shadow sr-only">')
 })

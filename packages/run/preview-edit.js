@@ -208,7 +208,13 @@
     if (coding && el === coding.el) return Object.assign({}, coding.ident);
     var s = sig(el), same = [];
     document.querySelectorAll(el.tagName).forEach(function (n) { if (sig(n) === s) same.push(n); });
-    return withScope({ page: location.pathname, tag: el.tagName.toLowerCase(), match: attrsOf(el), before: texts(el), nth: same.indexOf(el), count: same.length }, el, same);
+    return withScope({ page: location.pathname, tag: el.tagName.toLowerCase(), match: attrsOf(el), before: texts(el), nth: same.indexOf(el), count: same.length, near: nearOf(el) }, el, same);
+  }
+  // What sits around an element, so the server can tell identical ones apart.
+  function nearOf(el) {
+    var k = function (n) { return n ? n.tagName.toLowerCase() + ':' + n.textContent.replace(/\s+/g, '').slice(0, 200) : ''; };
+    var sib = function (n, d) { do n = d > 0 ? n.nextElementSibling : n.previousElementSibling; while (n && n.hasAttribute('data-preview-edit-ui')); return n; };
+    return { prev: k(sib(el, -1)), next: k(sib(el, 1)), parent: el.parentElement ? el.parentElement.tagName.toLowerCase() : '' };
   }
   // Which file the element is written in (its component, or the page), and its place among look-alikes there.
   function ownerRoot(n) { for (var p = n; p && p !== document.body; p = p.parentElement) if (p._manifestComponent) return p; return null; }
@@ -639,7 +645,10 @@
     var pathOf = function (n) { var p = []; for (; n !== outer; n = n.parentElement) p.unshift(Array.prototype.indexOf.call(n.parentElement.children, n)); return p; };
     var at = function (n, p) { for (var i = 0; n && i < p.length; i++) n = n.children[p[i]]; return n; };
     var i = Array.prototype.indexOf.call(list.children, el), pick;
-    if (op === 'indent') { var pp = pathOf(prev); pick = function (ns) { var pv = at(ns[0], pp), sub = pv && pv.lastElementChild; return sub && /^(UL|OL)$/.test(sub.tagName) ? sub.lastElementChild : null; }; }
+    if (op === 'join') {
+      if (prev) { var tg = prev; for (;;) { var lc = tg.lastElementChild; if (lc && /^(UL|OL)$/.test(lc.tagName) && lc.lastElementChild) tg = lc.lastElementChild; else break; } var tp = pathOf(tg), tt = tg.textContent; off = charAt(tg, tg, tg.childNodes.length) - (tt.length - tt.replace(/\s+$/, '').length); pick = function (ns) { return at(ns[0], tp); }; }
+      else { off = 0; pick = function (ns) { return ns[0] && ns[0].firstElementChild; }; }
+    } else if (op === 'indent') { var pp = pathOf(prev); pick = function (ns) { var pv = at(ns[0], pp), sub = pv && pv.lastElementChild; return sub && /^(UL|OL)$/.test(sub.tagName) ? sub.lastElementChild : null; }; }
     else if (list !== outer) { var lp = pathOf(list.parentElement); pick = function (ns) { var x = at(ns[0], lp); return x && x.nextElementSibling; }; }
     else pick = function (ns) { return ns[i ? 1 : 0]; };
     var a = end(), typed = a.el.innerHTML; a.el.innerHTML = a.html;
@@ -657,6 +666,18 @@
     holdKeys();
     if (!p || !p.then) { releaseKeys(false); back(); } else p.then(function (ok) { if (ok === false) { releaseKeys(false); back(); } });
     return true;
+  }
+  // Backspace at an item's start: a nested item moves out a level; otherwise it joins the line above, or goes if it's empty.
+  function listBack() {
+    var el = active.el, list = el.parentElement, outer = outerList(el);
+    if (list !== outer) return listMove('outdent');
+    if (subLists(el).length) return true;
+    var items = Array.prototype.filter.call(list.children, function (n) { return n.tagName === 'LI'; }), empty = !el.textContent.trim() && !el.querySelector('[x-icon],img,svg');
+    if (items[0] === el) {
+      if (!empty) return true;
+      if (items.length === 1) { var a = end(); a.el.innerHTML = a.html; select(outer); structure('delete', outer); return true; }
+    }
+    return listMove('join');
   }
   // Keys typed while a split or move is saving go into the item that takes the caret next.
   var held = null, heldTimer = 0;
@@ -1184,7 +1205,7 @@
     '.ltabs:has(>[aria-selected=true])::before,.tabs:has(>[aria-selected=true])::before,.seg:has(>[aria-pressed=true])::before{content:"";position:absolute;z-index:-1;position-anchor:--sel;top:anchor(top);left:anchor(left);width:anchor-size(width);height:anchor-size(height);border-radius:6px;background:var(--sel);box-shadow:0 1px 2px rgba(0,0,0,.15);transition:all .15s ease-in-out}}' +
     '.trow.c .sw{position:relative;overflow:visible}.trow.c .sw:hover::after{content:"";position:absolute;top:-6px;right:-6px;width:14px;height:14px;border-radius:50%;box-shadow:0 0 0 1px var(--line),0 1px 2px rgba(0,0,0,.15);background:var(--bg) url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'%2318181b\' stroke-width=\'2.5\' stroke-linecap=\'round\' stroke-linejoin=\'round\'%3E%3Ccircle cx=\'12\' cy=\'12\' r=\'4\'/%3E%3Cpath d=\'M12 2v2M12 20v2m-7.07-17.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41\'/%3E%3C/svg%3E") center/9px no-repeat;pointer-events:none}.trow.c .sw[data-sc=dark]:hover::after{background-image:url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'%2318181b\' stroke-width=\'2.5\' stroke-linecap=\'round\' stroke-linejoin=\'round\'%3E%3Cpath d=\'M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z\'/%3E%3C/svg%3E")}:host([data-scheme=dark]) .trow.c .sw:hover::after{background-image:url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'%23fafafa\' stroke-width=\'2.5\' stroke-linecap=\'round\' stroke-linejoin=\'round\'%3E%3Ccircle cx=\'12\' cy=\'12\' r=\'4\'/%3E%3Cpath d=\'M12 2v2M12 20v2m-7.07-17.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41\'/%3E%3C/svg%3E")}:host([data-scheme=dark]) .trow.c .sw[data-sc=dark]:hover::after{background-image:url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'%23fafafa\' stroke-width=\'2.5\' stroke-linecap=\'round\' stroke-linejoin=\'round\'%3E%3Cpath d=\'M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z\'/%3E%3C/svg%3E")}' +
     ':host .layers,:host .layers[data-tab],:host([data-pin]) .layers[data-tab]{height:auto;max-height:min(70vh,640px)}:host .layers[data-tab=theme]{max-height:min(80vh,760px)}:host([data-pin=left]) .layers[data-tab],:host([data-pin=right]) .layers[data-tab]{max-height:calc(100vh - 32px)}.lproj,.lpages,.ltree,.ltheme{flex:0 1 auto}.lpages,.ltree{padding-bottom:48px}.ltheme .dlg{flex:0 1 auto}.ltheme .dlg .body{flex:0 1 auto}' +
-    '.fmenu .it code{margin-left:auto;padding-left:12px;font:11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mute)}.fmenu .it code~svg,.fmenu .it code~i{flex:none;width:14px;margin-left:8px}' +
+    '.fmenu:has(.it>code){width:max-content;min-width:210px;max-width:calc(100vw - 16px)}.fmenu .it:has(>code)>span{white-space:nowrap}.fmenu .it code{white-space:nowrap;margin-left:auto;padding-left:16px;font:11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mute)}.fmenu .it code~svg,.fmenu .it code~i{flex:none;width:14px;margin-left:8px}' +
     '.fmenu .iso{display:inline-flex;align-items:center;gap:6px;margin-left:auto;font-size:11px;color:var(--mute);text-transform:uppercase}.fmenu .iso i{display:inline-flex;width:14px}.fmenu{z-index:6;max-height:calc(100vh - 16px);overflow:auto;box-sizing:border-box}.fmenu h6{all:unset;display:block;padding:6px 8px 2px;font-size:11px;font-weight:600;color:var(--mute)}.fmenu .it.ck{justify-content:space-between}.fmenu .it.ck svg{color:var(--strong)}.fmenu .it[aria-disabled=true]{opacity:.45;cursor:default}.fmenu .it[aria-disabled=true]:hover{background:none}' +
     '.trow.f{grid-template-columns:22px 1fr minmax(0,150px) 22px}.trow.f .fdots{all:unset;display:flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:5px;color:var(--mute);cursor:pointer;opacity:0}.trow.f:hover .fdots,.trow.f .fdots.on,.trow.f .fdots:focus-visible{opacity:1}.trow.f .fdots:hover{background:var(--hover);color:var(--strong)}' +
     'button.trow.fnew{all:unset;box-sizing:border-box;display:grid;grid-template-columns:22px 1fr;align-items:center;gap:10px;width:100%;padding:4px 0;margin-top:2px;border-radius:6px;color:var(--mute);cursor:pointer}button.trow.fnew:hover{color:var(--strong)}button.trow.fnew .fpv{display:flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px;box-shadow:inset 0 0 0 1px var(--line)}button.trow.fnew span{color:inherit}button.trow.fnew:focus-visible{outline:2px solid var(--mute)}' +
@@ -1504,7 +1525,7 @@
       '<div class="head">' + favicon() + '<strong class="pname" title="' + esc(p.name || 'Manifest') + '">' + esc(p.name || 'Manifest') + '</strong>' + (p.plan ? '<span class="plan ' + p.plan + '">' + (p.plan === 'pro' ? 'Pro' : 'Free') + '</span>' : '') + '<span class="grow"></span>' +
       '</div>' +
       (p.plan === 'free' && p.project ? '<a class="row up" role="menuitem" href="' + esc(dashLink()) + '" target="_blank" rel="noopener"><span class="upt"><span><strong>Upgrade to Pro</strong><small>Remove the badge, add your team, keep analytics for all time, and more.</small></span></span>' + svg('open', 14) + '</a><div class="foot">' : '<div>') +
-      '<a class="row" role="menuitem" href="' + esc(dashLink()) + '" target="_blank" rel="noopener" data-tip="' + (p.project ? 'Publishing, domains, analytics, team and billing for this project' : 'Your Manifest projects: publishing, domains, analytics, team and billing') + '"><span>' + 'Open project dashboard' + '</span>' + svg('open', 14) + '</a>' +
+      '<a class="row" role="menuitem" href="' + esc(dashLink()) + '" target="_blank" rel="noopener" data-tip="' + (p.project ? 'Publishing, domains, analytics, team, and billing for this project' : 'Your Manifest projects: publishing, domains, analytics, team, and billing') + '"><span>' + 'Open project dashboard' + '</span>' + svg('open', 14) + '</a>' +
       '<button class="row" role="menuitem" data-act="reveal"><span>Open project folder</span></button>' + '</div>' +
       (p.staging || p.live ? '<div class="foot">' + (p.staging ? url(p.staging, 'Staging') : '') + (p.live ? url(p.live, 'Live') : '') + '</div>' : '') +
       '<div class="foot"><h4 class="ed">Editor settings</h4>' + check('start', store('startInEdit'), 'Start in edit mode') + check('classnames', store('classNames'), 'Show class names in styles') +
@@ -1550,14 +1571,14 @@
     var key = function (keys, label) { return '<div class="row"><span>' + label + '</span><span>' + keys.map(function (k) { return '<kbd>' + k + '</kbd>'; }).join('') + '</span></div>'; };
     return '<div class="dlg"><div class="head">' + LOGO + '<strong id="help-title">Help and shortcuts</strong><span class="grow"></span>' +
       '<button data-act="close" aria-label="Close" title="Close (Esc)">' + svg('close', 15) + '</button></div><div class="body">' +
-      '<h4>Editing</h4><p>Edit mode lets you make by hand the same changes your AI makes for you in chat: text, images, links, styles, layout, components, pages and the theme. Click anything on the page to select and edit it. For work beyond the page, like adding a backend, project settings or inviting team members, ask in chat.</p>' +
+      '<h4>Editing</h4><p>Edit mode lets you make by hand the same changes your AI makes for you in chat, including text, images, links, styles, layout, components, and the theme. Click anything on the page to select and edit it. For work beyond the page, like adding new pages or a backend, changing project settings, or inviting team members, ask in chat.</p>' +
       '<p>Every change saves straight to your project\'s files. Undo and redo cover the changes you make here in this session, not the ones your AI makes, so ask it to reverse those. Nothing goes online until you publish.</p>' +
       '<hr><h4>Publishing</h4><ul>' +
       '<li><strong>Staging</strong> is a private address for checking changes.</li>' +
       '<li><strong>Live</strong> is the site everyone sees, at a free address or your own domain.</li></ul>' +
       '<p>Ask in chat to publish to staging or take it live. You can also request a project be packaged and made available as a web or native app.</p><hr>' +
       '<h4>Shortcuts</h4><div class="keys">' +
-      key(['Tap ' + OPT], 'Switch between preview and edit') + key([OPT + ' click'], 'Use the page while editing') +
+      key(['Tap ' + OPT], 'Switch between preview and edit') + key([OPT + ' click'], 'Use the page while editing') + key([(MAC ? '⌘' : 'Ctrl') + ' click'], 'Select and open styles') +
       key([RET], 'Edit text, or select inside') + key(['Esc'], 'Select parent') +
       key([MOD + 'C', MOD + 'X', MOD + 'V'], 'Copy, cut, paste after') + key([MOD + 'D'], 'Duplicate') + key([MAC ? '⌫' : 'Delete'], 'Delete') +
       key([MOD + 'B', MOD + 'I', MOD + 'U', MOD + 'K'], 'Bold, italic, underline, link') + key([MOD + 'Z', MOD + SHIFT + 'Z'], 'Undo, redo (or ' + ALT + 'Z)') + key([LAYERS_KEY], 'Show or hide layers') + key([THEME_KEY], 'Edit theme') + key([OPTIONS_KEY], 'Options') + key([PAGES_KEY], 'Pages') + key([HIDE_KEY], 'Hide or show the bar') + '</div>' +
@@ -1861,7 +1882,7 @@
   // Structural edits change the files, then the page reloads (undo history and the mode survive it).
   function structure(op, el, extra, local) {
     el = el || sel; if (!el) return;
-    if (isPage(el) && !(op === 'insert' && extra && extra.where === 'inside')) { toast('The page itself can\'t be copied, moved or deleted. Select an element on it first.'); return; }
+    if (isPage(el) && !(op === 'insert' && extra && extra.where === 'inside')) { toast('The page itself can\'t be copied, moved, or deleted. Select an element on it first.'); return; }
     if (lockedRoot(el) && op !== 'copy') { toast('This is locked. Unlock it to change it.'); return; }
     if (active) commit();
     if (popState) savePop();
@@ -1954,7 +1975,7 @@
       go(); domUndo[res.undo] = { back: undo, fwd: function () { go(); unsel(); } };
       return { nodes: nodes, para: para };
     }
-    if (op === 'indent' || op === 'outdent') {
+    if (op === 'indent' || op === 'outdent' || op === 'join') {
       if (res.component || res.region == null || !extra.outer) return false;
       var old = extra.outer, rt = document.createElement('template'); rt.innerHTML = res.region;
       var made = Array.prototype.slice.call(rt.content.childNodes), elsOnly = made.filter(function (x) { return x.nodeType === 1; });
@@ -2163,8 +2184,14 @@
   }
   // A list is one block: its items are added with Return, so no + inside it.
   function listFree(g) { if (!g) return null; var li = g.el.closest('li'); return li && textItem(li) || g.where === 'inside' && /^(UL|OL)$/.test(g.el.tagName) && textItem(g.el.firstElementChild) ? null : g; }
+  // A text list is one block until it's selected: then its items are picked and typed in one by one.
+  function listOf(el) { var li = el && el.closest && el.closest('li'); return li && textItem(li) ? outerList(li) : null; }
+  function listUnit(el) {
+    var o = listOf(el); if (!o || lockedRoot(el)) return el;
+    return (sel && (sel === o || o.contains(sel))) || (active && o.contains(active.el)) ? el : o;
+  }
   // A list of text, not one used for navigation or cards.
-  function textItem(li) { return !!li && proseItem(li) && !li.querySelector('div,section,article,header,footer,aside,nav,h1,h2,h3,h4,h5,h6,p,figure,img,picture,video,form,table,button'); }
+  function textItem(li) { return !!li && proseItem(li) && !li.querySelector('div,section,article,header,footer,aside,nav,h1,h2,h3,h4,h5,h6,p,figure,img,picture,video,form,table,button,input,select,textarea'); }
   function showGap(g) {
     if (g && gap && g.el === gap.el && g.where === gap.where && g.x === gap.x && g.y === gap.y && g.line === gap.line && g.lo === gap.lo && g.hi === gap.hi) return;
     if (!g && !gap) return;
@@ -2456,7 +2483,7 @@
     ['decoration', 'Underline', 'Underline', function (el) { return isText(el) || el.tagName === 'A'; }, function (el, on) { return has(on, /^(underline|overline|line-through)$/) ? null : 'underline'; }],
     ['placeholder', 'Placeholder text', 'Placeholder', function (el) { return /^(INPUT|TEXTAREA)$/.test(el.tagName); }],
     ['caret', 'Typing cursor', 'Cursor', function (el) { return FIELD(el) || el.isContentEditable; }],
-    ['accent', 'Checkbox, radio and slider', 'Controls', function (el) { return el.tagName === 'INPUT' && /^(checkbox|radio|range)$/.test(el.type) || !!el.querySelector('input[type=checkbox],input[type=radio],input[type=range],progress'); }],
+    ['accent', 'Checkbox, radio, and slider', 'Controls', function (el) { return el.tagName === 'INPUT' && /^(checkbox|radio|range)$/.test(el.type) || !!el.querySelector('input[type=checkbox],input[type=radio],input[type=range],progress'); }],
     ['fill', 'Icon fill', 'Fill', function (el) { return el.tagName.toLowerCase() === 'svg' || !!el.querySelector('svg'); }],
     ['stroke', 'Icon outline', 'Outline', function (el) { return el.tagName.toLowerCase() === 'svg' || !!el.querySelector('svg'); }],
     ['from', 'Gradient start', 'Gradient', 0, function (el, on) { return has(on, /^bg-(linear|radial|conic|gradient)-/) ? null : 'bg-linear-to-r'; }],
@@ -2578,9 +2605,9 @@
       shown.src = shown.alt = shown.srcset = 1;
       html += dropZone('pop-choose', 'Click to replace ' + noun, k === 'image') +
         '<input type="file" name="file" accept="' + MEDIA[k] + '" hidden>' +
+        field('src', 'Or use a web address', st.file ? st.ident.match.src || '' : a.src, ' placeholder="https://"', 'A full web address, or a file in this project like /assets/photo.jpg') +
         '<div class="fld up"><span>Save new ' + (k === 'image' ? 'images' : k === 'video' ? 'videos' : 'audio files') + ' to</span><input type="hidden" name="folder">' + pickBtn('folder', '…', 'Folder', true) + '</div>' +
         '<label class="fld nf" hidden><span>New folder</span><input type="text" name="newfolder" placeholder="assets/' + (k === 'image' ? 'images' : k === 'video' ? 'videos' : 'audio') + '" spellcheck="false" autocomplete="off"></label>' +
-        field('src', 'Address', st.file ? st.ident.match.src || '' : a.src) +
         (k === 'image' ? field('alt', 'Description', a.alt, null, 'Read aloud by screen readers and used by search engines') : '');
     }
     if (k === 'frame') {
@@ -3034,7 +3061,7 @@
     M.loadPlugin('colorpicker').then(function () {
       if (!cp) {
         cp = document.createElement('div'); cp.setAttribute('data-preview-edit-ui', ''); cp.setAttribute('x-data', '{ c: \'\' }');
-        cp.innerHTML = '<button type="button" x-colorpicker.swatch x-model="c" aria-label="Pick a colour"></button>';
+        cp.innerHTML = '<button type="button" x-colorpicker.swatch="[\'solid\',\'library\']" x-model="c" aria-label="Pick a colour"></button>';
         document.body.appendChild(cp); A.initTree(cp);
         var first = true;
         A.effect(function () { var v = A.$data(cp).c; if (first) { first = false; return; } if (cpFor && v) cpPicked(v); });
@@ -3640,7 +3667,7 @@
         if (!lines(active.el) || !document.execCommand('insertLineBreak')) commit();
       }
       else if (e.key === 'Tab' && proseItem(active.el) && lines(active.el)) { e.preventDefault(); e.stopPropagation(); listMove(e.shiftKey ? 'outdent' : 'indent'); }
-      else if (e.key === 'Backspace' && !e.metaKey && !e.ctrlKey && !e.altKey && proseItem(active.el) && lines(active.el) && caretAt() && charAt(active.el, caretAt().startContainer, caretAt().startOffset) === 0) { e.preventDefault(); e.stopPropagation(); listMove('outdent'); }
+      else if (e.key === 'Backspace' && !e.metaKey && !e.ctrlKey && !e.altKey && proseItem(active.el) && lines(active.el) && caretAt() && charAt(active.el, caretAt().startContainer, caretAt().startOffset) === 0) { e.preventDefault(); e.stopPropagation(); listBack(); }
       else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && fmenu.hidden) { if (arrowHop(e.key === 'ArrowDown' ? 1 : -1)) { e.preventDefault(); e.stopPropagation(); } }
       else if (e.key === 'Tab') {
         e.preventDefault(); e.stopPropagation();
@@ -3697,8 +3724,12 @@
     e.preventDefault(); e.stopPropagation();
     // A click selects; clicking the selected element again edits its text, or opens an image's settings.
     var el = pickAt(e.target); if (!el) { if (e.target === document.body || e.target === document.documentElement) select(isPage(sel) ? null : document.body); else select(null); return; }
+    if (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) { var deep = el; select(deep); openPanel(deep, null, 'styles'); return; }
+    var unit = listUnit(el), inside = unit === el && listOf(el);
+    el = unit;
     var leaf = !lockedRoot(el) && leafAt(e.target), x = e.clientX, y = e.clientY, run;
-    if (leaf && (el === sel ? leaf === sel || leaf.contains(sel) : sel === leaf && sel.contains(el) && !el.closest('a'))) run = function () { begin(leaf, x, y); };
+    if (leaf && inside && leaf.tagName === 'LI' && sel && inside.contains(sel) && !e.target.closest('a,input,select,textarea,button,svg,[x-icon]')) run = function () { begin(leaf, x, y); };
+    else if (leaf && (el === sel ? leaf === sel || leaf.contains(sel) : sel === leaf && sel.contains(el) && !el.closest('a'))) run = function () { begin(leaf, x, y); };
     else if (el === sel && e.detail > 1 && kindOf(el) === 'image' && !lockedRoot(el)) run = function () { openPanel(el, null, 'settings'); };
     else if (el === sel && codeBlock(el) === el) run = function () { beginCode(el); };
     else run = function () { select(el); };
@@ -3737,12 +3768,12 @@
     if (press && !drag && Math.hypot(e.clientX - press.x, e.clientY - press.y) > (press.el === sel ? 5 : 10)) startDrag(press.el);
     if (drag) { setHover(null); showDrop(dropAt(e.clientX, e.clientY)); return; }
     if (e.target !== host) { if (editing(e)) queueGap(e); else dropGap(); }
-    setHover(editing(e) && !mine(e.target) && !(active && active.el.contains(e.target)) ? pickAt(e.target) : null);
+    setHover(editing(e) && !mine(e.target) && !(active && active.el.contains(e.target)) ? listUnit(pickAt(e.target)) : null);
   }, true);
   document.documentElement.addEventListener('mouseleave', function () { setHover(null); dropGap(); });
   document.addEventListener('contextmenu', function (e) {
     if (mine(e.target) || !editing(e) || (active && active.el.contains(e.target))) return;
-    var el = pickAt(e.target) || (e.target === document.body || e.target === document.documentElement ? document.body : null); if (!el) return;
+    var el = listUnit(pickAt(e.target)) || (e.target === document.body || e.target === document.documentElement ? document.body : null); if (!el) return;
     e.preventDefault(); e.stopPropagation();
     if (active) commit();
     if (!panel.hidden) closePanel();

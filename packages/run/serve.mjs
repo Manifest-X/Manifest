@@ -1864,6 +1864,44 @@ function pickScoped(found, p) {
   const mine = found.filter(m => p.scope ? m.file !== pf && basename(m.file, '.html') === p.scope : m.file === pf);
   return mine.length && mine.length === p.scount && mine[p.snth] ? mine[p.snth] : null;
 }
+// New utilities go in a fixed order of kinds (layout, text, backgrounds, borders, effects) among the utilities already there; other classes and what's written stay put.
+const CLASS_GROUPS = [
+  /^(container|block|inline|inline-block|inline-flex|inline-grid|flex|grid|contents|flow-root|table(-.+)?|hidden|static|fixed|absolute|relative|sticky|isolate|isolation-auto|visible|invisible|collapse|col|row|center|(float|clear|box|overflow|overscroll|object|inset|flex|grow|shrink|basis|order|grid|col|row|gap|justify|items|content|self|place|w|h|min-w|min-h|max-w|max-h|size|aspect|columns)(-.+)?|-?(top|right|bottom|left|start|end|z|p[xytrblse]?|m[xytrblse]?|space-[xy])-.+)$/,
+  /^((text|font|leading|tracking|line-clamp|decoration|underline-offset|whitespace|break|wrap|hyphens|align|list|indent|placeholder|caret)-.+|prose.*|selection.*|uppercase|lowercase|capitalize|normal-case|italic|not-italic|underline|overline|line-through|no-underline|truncate|antialiased|subpixel-antialiased)$/,
+  /^(bg|from|via|to)-.+$/,
+  /^(border|rounded|outline|ring|divide)(-.+)?$/,
+  /^((shadow|inset-shadow|drop-shadow|blur|backdrop|transition|transform|perspective)(-.+)?|(opacity|brightness|contrast|grayscale|hue-rotate|invert|saturate|sepia|mix-blend|bg-blend|duration|ease|delay|animate|origin)-.+|-?(scale|rotate|translate|skew)-.+)$/
+];
+function classGroup(c) {
+  let b = c.replace(/^!/, ''); for (let m; (m = b.match(/^(?:[^\[:]|\[[^\]]*\])+?:/)); ) b = b.slice(m[0].length);
+  b = b.replace(/^!/, '').replace(/^-/, '').replace(/^inset-shadow/, 'shadow');
+  const i = CLASS_GROUPS.findIndex(re => re.test(b)); return i < 0 ? CLASS_GROUPS.length : i;
+}
+function placeClasses(have, add) {
+  const out = have.slice();
+  const other = CLASS_GROUPS.length;
+  for (const c of add) {
+    const g = classGroup(c), known = out.map((x, i) => [classGroup(x), i]).filter(x => x[0] < other);
+    if (g === other || !known.length) { out.push(c); continue; }
+    const before = known.filter(x => x[0] <= g).pop(), after = known.find(x => x[0] > g);
+    out.splice(before ? before[1] + 1 : after ? after[1] : out.length, 0, c);
+  }
+  return out;
+}
+// Of identical look-alikes, the one whose neighbours and parent show what the clicked element's do.
+function nearKey(html, n) { return n ? n.name + ':' + textRuns(html, n).map(r => decodeEntities(html.slice(r.start, r.end))).join('').replace(/\s+/g, '').slice(0, 200) : ''; }
+function byNeighbours(found, p) {
+  const c = p.near; if (!c || typeof c !== 'object' || !['prev', 'next', 'parent'].every(k => typeof c[k] === 'string')) return null;
+  const score = (m) => {
+    if (!m.n) return -1;
+    const sib = (m.n.parent ? m.n.parent.children : []).filter(k => !k.implied), i = sib.indexOf(m.n);
+    return nearKey(m.html, sib[i - 1]) === c.prev && nearKey(m.html, sib[i + 1]) === c.next && !!m.n.parent && m.n.parent.name === c.parent ? 1 : 0;
+  };
+  // Both neighbours and the parent must agree, and they must say something: empty edges alone prove nothing.
+  if (!c.prev && !c.next) return null;
+  const top = found.filter(m => score(m));
+  return top.length === 1 ? top[0] : null;
+}
 // Source elements in the page or a component file whose text runs match the clicked element's.
 function structuralMatch(p, manifest) {
   const want = runKey(p.before), matches = [];
@@ -1875,14 +1913,14 @@ function structuralMatch(p, manifest) {
       const runs = textRuns(html, n);
       if (runs.length !== p.before.length) continue;
       const texts = runs.map(r => decodeEntities(html.slice(r.start, r.end).replace(/\r\n?/g, '\n')));
-      if (runKey(texts) === want) matches.push({ file, html, runs });
+      if (runKey(texts) === want) matches.push({ file, html, runs, n });
     }
   }
   if (!matches.length) return null;
   if (matches.length === 1) return { match: matches[0] };
   const scoped = pickScoped(matches, p); if (scoped) return { match: scoped };
   const oneFile = matches.every(x => x.file === matches[0].file);
-  if (!oneFile || matches.length !== p.count || !Number.isInteger(p.nth) || !matches[p.nth]) return { error: `This text appears ${matches.length} times in the source, so it can't be told apart. Ask your AI to make this change.` };
+  if (!oneFile || matches.length !== p.count || !Number.isInteger(p.nth) || !matches[p.nth]) { const near = byNeighbours(matches, p); if (near) return { match: near }; return { error: `This text appears ${matches.length} times in the source, so it can't be told apart. Ask your AI to make this change.` }; }
   return { match: matches[p.nth] };
 }
 // Elements whose content is code or raw text, never page copy.
@@ -2072,6 +2110,7 @@ function findElement(p, manifest) {
   if (found.length === 1) return { match: found[0] };
   const scoped = pickScoped(found, p); if (scoped) return { match: scoped };
   if (found.every(m => m.file === found[0].file) && found.length === p.count && Number.isInteger(p.nth) && found[p.nth]) return { match: found[p.nth] };
+  const near = byNeighbours(found, p); if (near) return { match: near };
   return { error: `This element appears ${found.length} times in the source, so it can't be told apart. Ask your AI to make this change.` };
 }
 // Forms an attribute value takes in a file, for values filled in from markdown or data.
@@ -2122,7 +2161,7 @@ function writeAttrEdit(p, manifest) {
     const have = (attrOf(open, 'class') || '').split(/\s+/).filter(Boolean), drop = p.classes.remove || [];
     const missing = drop.filter(c => !have.includes(c));
     if (missing.length) return { status: 'error', reason: `The ${missing.join(', ')} style is added by the page's logic, not written on the element, so it can't be removed here.` };
-    const next = have.filter(c => !drop.includes(c)).concat((p.classes.add || []).filter((c, i, a) => !have.includes(c) && a.indexOf(c) === i));
+    const next = placeClasses(have.filter(c => !drop.includes(c)), (p.classes.add || []).filter((c, i, a) => !have.includes(c) && a.indexOf(c) === i));
     open = setAttr(open, 'class', next.length ? next.join(' ') : null);
   }
   const rel = relKey(relative(root, m.file));
@@ -2149,7 +2188,7 @@ function writeEveryCopy(p, manifest, found) {
     const drop = p.classes.remove || [], add = (p.classes.add || []).filter((c, i, a) => a.indexOf(c) === i && !theirs.includes(c));
     const missing = drop.filter(c => !mine.includes(c) && !theirs.includes(c));
     if (missing.length) return { status: 'error', reason: m ? `The ${missing.join(', ')} style is added by the page's logic, not written on the element, so it can't be removed here.` : found.error };
-    const keepMine = mine.filter(c => !drop.includes(c) && !add.includes(c)), nextBase = theirs.filter(c => !drop.includes(c)).concat(add);
+    const keepMine = mine.filter(c => !drop.includes(c) && !add.includes(c)), nextBase = placeClasses(theirs.filter(c => !drop.includes(c)), add);
     if (keepMine.length !== mine.length) own = setAttr(own, 'class', keepMine.length ? keepMine.join(' ') : null);
     if (nextBase.length !== theirs.length || add.length) base = setAttr(base, 'class', nextBase.length ? nextBase.join(' ') : null);
   }
@@ -2178,7 +2217,7 @@ function writeInstanceAttr(p, manifest) {
     const have = (attrOf(open, 'class') || '').split(/\s+/).filter(Boolean), drop = p.classes.remove || [];
     const missing = drop.filter(c => !have.includes(c));
     if (missing.length) return { status: 'error', reason: `The ${missing.join(', ')} style comes from the component. Choose Every copy to remove it from all of them.` };
-    const next = have.filter(c => !drop.includes(c)).concat((p.classes.add || []).filter((c, i, a) => !have.includes(c) && a.indexOf(c) === i));
+    const next = placeClasses(have.filter(c => !drop.includes(c)), (p.classes.add || []).filter((c, i, a) => !have.includes(c) && a.indexOf(c) === i));
     open = setAttr(open, 'class', next.length ? next.join(' ') : null);
   }
   const rel = relKey(relative(root, m.file));
@@ -2569,7 +2608,7 @@ function pagesEdit(p, manifest) {
   const taken = (r) => pages.some(x => x !== pg && x.route.toLowerCase() === r.toLowerCase());
   const save = (files, extra) => { const id = snapshot(files); writeAll(files); return { status: 'written', file: refs[0].file, undo: id, ...extra }; };
   if (p.op === 'rename' || p.op === 'duplicate') {
-    const to = cleanToken(p.to); if (!to) return { status: 'error', reason: 'Use letters, numbers and dashes for the address, like about or blog/first-post.' };
+    const to = cleanToken(p.to); if (!to) return { status: 'error', reason: 'Use letters, numbers, and dashes for the address, like about or blog/first-post.' };
     const route = to === '/' ? '/' : '/' + to; if (route === from && p.op === 'rename') return { status: 'noop', file: refs[0].file };
     if (taken(route) || route === from) return { status: 'error', reason: `Another page already uses ${route}.` };
     if (p.op === 'duplicate') {
@@ -2771,7 +2810,7 @@ function cleanInner(markup) {
     TAG.lastIndex = lt; const m = TAG.exec(markup);
     if (!m) return { why: 'malformed edit' };
     const name = m[2];
-    if (!INLINE_FORMAT.has(name)) return { why: 'Only bold, italic, links and other text formatting can be saved here.' };
+    if (!INLINE_FORMAT.has(name)) return { why: 'Only bold, italic, links, and other text formatting can be saved here.' };
     if (m[1]) {
       if (m[3] || open.pop() !== name) return { why: 'malformed edit' };
       out += '</' + name + '>';
@@ -2805,7 +2844,7 @@ function structureEdit(p, manifest) {
   if (p.op === 'paste' && !clips.has(p.clip)) return { status: 'error', reason: 'Nothing to paste. Copy or cut an element first.' };
   const bad = malformedAttr(p, false); if (bad) return { status: 'error', reason: bad };
   const found = p.instance ? findInstanceTag(p, manifest) : findElement(p, manifest);
-  if (!found) return { status: 'error', reason: 'This isn\'t written in the page\'s files (it comes from data, markdown or a script), so it can\'t be changed here. Ask your AI to change it.' };
+  if (!found) return { status: 'error', reason: 'This isn\'t written in the page\'s files (it comes from data, markdown, or a script), so it can\'t be changed here. Ask your AI to change it.' };
   if (found.error) return { status: 'error', reason: found.error };
   const { file, html, n } = found.match, rel = relKey(relative(root, file));
   // The page itself only takes new elements inside it.
@@ -2887,12 +2926,12 @@ function structureEdit(p, manifest) {
       if (b.tag === 'ul' || b.tag === 'ol') {
         if (!LIST_HOST.has(n.name) || !Array.isArray(b.items) || !b.items.length || b.items.length > 50) return { status: 'error', reason: 'malformed edit' };
         const why = placeRefusal(inside ? n : n.parent, b.tag); if (why) return { status: 'error', reason: why };
-        const items = b.items.map(clean); if (items.some(x => x == null)) return { status: 'error', reason: 'Only bold, italic, links and other text formatting can be saved here.' };
+        const items = b.items.map(clean); if (items.some(x => x == null)) return { status: 'error', reason: 'Only bold, italic, links, and other text formatting can be saved here.' };
         if (b.start != null && (b.tag !== 'ol' || !Number.isInteger(b.start) || b.start < 2 || b.start > 9999)) return { status: 'error', reason: 'malformed edit' };
         if (b.type != null && (b.tag !== 'ol' || !/^[aAiI]$/.test(b.type))) return { status: 'error', reason: 'malformed edit' };
         parts.push('<' + b.tag + (b.type ? ' type="' + b.type + '"' : '') + (b.start ? ' start="' + b.start + '"' : '') + '>\n' + items.map(x => unit + keep('li') + x + '</li>').join('\n') + '\n</' + b.tag + '>');
       } else if (b.tag === (inside ? 'p' : n.name)) {
-        const x = clean(b.inner); if (x == null) return { status: 'error', reason: 'Only bold, italic, links and other text formatting can be saved here.' };
+        const x = clean(b.inner); if (x == null) return { status: 'error', reason: 'Only bold, italic, links, and other text formatting can be saved here.' };
         parts.push(keep(b.tag) + x + '</' + b.tag + '>');
       } else return { status: 'error', reason: 'malformed edit' };
     }
@@ -2922,13 +2961,13 @@ function structureEdit(p, manifest) {
   }
   // A list item nested under the one before it (indent), or moved out a level (outdent). Out of the top level it becomes a paragraph, splitting the list.
   // Typed words come along as `inner`; the reply carries the outermost list's new markup so the page can show it.
-  if (p.op === 'indent' || p.op === 'outdent') {
+  if (p.op === 'indent' || p.op === 'outdent' || p.op === 'join') {
     const no = { status: 'error', reason: 'This list can\'t be rearranged here. Ask your AI to change it.' }, bad = { status: 'error', reason: 'malformed edit' };
     const isList = (k) => k && (k.name === 'ul' || k.name === 'ol'), okText = (from, at) => !allElements(parseHTML(from, at.innerStart, ownEnd(from, at))).some(k => !k.implied && (!INLINE_FORMAT.has(k.name) || hasAttrNamed(openOf(from, k), (x) => DIRECTIVE(x) && !(x === 'x-icon' && /^(span|i)$/.test(k.name)))));
     if (p.instance || n.name !== 'li' || !isList(n.parent) || inTemplate(n) || inForeign(n) || inLoop(html, n) || hasAttrNamed(found.match.open, (x) => BOUND_TEXT.test(x) || DIRECTIVE(x))) return no;
     let src = html, li = n;
     if (p.inner != null) {
-      const c = cleanInner(p.inner); if (c.why) return { status: 'error', reason: c.why === 'malformed edit' ? c.why : 'Only bold, italic, links and other text formatting can be saved here.' };
+      const c = cleanInner(p.inner); if (c.why) return { status: 'error', reason: c.why === 'malformed edit' ? c.why : 'Only bold, italic, links, and other text formatting can be saved here.' };
       if (!okText(html, n)) return no;
       const stop = ownEnd(html, n), gap = stop < n.innerEnd ? html.slice(n.innerStart, stop).match(/\s*$/)[0] : '';
       src = html.slice(0, n.innerStart) + c.markup.trim() + gap + html.slice(stop);
@@ -2949,6 +2988,19 @@ function structureEdit(p, manifest) {
       if (isList(sub)) { if (hasAttrNamed(openOf(less, sub), DIRECTIVE)) return no; const pl = placement(less, sub, 'inside', item, from); if (!pl) return no; return done(less.slice(0, pl.start) + pl.text + less.slice(pl.end)); }
       let end = pv.innerEnd; while (end > pv.innerStart && /\s/.test(less[end - 1])) end--;
       return done(less.slice(0, end) + '\n' + pind + unit + '<' + list.name + '>\n' + pind + unit + unit + reindent(item, from, pind + unit + unit) + '\n' + pind + unit + '</' + list.name + '>\n' + pind + less.slice(pv.innerEnd));
+    }
+    // Backspace at an item's start: its words join the line above; an empty item just goes.
+    if (p.op === 'join') {
+      if (li.children.some(k => isList(k))) return no;
+      const body = src.slice(li.innerStart, li.innerEnd).trim(), empty = !body.replace(/<br\b[^>]*>|&nbsp;|&#160;|&#xa0;|\u00a0/gi, '').trim(), prev = own[i - 1];
+      if (!prev) return empty && own.length > 1 ? done(removeNode(src, li)) : no;
+      let tg = prev;
+      for (;;) { const last = tg.children.filter(k => !k.implied).pop(), kids = isList(last) ? last.children.filter(k => !k.implied && k.name === 'li') : []; if (isList(last) && !kids.length) return no; if (!kids.length) break; if (hasAttrNamed(openOf(src, last), DIRECTIVE)) return no; tg = kids[kids.length - 1]; }
+      if (tg.name !== 'li' || hasAttrNamed(openOf(src, tg), DIRECTIVE) || !okText(src, tg)) return no;
+      const less = removeNode(src, li);
+      let end = tg.innerEnd; while (end > tg.innerStart && /\s/.test(less[end - 1])) end--;
+      let start = end; const brs = less.slice(tg.innerStart, end).match(/(?:<br\b[^>]*>\s*)+$/); if (brs && !empty) start = end - brs[0].length;
+      return done(less.slice(0, start) + (empty ? '' : body.replace(/(?:<br\b[^>]*>\s*)+$/i, '')) + less.slice(end));
     }
     if (p.op !== 'outdent') return bad;
     const pli = list.parent;
@@ -3091,7 +3143,7 @@ function structureEdit(p, manifest) {
   }
   if (p.op === 'component') {
     const name = String(p.name || '').trim().toLowerCase();
-    if (!NEW_COMPONENT.test(name) || name.length > 40) return { status: 'error', reason: 'Use lowercase letters, numbers and dashes for the name, like feature-card.' };
+    if (!NEW_COMPONENT.test(name) || name.length > 40) return { status: 'error', reason: 'Use lowercase letters, numbers, and dashes for the name, like feature-card.' };
     if (p.instance || /^x-/.test(n.name)) return { status: 'error', reason: 'This is already a component.' };
     const target = join(root, 'components', name + '.html');
     if (existsSync(target) || componentFile(name, manifest)) return { status: 'error', reason: `There's already a component called ${name}.` };
@@ -3116,7 +3168,7 @@ const UPLOAD_EXT = new Set([...IMAGE_EXT, ...VIDEO_EXT, ...AUDIO_EXT]);
 const folderRefusal = (folder) => typeof folder !== 'string' || folder.length > 200 || !folder.split('/').every(s => /^[\w][\w .-]*$/.test(s) && !/[. ]$/.test(s) && s.toLowerCase() !== 'node_modules');
 function saveUpload(name, folder, data, manifest) {
   const ext = extname(String(name || '')).toLowerCase();
-  if (!UPLOAD_EXT.has(ext)) return { status: 'error', reason: 'Only images, videos and audio can be added here (like PNG, JPEG, SVG, MP4 or MP3).' };
+  if (!UPLOAD_EXT.has(ext)) return { status: 'error', reason: 'Only images, videos, and audio can be added here (like PNG, JPEG, SVG, MP4, or MP3).' };
   folder = String(folder || '').replace(/^\/+|\/+$/g, '');
   if (folderRefusal(folder)) return { status: 'error', reason: 'That folder name can\'t be used.' };
   const dir = join(root, folder);
@@ -4118,7 +4170,7 @@ const server = createServer((req, res) => {
       let payload; try { payload = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { return aiJson(res, 400, 'invalid_json', 'The request body is not valid JSON.'); }
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return aiJson(res, 400, 'invalid_body', 'The request body must be a JSON object.');
       const messages = aiMessages(payload.messages);
-      if (!messages) return aiJson(res, 400, 'invalid_messages', 'Messages must include a user turn and contain only text, base64 JPEG, PNG, GIF or WebP images, or PDFs.');
+      if (!messages) return aiJson(res, 400, 'invalid_messages', 'Messages must include a user turn and contain only text, base64 JPEG, PNG, GIF, or WebP images, or PDFs.');
       try { if (aiKey) await streamRealAi(res, { ...payload, messages }); else streamMockAi(res); }
       catch (e) { if (!res.headersSent) aiJson(res, 502, 'upstream_error', String(e && e.message || e)); else try { res.end(); } catch (_) {} }
     });
