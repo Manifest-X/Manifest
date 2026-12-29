@@ -125,8 +125,9 @@ async function load(opts = {}) {
     vm.createContext(ctx)
     const scripts = opts.realApi ? [SUBSCRIPTS[0], SUBSCRIPTS[1], API_SUBSCRIPT, ...SUBSCRIPTS.slice(2)] : SUBSCRIPTS
     for (const [name, src] of scripts) vm.runInContext(src, ctx, { filename: name })
-    for (let i = 0; i < 60 && !Alpine.store('data')?._ready; i++) await sleep(5)
-    await idb.idle() // a stall can pass the boot hydration cap
+    // A stall can pass the real boot cap; realCap keeps it
+    if (!opts.realCap) window.ManifestDataPersist.BOOT_HYDRATE_MAX_WAIT_MS = 20000
+    for (let i = 0; i < 600 && !Alpine.store('data')?._ready; i++) await sleep(5)
     const store = window.ManifestDataStore
     const main = window.ManifestDataMain
     const persist = window.ManifestDataPersist
@@ -211,7 +212,8 @@ describe('boot tier', () => {
     it('a late hydration is discarded once a fresh landing has happened', async () => {
         idb.seed(DB(), record('', 'chats', [...rows('c', 2), { $id: 'gone', name: 'late' }]))
         const release = idb.hold() // IndexedDB slower than the network and the boot cap
-        const { main, data, $x } = await load()
+        const { main, data, $x } = await load({ realCap: true })
+        expect(data()._ready).toBe(true) // the cap let boot go on
         expect(data().chats).toBeUndefined()
         await main.loadDataSource('chats')
         expect($x().chats.$stale).toBe(false)

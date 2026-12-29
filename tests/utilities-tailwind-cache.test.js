@@ -20,8 +20,8 @@ const CSS = '/*! tailwindcss v4.3.1 */ :root{--text-xs:0.75rem} .p-4{padding:1re
 const A = '@theme { --color-a: red; }'
 const B = '@theme { --color-b: blue; }'
 const wait = (ms) => new Promise(r => setTimeout(r, ms))
-const until = (check) => vi.waitFor(check, { timeout: budget(4000), interval: 5 })
-const saves = (state) => until(() => expect(state.saved).toBeTruthy())
+const until = (check, ms = 4000) => vi.waitFor(check, { timeout: budget(ms), interval: 5 })
+const saves = (state) => until(() => expect(state.saved).toBeTruthy(), 2000)
 const frame = () => new Promise(r => requestAnimationFrame(r))
 const block = (t) => `<style type="text/tailwindcss">${t}</style>`
 const idFor = (blocks) => 'id-' + blocks.length + '-' + blocks.join('|').length
