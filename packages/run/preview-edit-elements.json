@@ -215,6 +215,15 @@
 "holds": "none"
 },
 {
+"key": "li",
+"name": "List item",
+"group": "Text",
+"icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><path d=\"M9 12h11\"/><circle cx=\"4.5\" cy=\"12\" r=\"1\"/></g>",
+"markup": "<li>{{text}}</li>",
+"fill": "List item",
+"holds": "text"
+},
+{
 "key": "code",
 "name": "Code",
 "group": "Text",

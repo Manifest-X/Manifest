@@ -167,8 +167,8 @@ it('takes images, videos and audio as uploads, and nothing else', async () => {
     expect(mp4.status).toBe('ok')
     expect(existsSync(path.join(dir, 'assets/videos'))).toBe(true)
     expect((await upload('song.mp3', Buffer.from('fake audio'), 'assets/audio')).status).toBe('ok')
-    expect((await upload('tool.exe', Buffer.from('MZ'), 'assets')).reason).toMatch(/Only images, videos and audio/)
-    expect((await upload('page.html', Buffer.from('<b>'), 'assets')).reason).toMatch(/Only images, videos and audio/)
+    expect((await upload('tool.exe', Buffer.from('MZ'), 'assets')).reason).toMatch(/Only images, videos, and audio/)
+    expect((await upload('page.html', Buffer.from('<b>'), 'assets')).reason).toMatch(/Only images, videos, and audio/)
 })
 
 it('removes a font the bar added once nothing in the theme uses it', async () => {

@@ -22,7 +22,7 @@
   </nav>
 
   <!-- Page -->
-  <section class="col gap-3">
+  <section x-route="/" class="col gap-3">
     <small class="text-content-subtle">Source: index.html</small>
     <h1>Edit anything you can read</h1>
     <p>This paragraph has <b>bold words</b>, a <a href="https://manifestx.dev">link</a> and plain text around them.</p>
@@ -32,15 +32,26 @@
     </div>
   </section>
 
+  <!-- Lists -->
+  <section x-route="/" class="col gap-3">
+    <small class="text-content-subtle">Source: index.html (type "- " or "1. " at the start of a paragraph for a list; Tab nests an item)</small>
+    <ul>
+      <li>First point</li>
+      <li>Second point</li>
+      <li>Third point</li>
+    </ul>
+    <p>A paragraph to turn into a list.</p>
+  </section>
+
   <!-- Images and links -->
-  <section class="col gap-3">
+  <section x-route="/" class="col gap-3">
     <small class="text-content-subtle">Source: index.html (click an image or link to select it, or right-click it)</small>
     <img src="/assets/images/hero.svg" alt="A blue banner" class="rounded">
-    <p><a href="/about">About us</a> · <a href="https://manifestx.dev/docs" target="_blank">Manifest docs</a></p>
+    <p><a href="/about">About us</a> · <a href="/elements">Every element</a> · <a href="https://manifestx.dev/docs" target="_blank">Manifest docs</a></p>
   </section>
 
   <!-- Component -->
-  <section class="col gap-3">
+  <section x-route="/" class="col gap-3">
     <small class="text-content-subtle">Source: components/feature-card.html (used twice, so both change)</small>
     <div class="row gap-4">
       <x-feature-card></x-feature-card>
@@ -49,13 +60,13 @@
   </section>
 
   <!-- Markdown -->
-  <section class="col gap-3">
+  <section x-route="/" class="col gap-3">
     <small class="text-content-subtle">Source: content/about.md</small>
     <div x-markdown="'/content/about.md'"></div>
   </section>
 
   <!-- JSON -->
-  <section class="col gap-3">
+  <section x-route="/" class="col gap-3">
     <small class="text-content-subtle">Source: data/team.json (photos too)</small>
     <ul>
       <template x-for="person in $x.team" :key="person.id">
@@ -65,7 +76,7 @@
   </section>
 
   <!-- CSV -->
-  <section class="col gap-3">
+  <section x-route="/" class="col gap-3">
     <small class="text-content-subtle">Source: data/products.csv (prices are computed, so they can't be edited)</small>
     <table>
       <tbody>
@@ -77,13 +88,13 @@
   </section>
 
   <!-- YAML -->
-  <section class="col gap-3">
+  <section x-route="/" class="col gap-3">
     <small class="text-content-subtle">Source: data/site.yaml</small>
     <p x-text="$x.site.tagline">Placeholder the page replaces</p>
   </section>
 
   <!-- Translations -->
-  <section class="col gap-3">
+  <section x-route="/" class="col gap-3">
     <small class="text-content-subtle">Source: data/strings.csv (switch language, then edit)</small>
     <div class="row gap-2">
       <button @click="$locale.set('en')">English</button>
@@ -93,6 +104,142 @@
     <p x-text="$x.strings.intro"></p>
   </section>
 
+  <!-- Pages -->
+  <section x-route="about" class="col gap-3">
+    <small class="text-content-subtle">Page: /about (the About us link on the home page reaches it)</small>
+    <h2>About us</h2>
+    <p>This section is its own page.</p>
+  </section>
+  <section x-route="pricing" class="col gap-3">
+    <small class="text-content-subtle">Page: /pricing (no link reaches it)</small>
+    <h2>Pricing</h2>
+    <p>Nothing links to this page yet.</p>
+  </section>
+  <section x-route="elements" class="col gap-6">
+    <small class="text-content-subtle">Page: /elements (every element in the add menu, as it adds them)</small>
+    <h1>Every element</h1>
+
+    <!-- Containers -->
+    <h2>Containers</h2>
+    <small class="text-content-subtle">Row</small>
+    <div class="row gap-4"><p>Text</p><p>Text</p></div>
+    <small class="text-content-subtle">Column</small>
+    <div class="col gap-4"><p>Text</p><p>Text</p></div>
+    <small class="text-content-subtle">Grid</small>
+    <div class="grid grid-cols-2 gap-4"><p>Text</p><p>Text</p><p>Text</p><p>Text</p></div>
+    <small class="text-content-subtle">Table</small>
+    <table><thead><tr><th>Item</th><th>Quantity</th></tr></thead><tbody><tr><td>Item 1</td><td>1</td></tr><tr><td>Item 2</td><td>2</td></tr></tbody></table>
+    <small class="text-content-subtle">Box</small>
+    <div><p>Text</p></div>
+    <small class="text-content-subtle">Section</small>
+    <section><h2>Heading</h2><p>Text</p></section>
+    <small class="text-content-subtle">Article</small>
+    <article><h2>Heading</h2><p>Text</p></article>
+    <small class="text-content-subtle">Header</small>
+    <header><p>Text</p></header>
+    <small class="text-content-subtle">Footer</small>
+    <footer><p>Text</p></footer>
+
+    <!-- Text -->
+    <h2>Text</h2>
+    <small class="text-content-subtle">Heading 1</small>
+    <h1>Heading 1</h1>
+    <small class="text-content-subtle">Heading 2</small>
+    <h2>Heading 2</h2>
+    <small class="text-content-subtle">Heading 3</small>
+    <h3>Heading 3</h3>
+    <small class="text-content-subtle">Heading 4</small>
+    <h4>Heading 4</h4>
+    <small class="text-content-subtle">Heading 5</small>
+    <h5>Heading 5</h5>
+    <small class="text-content-subtle">Heading 6</small>
+    <h6>Heading 6</h6>
+    <small class="text-content-subtle">Paragraph</small>
+    <p>Paragraph</p>
+    <small class="text-content-subtle">Small text</small>
+    <small>Small text</small>
+    <small class="text-content-subtle">Caption</small>
+    <p class="caption">Caption</p>
+    <small class="text-content-subtle">Badge</small>
+    <span class="badge">Badge</span>
+    <small class="text-content-subtle">Quote</small>
+    <blockquote>Quote</blockquote>
+    <small class="text-content-subtle">Link</small>
+    <a href="/">Link</a>
+    <small class="text-content-subtle">Bulleted list</small>
+    <ul><li>List item</li></ul>
+    <small class="text-content-subtle">Numbered list</small>
+    <ol><li>List item</li></ol>
+    <small class="text-content-subtle">List item</small>
+    <ul><li>List item</li></ul>
+    <small class="text-content-subtle">Code</small>
+    <pre x-code="javascript">console.log("Hello");</pre>
+    <small class="text-content-subtle">Divider</small>
+    <hr>
+
+    <!-- Media -->
+    <h2>Media</h2>
+    <small class="text-content-subtle">Image</small>
+    <img src="/assets/images/hero.svg" alt="">
+    <small class="text-content-subtle">Icon</small>
+    <span x-icon="lucide:smile"></span>
+    <small class="text-content-subtle">SVG</small>
+    <div class="size-10" x-svg="'/assets/images/card.svg'"></div>
+    <small class="text-content-subtle">Avatar</small>
+    <div class="avatar">W</div>
+    <small class="text-content-subtle">Video</small>
+    <video controls></video>
+    <small class="text-content-subtle">Audio</small>
+    <audio controls></audio>
+    <small class="text-content-subtle">Embedded page</small>
+    <iframe title="Embedded page"></iframe>
+    <small class="text-content-subtle">Figure</small>
+    <figure><img src="/assets/images/hero.svg" alt=""><figcaption>Caption</figcaption></figure>
+    <small class="text-content-subtle">Chart</small>
+    <div x-chart="{ type: 'line', labels: ['Jan','Feb','Mar','Apr','May','Jun'], series: [{ name: 'Visitors', data: [30, 80, 45, 90, 60, 120] }], height: 200 }"></div>
+
+    <!-- Forms -->
+    <h2>Forms</h2>
+    <small class="text-content-subtle">Form</small>
+    <form><label>Label<input placeholder="Insert"></label><label>Label<input placeholder="Insert"></label><button type="submit" class="brand">Submit</button></form>
+    <small class="text-content-subtle">Button</small>
+    <button>Button</button>
+    <small class="text-content-subtle">Input</small>
+    <input placeholder="Type here">
+    <small class="text-content-subtle">Textarea</small>
+    <textarea placeholder="Type here"></textarea>
+    <small class="text-content-subtle">Select</small>
+    <select><option value="1">Option 1</option><option value="2">Option 2</option><option value="3">Option 3</option></select>
+    <small class="text-content-subtle">Checkboxes</small>
+    <fieldset><label><input type="checkbox">Option 1</label><label><input type="checkbox">Option 2</label><label><input type="checkbox">Option 3</label></fieldset>
+    <small class="text-content-subtle">Radios</small>
+    <fieldset><label><input type="radio" name="el-radio-1" checked>Option 1</label><label><input type="radio" name="el-radio-1">Option 2</label><label><input type="radio" name="el-radio-1">Option 3</label></fieldset>
+    <small class="text-content-subtle">Switch</small>
+    <input type="checkbox" role="switch">
+    <small class="text-content-subtle">Range</small>
+    <input type="range" min="0" max="100" value="50">
+    <small class="text-content-subtle">Combobox</small>
+    <input x-combobox.multiple.chips placeholder="Add emails">
+    <small class="text-content-subtle">Date picker</small>
+    <input x-date placeholder="Select a date">
+    <small class="text-content-subtle">Colour picker</small>
+    <button x-colorpicker.swatch aria-label="Choose color"></button>
+    <small class="text-content-subtle">Label</small>
+    <label>Label</label>
+
+    <!-- Menus -->
+    <h2>Menus</h2>
+    <small class="text-content-subtle">Accordion</small>
+    <details><summary>Accordion Item</summary><p>Accordion content</p></details>
+    <small class="text-content-subtle">Dialog</small>
+    <div><button popovertarget="el-dialog-1">Open Dialog</button><dialog popover id="el-dialog-1"><header><span class="h3">Title</span><button popovertarget="el-dialog-1" aria-label="Close" x-icon="lucide:x"></button></header><main><p>Content</p></main><footer><button popovertarget="el-dialog-1">Close</button></footer></dialog></div>
+    <small class="text-content-subtle">Dropdown</small>
+    <div><button x-dropdown="el-dropdown-1">Open Menu</button><menu popover id="el-dropdown-1"><li>Item 1</li><li>Item 2</li><li>Item 3</li></menu></div>
+    <small class="text-content-subtle">Sidebar</small>
+    <div><button popovertarget="el-sidebar-1">Open Sidebar</button><nav popover id="el-sidebar-1" class="col gap-4 p-4 border-s border-line"><span class="h4">Sidebar</span><p>Content</p></nav></div>
+    <small class="text-content-subtle">Tabs</small>
+    <div class="col gap-4"><div class="row-wrap gap-2"><button x-tab="el-tab-1-first">First</button><button x-tab="el-tab-1-second">Second</button></div><div id="el-tab-1-first" x-tabpanel>First content</div><div id="el-tab-1-second" x-tabpanel>Second content</div></div>
+  </section>
 </body>
 
 </html>

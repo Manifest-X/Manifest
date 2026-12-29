@@ -4946,7 +4946,7 @@
     }
 
     /* Lists */
-    :where(ol):not(.unstyle) {
+    :where(ol):not(.unstyle, [type]) {
         list-style-type: decimal;
     }
 

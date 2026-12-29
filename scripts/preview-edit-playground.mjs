@@ -14,7 +14,7 @@ const page = join(dir, 'index.html');
 writeFileSync(page, readFileSync(page, 'utf8').replaceAll('https://cdn.jsdelivr.net/npm/mnfst@latest/lib/', '/lib/'));
 try { execSync('git init -q && git add -A && git -c user.name=playground -c user.email=playground@localhost commit -qm start', { cwd: dir }); } catch { }
 console.log(`[playground] ${dir}  (git diff there shows what your edits changed; lib/ is this checkout's build)`);
-const child = spawn(process.execPath, [join(repo, 'packages/run/serve.mjs'), dir, '--no-open', '--no-idle-shutdown', '--edit', ...process.argv.slice(2)], { stdio: 'inherit' });
+const child = spawn(process.execPath, [join(repo, 'packages/run/serve.mjs'), dir, '--no-open', '--no-idle-shutdown', '--edit', ...(process.argv.includes('--port') ? ['--strict-port'] : []), ...process.argv.slice(2)], { stdio: 'inherit' });
 const stop = () => { child.kill(); rmSync(dir, { recursive: true, force: true }); process.exit(0); };
 process.on('SIGINT', stop); process.on('SIGTERM', stop);
 child.on('exit', (code) => { rmSync(dir, { recursive: true, force: true }); process.exit(code ?? 0); });
