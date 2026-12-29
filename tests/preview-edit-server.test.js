@@ -371,3 +371,17 @@ it('deletes a component: copies become plain markup with their own content, the 
     }
     finally { s.proc.kill(); rmSync(at, { recursive: true, force: true }) }
 }, 30000)
+
+it('changes words an attribute shows from a declared data file, and nowhere else', async () => {
+    writeFileSync(path.join(dir, 'manifest.json'), '{"name":"p","data":{"strings":{"locales":"/data/strings.csv"},"team":"/data/team.json"}}')
+    writeFileSync(path.join(dir, 'data/strings.csv'), 'key,en,fr\nsave,Save it,Enregistrer\n')
+    const data = (before, after) => edit({ tag: 'button', before: [before], after: [after], data: true })
+    expect(await data('Enregistrer', 'Sauvegarder')).toMatchObject({ status: 'written', file: 'data/strings.csv' })
+    expect(src('data/strings.csv')).toBe('key,en,fr\nsave,Save it,Sauvegarder\n')
+    expect((await data('Sauvegarder', 'Sauvegarder')).status).toBe('noop')
+    expect((await data('Card title', 'Nope')).status).toBe('error')
+    expect(src('components/card.html')).toContain('Card title')
+    expect((await data('Sauvegarder', '')).status).toBe('error')
+    expect((await edit({ tag: 'button', before: ['a', 'b'], after: ['c', 'd'], data: true })).reason).toBe('malformed edit')
+    writeFileSync(path.join(dir, 'manifest.json'), '{"name":"p"}')
+})

@@ -51,8 +51,8 @@
         }
     }
 
-    /* Vertical modifier */
-    .divider.vertical {
+    /* Vertical modifier (zero specificity, so sizing utilities override it) */
+    :where(.divider.vertical) {
         align-self: stretch;
         flex-flow: column nowrap;
         width: fit-content;
@@ -66,7 +66,7 @@
             content: "";
             width: 1px;
             height: auto;
-            min-height: 1px;
+            min-height: 0.75rem;
         }
 
         /* Icon */
@@ -76,4 +76,5 @@
             font-size: 0.875rem
         }
     }
+
 }

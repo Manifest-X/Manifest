@@ -1970,8 +1970,28 @@ function structuralMatch(p, manifest) {
 }
 // Elements whose content is code or raw text, never page copy.
 const NOT_COPY = /^(script|style|title|textarea|noscript|template|iframe|object|xmp|noembed|noframes|plaintext|svg|math)$/i;
+// Text an attribute shows from a local data source, translations included: replaced in the data file that holds it.
+function dataTextFiles(manifest) {
+  const out = new Set(), ok = (f) => { try { return statSync(f).size < 2e6; } catch { return false; } };
+  const walk = (v) => { if (typeof v === 'string') { if (/^\.?\/?[\w./-]+\.(json|csv|ya?ml)$/i.test(v)) { const f = resolveRel(v); if (f && !SEARCH_SKIP.has(basename(f)) && isFile(f) && ok(f) && !inRenderOutput(f, manifest) && !writeRefusal(f, 'data')) out.add(f); } } else if (v && typeof v === 'object') Object.values(v).forEach(walk); };
+  walk(manifest.data || {});
+  return [...out];
+}
+function writeDataText(p, manifest) {
+  if (p.before.length !== 1 || p.after.length !== 1) return { status: 'error', reason: 'malformed edit' };
+  const oldT = p.before[0].trim(), newT = p.after[0].trim();
+  if (!oldT || !newT) return { status: 'error', reason: 'Only existing text can be edited here.' };
+  if (oldT === newT) return { status: 'noop' };
+  const files = dataTextFiles(manifest), hits = searchHits(files, oldT, newT);
+  if (!hits.length) return { status: 'error', reason: searchHits(files, oldT, oldT).length ? 'Those words can\'t be written in that data file as typed. Ask your AI to change it.' : 'This comes from data that isn\'t in a file here. Ask your AI to change it.' };
+  if (hits.length > 1) return { status: 'error', reason: `This text appears ${hits.length} times (${whereList(hits)}), so it can't be told apart. Ask your AI to change it.` };
+  const h = hits[0], rel = relKey(relative(root, h.file));
+  commitFiles(new Map([[h.file, h.text.slice(0, h.index) + h.to + h.text.slice(h.index + h.len)]]));
+  return { status: 'written', file: rel, files: [rel] };
+}
 function writeTextEdit(p, manifest) {
   const bad = malformedText(p, true); if (bad) return { status: 'error', reason: bad };
+  if (p.data === true) return writeDataText(p, manifest);
   if (NOT_COPY.test(String(p.tag))) return { status: 'error', reason: 'This can\'t be changed here. Ask your AI to change it.' };
   const found = structuralMatch(p, manifest);
   if (!found) return writeTextSearch(p, manifest);
@@ -3030,7 +3050,7 @@ function structureEdit(p, manifest) {
     const box = one || n, next = p.text.replace(/\r\n?/g, '\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     if (next === html.slice(box.innerStart, box.innerEnd)) return { status: 'noop', file: rel };
     const out = html.slice(0, box.innerStart) + next + html.slice(box.innerEnd);
-    return write(new Map([[file, out]]), { region: out.slice(n.tagStart, n.closeEnd + next.length - (box.innerEnd - box.innerStart)) });
+    return write(new Map([[file, out]]), { region: out.slice(n.tagStart, n.closeEnd + next.length - (box.innerEnd - box.innerStart)), was: html.slice(n.tagStart, n.closeEnd) });
   }
   if (p.op === 'inner') {
     if (NOT_COPY.test(n.name)) return { status: 'error', reason: 'This can\'t be changed here. Ask your AI to change it.' };
@@ -3319,6 +3339,23 @@ function structureEdit(p, manifest) {
     const next = open + inner + html.slice(n.innerEnd, n.closeEnd), src = html.slice(n.tagStart, n.closeEnd);
     if (next === src) return { status: 'noop', file: rel };
     return write(new Map([[file, html.slice(0, n.tagStart) + next + html.slice(n.closeEnd)]]), { region: next });
+  }
+  // A button that goes to a page becomes a link styled as a button, and back again.
+  if (p.op === 'linkbutton') {
+    const no = { status: 'error', reason: 'This can\'t be changed here. Ask your AI to change it.' };
+    const to = p.to === 'a' ? 'a' : p.to === 'button' ? 'button' : null;
+    if (!to || n.name !== (to === 'a' ? 'button' : 'a') || p.instance || inTemplate(n) || n.void) return no;
+    const open = html.slice(n.tagStart, n.openEnd + 1), close = html.slice(n.innerEnd, n.closeEnd);
+    if (!new RegExp('^</' + n.name + '\\s*>$', 'i').test(close)) return no;
+    const href = to === 'a' ? String(p.href || '/').trim() : null;
+    if (to === 'a' && (!href || /[\s"'<>`\\]/.test(href) || attrRefusal('href', href, 'a', true))) return { status: 'error', reason: 'That address can\'t be used here.' };
+    const why = placeRefusal(n.parent, to); if (why) return { status: 'error', reason: why };
+    const drop = to === 'a' ? /^(role|:href|x-bind:href|type|popovertarget|popovertargetaction|disabled|form|formaction|formmethod|formtarget|formnovalidate|name|value|x-toast(\..*)?)$/ : /^(href|target|rel|download|hreflang|ping|referrerpolicy|role)$/;
+    let root = '<' + to;
+    for (const a of scanTag(open).attrs) if (!drop.test(a.lower)) root += ' ' + open.slice(a.start, a.end).trim();
+    if (to === 'a') root += ' href="' + escAttr(href) + '" role="button"';
+    const made = root + '>' + html.slice(n.innerStart, n.innerEnd) + '</' + to + '>';
+    return write(new Map([[file, html.slice(0, n.tagStart) + made + html.slice(n.closeEnd)]]), { region: made });
   }
   if (p.op === 'retag') {
     const no = { status: 'error', reason: 'This can\'t be replaced here. Ask your AI to change it.' };

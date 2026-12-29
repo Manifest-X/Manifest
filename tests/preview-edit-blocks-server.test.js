@@ -82,6 +82,7 @@ it('saves a code block\'s words as plain text, escaped, inside its <code>', asyn
     const pre = { tag: 'pre', match: { 'x-code': 'javascript' }, before: ['let a = 1;'] }
     const r = await structure({ op: 'code', ...pre, text: 'if (a < b && c) {\r\n  go();\n}' })
     expect(r.region).toMatch(/^<pre[^>]*>[\s\S]*go\(\);[\s\S]*<\/pre>$/)
+    expect(r.was).toBe('<pre x-code="javascript"><code>let a = 1;</code></pre>')
     expect(r.status).toBe('written')
     expect(src('index.html')).toContain('<pre x-code="javascript"><code>if (a &lt; b &amp;&amp; c) {\n  go();\n}</code></pre>')
     expect((await restore({ id: r.undo, back: true })).status).toBe('written')

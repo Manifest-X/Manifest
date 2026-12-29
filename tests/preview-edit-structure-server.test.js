@@ -720,3 +720,26 @@ it('keeps SVG loading to public addresses, and swaps only what the source writes
     r = await structure({ op: 'label', tag: 'input', match: { id: 'e' }, before: [], position: 'beside', text: 'Email' })
     expect(src('index.html')).toContain('<label for="e"><data>Email</data><input id="e"></label>')
 })
+
+it('turns a button into a link styled as a button, and back', async () => {
+    writeFileSync(path.join(dir, 'index.html'), `<!doctype html>\n<html>\n<body>\n  <button class="brand" type="button" popovertarget="menu-1" x-toast="'Hi'">Go</button>\n</body>\n</html>\n`)
+    const btn = { tag: 'button', match: { class: 'brand', type: 'button', popovertarget: 'menu-1', 'x-toast': "'Hi'" }, before: ['Go'] }
+    let r = await structure({ op: 'linkbutton', ...btn, to: 'a', href: '/about' })
+    expect(r.status, r.reason).toBe('written')
+    expect(src('index.html')).toContain('<a class="brand" href="/about" role="button">Go</a>')
+    expect(r.region).toBe('<a class="brand" href="/about" role="button">Go</a>')
+    const link = { tag: 'a', match: { class: 'brand', href: '/about', role: 'button' }, before: ['Go'] }
+    expect((await structure({ op: 'linkbutton', ...link, to: 'a', href: '/x' })).status).toBe('error')
+    r = await structure({ op: 'linkbutton', ...link, to: 'button' })
+    expect(r.status, r.reason).toBe('written')
+    expect(src('index.html')).toContain('<button class="brand">Go</button>')
+    expect((await restore({ id: r.undo, back: true })).status).toBe('written')
+    expect(src('index.html')).toContain('<a class="brand" href="/about" role="button">Go</a>')
+    writeFileSync(path.join(dir, 'index.html'), `<!doctype html>\n<html>\n<body>\n  <button class="brand">Go</button>\n</body>\n</html>\n`)
+    writeFileSync(path.join(dir, 'index.html'), `<!doctype html>\n<html>\n<body>\n  <button class="brand" role="menuitem" :href="u">Go</button>\n</body>\n</html>\n`)
+    r = await structure({ op: 'linkbutton', tag: 'button', match: { class: 'brand', role: 'menuitem', ':href': 'u' }, before: ['Go'], to: 'a', href: '/x' })
+    expect(src('index.html')).toContain('<a class="brand" href="/x" role="button">Go</a>')
+    writeFileSync(path.join(dir, 'index.html'), `<!doctype html>\n<html>\n<body>\n  <button class="brand">Go</button>\n</body>\n</html>\n`)
+    for (const href of ['javascript:alert(1)', '"><script>x</script>'])
+        expect((await structure({ op: 'linkbutton', tag: 'button', match: { class: 'brand' }, before: ['Go'], to: 'a', href })).status).toBe('error')
+})

@@ -488,8 +488,14 @@
         border-radius: 50%;
 
         /* Icon */
-        &[x-icon] {
+        &[x-icon],
+        &>[x-icon] {
             color: var(--color-content-subtle, oklch(55.6% 0 0))
+        }
+
+        /* An icon child is the fallback until there are initials */
+        &:has(> span:not([x-icon]):not(:empty))>[x-icon] {
+            display: none
         }
 
         /* Profile pic */
@@ -2703,8 +2709,8 @@
         }
     }
 
-    /* Vertical modifier */
-    .divider.vertical {
+    /* Vertical modifier (zero specificity, so sizing utilities override it) */
+    :where(.divider.vertical) {
         align-self: stretch;
         flex-flow: column nowrap;
         width: fit-content;
@@ -2718,7 +2724,7 @@
             content: "";
             width: 1px;
             height: auto;
-            min-height: 1px;
+            min-height: 0.75rem;
         }
 
         /* Icon */
@@ -2728,6 +2734,7 @@
             font-size: 0.875rem
         }
     }
+
 }
 
 /* Manifest Dock */
