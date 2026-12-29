@@ -58,6 +58,8 @@
 import { createServer, get as httpGet, request as httpRequest }  from 'http';
 import { request as httpsRequest } from 'https';
 import { connect as tlsConnect } from 'tls';
+import { lookup as dnsLookup } from 'dns';
+import { isIP } from 'net';
 import {
   readFileSync, statSync, lstatSync, watch,
   existsSync, writeFileSync, unlinkSync, rmdirSync,
@@ -1041,7 +1043,7 @@ const escAttr = (v) => String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;').
 function setAttr(openTag, name, value) {
   const t = scanTag(openTag); if (!t) return openTag;
   const lower = String(name).toLowerCase(), hits = t.attrs.filter(a => a.lower === lower);
-  const put = value == null ? '' : ` ${name}="${escAttr(value)}"`;
+  const put = value == null ? '' : value === '' ? ` ${name}` : ` ${name}="${escAttr(value)}"`;
   if (!hits.length) return value == null ? openTag : openTag.slice(0, t.end) + put + openTag.slice(t.end);
   let out = openTag;
   for (let i = hits.length - 1; i >= 0; i--) out = out.slice(0, hits[i].start) + (i === 0 ? put : '') + out.slice(hits[i].end);
@@ -1197,12 +1199,32 @@ const LOADS = { script: ['src', 'type'], iframe: ['src', 'srcdoc'], embed: ['src
 // Tooltip text is written as one quoted string, which the page shows and never runs.
 const TIP_NAME = /^x-tooltip(\.(top|bottom|start|end|center|corner))*$/;
 function plainTip(v) { v = String(v); return v.length < 1000 && /^'(?:[^'\\\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029])*'$/.test(v); }
+const WORD = /^[a-z0-9][\w-]{0,79}$/i, ICON_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*:[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const BAR_DIRECTIVES = [
+  [/^x-icon$/, (v) => ICON_NAME.test(v)],
+  [/^x-code$/, (v, t) => t === 'pre' && (v === '' || WORD.test(v))],
+  [/^x-date(\.(range|multiple))?$/, (v, t) => /^(input|button)$/.test(t) && v === ''],
+  [/^x-combobox(\.(multiple|chips|create|strict))*$/, (v, t) => /^(input|textarea|button)$/.test(t) && (v === '' || WORD.test(v))],
+  [/^x-colorpicker\.swatch$/, (v, t) => t === 'button' && v === ''],
+  [/^x-submit$/, (v, t) => t === 'form' && v === ''],
+  [/^x-dropdown(\.(hover|context))?$/, (v, t) => WORD.test(v)],
+  [/^x-tab$/, (v) => WORD.test(v)],
+  [/^x-tabpanel$/, (v) => v === '' || WORD.test(v)]
+];
+// undefined: not one of these, so the usual rules apply.
+function barDirective(n, value, t) {
+  const d = BAR_DIRECTIVES.find(x => x[0].test(n)); if (!d) return undefined;
+  return value == null || d[1](String(value).trim(), t) ? null : 'That setting takes a name here, not code';
+}
 function attrRefusal(name, value, tag, bar) {
   const n = String(name || '').trim().toLowerCase(), t = String(tag || '').toLowerCase();
   if (!n || !/^[a-z_][\w:.-]*$/i.test(n)) return 'invalid name';
   if (TIP_NAME.test(n)) return value != null && !plainTip(value) ? 'tooltips hold plain text here' : null;
   // In the preview bar, an SVG element may name one file in the project, quoted, never an expression.
   if (bar && n === 'x-svg') return value != null && /^'\/?(?![\/\\])[\w%.-][^'\\\s"<>`:]*'$/.test(String(value).trim()) ? null : 'SVG elements take one file in this project here';
+  // In the preview bar, the settings an element's own controls write: a name, an id or nothing, never an expression.
+  if (bar && n.startsWith('x-')) { const why = barDirective(n, value, t); if (why !== undefined) return why; }
+  if (bar && n === 'action' && t === 'form') return value == null || /^(\/_forms(\/[a-z0-9_-]{1,40})?|https:\/\/[^\s"'<>\\]+)$/i.test(String(value).trim()) ? null : 'A form sends to Manifest Forms or a web address starting with https://';
   if (n === 'text' || n === 'srcdoc' || n === 'action' || n === 'formaction' || n.startsWith('on') || n.startsWith('x-') || n.startsWith('data-edit-')) return 'refused name';
   // In the preview bar, an embedded page may show a web address or one of the site's pages, never script.
   if (bar && t === 'iframe' && n === 'src' && (value == null || /^(https?:\/\/[^\s"'<>\\]+|\/(?![\/\\])[^\s"'<>\\]*)$/i.test(String(value).trim()))) return null;
@@ -2060,6 +2082,7 @@ function rewritten(name, v, tag, match) {
 }
 function attrsAgree(open, match, loose) {
   const t = scanTag(open); if (!t) return false;
+  if (Object.keys(match).some(k => k !== k.toLowerCase())) match = Object.fromEntries(Object.entries(match).map(([k, v]) => [k.toLowerCase(), v]));
   for (const a of t.attrs) {
     const v = a.value == null ? '' : decodeEntities(a.value, true), shown = match[a.lower];
     // Directives stay on the rendered element, so they must be there too (x-cloak is removed).
@@ -2068,9 +2091,16 @@ function attrsAgree(open, match, loose) {
       if (loose) continue;
       const have = new Set(String(shown || '').split(/\s+/));
       if (!v.split(/\s+/).filter(Boolean).every(c => have.has(c))) return false;
-    } else if (shown !== v) return false;
+    } else if (shown !== v && !moduleRewrote(a.lower, v, shown, t)) return false;
   }
   return true;
+}
+// Attributes a module changes once it runs: the date picker's field type, the combobox's placeholder and name.
+function moduleRewrote(name, v, shown, t) {
+  const has = (re) => t.attrs.some(a => re.test(a.lower));
+  if (name === 'type' && shown === 'text' && /^(date|time|datetime-local)$/i.test(v)) return has(/^x-date(\.|$)/);
+  if ((name === 'placeholder' || name === 'name') && shown == null) return has(/^x-combobox(\.|$)/);
+  return false;
 }
 const wordsKey = (texts) => texts.join(' ').replace(/\s+/g, ' ').trim();
 // No directives, bindings, components or script-filled parts anywhere inside: what's written is what shows.
@@ -2741,7 +2771,7 @@ function moveText(html, r, ins) {
 function layout(s, step) {
   const raw = (n) => s.slice(n.tagStart, n.closeEnd);
   const fmt = (n) => {
-    if (n.void || n.implied || /^(svg|math|pre|textarea|script|style|template)$/.test(n.name) || PHRASING.has(n.name) && !/^(select|datalist)$/.test(n.name)) return raw(n);
+    if (n.void || n.implied || /^(svg|math|pre|textarea|script|style|template)$/.test(n.name) || PHRASING.has(n.name) && !/^(select|datalist)$/.test(n.name) && !(n.name === 'label' && n.children.some(k => /^(select|datalist)$/.test(k.name)))) return raw(n);
     const kids = n.children;
     if (!kids.length || kids.some(k => k.implied) || n.content.some(c => c.text != null && c.text.trim())) return raw(n);
     if (kids.length < 2 && kids.every(k => PHRASING.has(k.name))) return raw(n);
@@ -2834,6 +2864,93 @@ function cleanInner(markup) {
   }
   return open.length ? { why: 'malformed edit' } : { markup: out };
 }
+// An element rebuilt by the bar's settings (a label's position, an avatar's picture, a pasted SVG): its own markup, checked tag by tag.
+const OUTER_TAGS = new Set(['div', 'span', 'p', 'small', 'strong', 'em', 'b', 'i', 'u', 'a', 'br', 'label', 'data', 'input', 'textarea', 'select', 'option', 'datalist', 'button', 'figure', 'figcaption', 'img', 'form', 'fieldset', 'legend', 'table', 'caption', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'ul', 'ol', 'li', 'header', 'footer', 'main', 'section', 'article', 'nav', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr']);
+const SVG_TAGS = new Set(['svg', 'g', 'path', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'rect', 'defs', 'lineargradient', 'radialgradient', 'stop', 'clippath', 'mask', 'pattern', 'symbol', 'use', 'title', 'desc', 'text', 'tspan']);
+function cleanOuter(markup) {
+  if (typeof markup !== 'string' || markup.length > SVG_MAX || /<!--|<!\[|<\?/.test(markup)) return { why: 'malformed edit' };
+  const TAG = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:\s+[a-zA-Z_:][\w:.-]*(?:="[^"<>]*")?)*)\s*(\/?)>/y, ATTR = /\s+([a-zA-Z_:][\w:.-]*)(?:="([^"<>]*)")?/g;
+  const open = [], roots = [], tree = [{ name: '#root' }], pairs = []; let i = 0, inSvg = 0;
+  while (i < markup.length) {
+    const lt = markup.indexOf('<', i), text = markup.slice(i, lt < 0 ? markup.length : lt);
+    if (/&(?![a-z][a-z0-9]*;|#\d+;|#x[0-9a-f]+;)/i.test(text) || />/.test(text)) return { why: 'malformed edit' };
+    if (text.trim() && !open.length) return { why: 'malformed edit' };
+    if (lt < 0) break;
+    TAG.lastIndex = lt; const m = TAG.exec(markup); if (!m) return { why: 'malformed edit' };
+    const name = m[2].toLowerCase(), svgish = SVG_TAGS.has(name) && (name === 'svg' || inSvg);
+    if (!svgish && !OUTER_TAGS.has(name)) return { why: 'That has parts that can\'t be saved here. Ask your AI to add it.' };
+    if (m[1]) {
+      if (m[3] || m[4] || open.pop() !== name) return { why: 'malformed edit' };
+      tree.pop();
+      if (name === 'svg') inSvg--;
+    } else {
+      const seen = new Set();
+      for (const a of m[3].matchAll(ATTR)) {
+        const k = a[1].toLowerCase(); if (seen.has(k)) return { why: 'malformed edit' }; seen.add(k);
+        const val = a[2] == null ? '' : decodeEntities(a[2], true), why = attrRefusal(k, val, name, true);
+        if (why || k === 'ping' || /url\s*\(\s*['"]?(?!#)/i.test(val) || (k === 'href' && !safeUrl(a[2] || '')) || (svgish && /href$/.test(k) && !/^#/.test(a[2] || ''))) return { why: `The ${a[1]} attribute can't be saved here.` };
+      }
+      if (!open.length) roots.push(name);
+      const self = !!m[4] || VOID_TAGS.has(name);
+      if (m[4] && !svgish) return { why: 'malformed edit' };
+      const node = { name, parent: tree[tree.length - 1] }; pairs.push(node);
+      if (!self) { open.push(name); tree.push(node); if (name === 'svg') inSvg++; }
+    }
+    i = TAG.lastIndex;
+  }
+  return open.length || roots.length !== 1 ? { why: 'malformed edit' } : { markup: markup.trim(), root: roots[0], nodes: pairs };
+}
+// SVG code for the bar: a project .svg file, or one fetched from a public https address.
+const SVG_MAX = 60000;
+function publicAddress(ip) {
+  const v = isIP(ip); if (!v) return false;
+  if (v === 6) {
+    const a = ip.toLowerCase(), mapped = a.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (mapped) return publicAddress(mapped[1]);
+    return !(a === '::' || a === '::1' || /^f[cd]/.test(a) || /^fe[89ab]/.test(a) || /^ff/.test(a) || /^::ffff:/.test(a) || /^64:ff9b:/.test(a) || /^2001:db8:/.test(a));
+  }
+  const [a, b] = ip.split('.').map(Number);
+  return !(a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19)));
+}
+function fetchSvg(url, hops = 0) {
+  return new Promise((done) => {
+    let u; try { u = new URL(url); } catch { return done(null); }
+    const host = u.hostname.replace(/^\[|\]$/g, '');
+    if (u.protocol !== 'https:' || u.username || u.password || (isIP(host) && !publicAddress(host)) || /^localhost$|\.localhost$/i.test(host)) return done(null);
+    const lookup = (name, opts, cb) => dnsLookup(name, { ...opts, all: true }, (err, list) => {
+      if (err || !list.length || list.some(x => !publicAddress(x.address))) return cb(err || new Error('not public'));
+      opts && opts.all ? cb(null, list) : cb(null, list[0].address, list[0].family);
+    });
+    let settled = false; const finish = (v) => { if (!settled) { settled = true; done(v); } };
+    const req = httpsRequest(u, { method: 'GET', lookup, timeout: 8000, headers: { 'accept-encoding': 'identity', accept: 'image/svg+xml,text/plain;q=0.5' } }, (res) => {
+      const enc = res.headers['content-encoding'];
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && hops < 3) { res.resume(); let next; try { next = new URL(res.headers.location, u).href; } catch { return finish(null); } return fetchSvg(next, hops + 1).then(finish); }
+      if (res.statusCode !== 200 || (enc && enc !== 'identity') || +(res.headers['content-length'] || 0) > SVG_MAX) { res.resume(); return finish(null); }
+      const chunks = []; let size = 0;
+      res.on('data', (c) => { size += c.length; if (size > SVG_MAX) { req.destroy(); finish(null); } else chunks.push(c); });
+      res.on('end', () => finish(Buffer.concat(chunks).toString('utf8')));
+      res.on('error', () => finish(null));
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => finish(null));
+    req.end();
+  });
+}
+const svgOnly = (text) => { const m = String(text || '').match(/<svg[\s>][\s\S]*<\/svg>/i); return m && m[0].length <= SVG_MAX ? m[0] : null; };
+async function svgSource(from) {
+  const v = String(from || '').trim(), bad = { status: 'error', reason: 'Use an SVG file in this project, like /assets/icon.svg, or a web address starting with https://.' };
+  if (/^https:\/\//i.test(v)) {
+    const svg = svgOnly(await fetchSvg(v));
+    return svg ? { status: 'ok', svg } : { status: 'error', reason: 'That address didn\'t send back an SVG.' };
+  }
+  if (!/^\/?(?![\/\\])[\w%./ -]+\.svg$/i.test(v) || /(^|\/)\.\.(\/|$)/.test(v)) return bad;
+  const f = resolveRel(decodeURIComponent(v).replace(/^\/+/, ''));
+  if (!f || !isFile(f)) return { status: 'error', reason: 'There\'s no SVG file at that address in this project.' };
+  const svg = svgOnly(readFileSync(f, 'utf8'));
+  return svg ? { status: 'ok', svg } : bad;
+}
+// Roots a settings change may swap between: a control and the label around it, an SVG file and its drawing.
+const FIELD_ROOTS = new Set(['label', 'input', 'textarea', 'select', 'button']);
 // Inside a <template>: x-for repeats it, x-if shows only its first element.
 function inTemplate(n) { for (let a = n.parent; a && a.name !== '#root'; a = a.parent) if (a.name === 'template') return true; return false; }
 function componentFile(name, manifest) {
@@ -3080,7 +3197,7 @@ function structureEdit(p, manifest) {
       if (web && key === 'svgs') return { status: 'error', reason: 'SVG elements take a file in this project.' };
       if (!web && !fits.has(extname(src).toLowerCase())) return { status: 'error', reason: 'That kind of file can\'t go in this element.' };
       const a = escAttr(src);
-      add = { img: `<img src="${a}" alt="">`, figure: `<figure><img src="${a}" alt=""><figcaption>Caption</figcaption></figure>`, svgs: `<div class="size-10" x-svg="'${a}'"></div>`, video: `<video controls src="${a}"></video>`, audio: `<audio controls src="${a}"></audio>` }[key];
+      add = { img: `<img src="${a}" alt="">`, figure: `<figure><img src="${a}" alt="" class="w-full"><figcaption>Caption</figcaption></figure>`, svgs: `<div class="size-10" x-svg="'${a}'"></div>`, video: `<video controls src="${a}"></video>`, audio: `<audio controls src="${a}"></audio>` }[key];
     }
     else {
       const c = catalogMarkup(p, html, null); add = c && c.markup;
@@ -3110,6 +3227,50 @@ function structureEdit(p, manifest) {
   if (p.op === 'paste') { const why = placeRefusal(n.parent, (clips.get(p.clip).markup.match(/^<([a-zA-Z][\w-]*)/) || [, ''])[1].toLowerCase()); if (why) return { status: 'error', reason: why }; }
   if (p.op === 'duplicate') { const m = freshIds(markup, html); return done(new Map([[file, insertAfter(html, n, m, at.indent)]]), { markup: m }); }
   if (p.op === 'paste') { const c = clips.get(p.clip), m = freshIds(c.markup, html); return done(new Map([[file, insertAfter(html, n, m, c.indent)]]), { markup: m }); }
+  if (p.op === 'outer') {
+    const no = { status: 'error', reason: 'This can\'t be changed here. Ask your AI to change it.' };
+    if (p.instance || /^x-/.test(n.name) || inTemplate(n) || (n.name === 'svg' ? n.parent && inForeign(n.parent) : inForeign(n))) return no;
+    const clean = cleanOuter(p.markup); if (clean.why) return { status: 'error', reason: clean.why };
+    const from = n.name, to = clean.root, svgFile = attrOf(found.match.open, 'x-svg') != null;
+    if (!(to === from || (FIELD_ROOTS.has(to) && FIELD_ROOTS.has(from)) || (to === 'svg' && svgFile))) return no;
+    if (from !== 'svg' && NOT_COPY.test(from)) return no;
+    // What's written in the source must be what the page shows, or the swap would lose it.
+    const bound = (k) => k.implied || /-/.test(k.name) || /^(template|slot|script|style|textarea|noscript)$/.test(k.name) || scanTag(openOf(html, k)).attrs.some(a => /^(x-|:|@)/.test(a.lower)) || k.children.some(bound);
+    if (svgFile ? n.children.some(bound) : bound(n)) return { status: 'error', reason: 'Part of this comes from data or a script, so it can\'t be changed here. Ask your AI to change it.' };
+    let made = clean.markup;
+    if (svgFile) {
+      const was = scanTag(found.match.open), have = scanTag(made.slice(0, made.indexOf('>') + 1));
+      let head = made.slice(0, made.indexOf('>') + 1);
+      for (const a of was.attrs) if (!/^(x-svg|class|style)$/.test(a.lower) && !have.attrs.some(b => b.lower === a.lower)) head = setAttr(head, a.name, a.value == null ? '' : decodeEntities(a.value, true));
+      made = head + made.slice(made.indexOf('>') + 1);
+    }
+    const why = placeRefusal(n.parent, to); if (why) return { status: 'error', reason: why };
+    for (const k of clean.nodes) if (k.parent.name !== '#root' && !inForeign(k.parent)) { const w = placeRefusal(k.parent, k.name); if (w) return { status: 'error', reason: w }; }
+    if (made === markup) return { status: 'noop', file: rel };
+    return write(new Map([[file, html.slice(0, n.tagStart) + made + html.slice(n.closeEnd)]]), { region: made });
+  }
+  // A field's label: above or beside it (text fields), after or before it (ticks and switches), or hidden as its accessible name.
+  if (p.op === 'label') {
+    const no = { status: 'error', reason: 'This label holds more than its field, so it can\'t be moved here. Ask your AI to change it.' };
+    const pos = String(p.position || ''), text = typeof p.text === 'string' ? p.text.replace(/\s+/g, ' ').trim() : '';
+    if (!/^(above|beside|after|before|hidden)$/.test(pos) || text.length > 300 || !FIELD_ROOTS.has(n.name) || p.instance || inTemplate(n)) return { status: 'error', reason: 'malformed edit' };
+    const par = n.parent, wrapped = par && par.name === 'label';
+    let box = n, labelOpen = '<label>';
+    if (wrapped) {
+      const others = par.children.filter(k => !k.implied && k !== n);
+      if (others.length > 1 || others.some(k => !/^(span|data)$/.test(k.name) || k.children.length || scanTag(openOf(html, k)).attrs.length)) return no;
+      if (others.length && par.content.some(c => c.text != null && c.text.trim())) return no;
+      box = par; labelOpen = openOf(html, par);
+    }
+    let open = found.match.open; open = setAttr(open, 'aria-label', pos === 'hidden' && text ? text : null);
+    const ctrl = open + html.slice(n.openEnd + 1, n.closeEnd), words = escapeText(text);
+    const next = pos === 'hidden' ? ctrl
+      : labelOpen + (pos === 'above' ? '<span>' + words + '</span>' + ctrl : pos === 'after' ? ctrl + '<span>' + words + '</span>' : '<data>' + words + '</data>' + ctrl) + '</label>';
+    const why = placeRefusal(box.parent, pos === 'hidden' ? n.name : 'label'); if (why) return { status: 'error', reason: why };
+    const src = html.slice(box.tagStart, box.closeEnd);
+    if (next === src) return { status: 'noop', file: rel };
+    return write(new Map([[file, html.slice(0, box.tagStart) + next + html.slice(box.closeEnd)]]), { region: next });
+  }
   if (p.op === 'retag') {
     const no = { status: 'error', reason: 'This can\'t be replaced here. Ask your AI to change it.' };
     if (p.instance || /^x-/.test(n.name) || NOT_COPY.test(n.name) || inTemplate(n) || n.name === 'svg' || n.name === 'math' || inForeign(n)) return no;
@@ -4249,6 +4410,11 @@ const server = createServer((req, res) => {
           const reply = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
           if (!body || typeof body.file !== 'string') return reply({ status: 'error', reason: 'malformed request' });
           return Promise.resolve(openInEditor(body.file, body.line)).then(reply, (e) => reply({ status: 'error', reason: String(e && e.message || e) }));
+        }
+        // An SVG's drawing, read from a project file or the web, for the bar to clean and place inline.
+        if (urlPath === '/__edit/structure' && body && body.op === 'svgsource') {
+          const reply = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+          return svgSource(body.from).then(reply, (e) => reply({ status: 'error', reason: String(e && e.message || e) }));
         }
         else if (urlPath === '/__edit/locate') out = locateText(body, manifest);
         else if (urlPath === '/__edit/attr') out = writeAttrEdit(body, manifest);

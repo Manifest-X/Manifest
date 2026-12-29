@@ -276,7 +276,7 @@ it('changes an element into another, keeping its words and attributes', async ()
     r = await structure({ op: 'retag', ...hero, element: 'grid' })
     expect(r.markup.startsWith('<div class="grid grid-cols-2 gap-4 hero p-4">\n    <h1>Title</h1>')).toBe(true)
     writeFileSync(path.join(dir, 'index.html'), PAGE)
-    r = await structure({ op: 'retag', ...second, element: 'dividers' })
+    r = await structure({ op: 'retag', ...second, element: 'tab-bars' })
     expect(r.reason).toMatch(/would be lost/)
     writeFileSync(path.join(dir, 'index.html'), PAGE)
     expect((await structure({ op: 'retag', tag: 'article', match: { class: 'card' }, instance: { name: 'card', nth: 0, count: 2 }, element: 'box' })).status).toBe('error')
@@ -580,4 +580,87 @@ it('puts new utility classes in order of kind, leaving other classes where they 
     const r = await attr({ ...hero, classes: { add: ['shadow', 'text-sm', 'bg-red-500', 'md:flex', 'border', 'sr-only'], remove: [] } })
     expect(r.status).toBe('written')
     expect(src('index.html')).toContain('<section class="hero p-4 md:flex text-sm bg-red-500 border shadow sr-only">')
+})
+
+it('adds every element in the Add menu', async () => {
+    const items = JSON.parse(readFileSync(path.join(path.dirname(SERVE), 'preview-edit-elements.json'), 'utf8')).items
+    for (const it of items) {
+        if (/^(img|figure|video|audio)$/.test(it.key) || it.key === 'li' || it.key === 'caption') continue
+        writeFileSync(path.join(dir, 'index.html'), PAGE)
+        const r = await structure({ op: 'insert', ...hero, where: 'after', element: it.key })
+        expect(r.status, it.key + ': ' + (r.reason || r)).toBe('written')
+    }
+    writeFileSync(path.join(dir, 'index.html'), PAGE)
+    await structure({ op: 'insert', ...hero, where: 'after', element: 'tabs' })
+    expect(src('index.html')).toMatch(/<button x-tab="(tab-[0-9a-f]+)-1">Tab 1<\/button>[\s\S]*x-tabpanel="\1"/)
+    writeFileSync(path.join(dir, 'index.html'), PAGE)
+    await structure({ op: 'insert', ...hero, where: 'after', element: 'forms' })
+    expect(src('index.html')).toContain('<form x-submit action="/_forms/contact" method="post" class="group">')
+})
+
+it('moves, rewords and hides a field\'s label', async () => {
+    const page = (body) => `<!doctype html>\n<html>\n<body>\n  ${body}\n</body>\n</html>\n`
+    const field = { tag: 'input', match: { placeholder: 'Type' }, before: [] }
+    writeFileSync(path.join(dir, 'index.html'), page('<input placeholder="Type">'))
+    let r = await structure({ op: 'label', ...field, position: 'above', text: 'Email' })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<label><span>Email</span><input placeholder="Type"></label>')
+    r = await structure({ op: 'label', ...field, position: 'beside', text: 'Email' })
+    expect(src('index.html')).toContain('<label><data>Email</data><input placeholder="Type"></label>')
+    r = await structure({ op: 'label', ...field, position: 'hidden', text: 'Your <email>' })
+    expect(src('index.html')).toContain('<input placeholder="Type" aria-label="Your &lt;email>">')
+    expect(src('index.html')).not.toContain('<label')
+    expect((await restore({ id: r.undo, back: true })).status).toBe('written')
+    expect(src('index.html')).toContain('<label><data>Email</data>')
+    writeFileSync(path.join(dir, 'index.html'), page('<label class="row"><input type="checkbox"><span>Agree</span></label>'))
+    r = await structure({ op: 'label', tag: 'input', match: { type: 'checkbox' }, before: [], position: 'before', text: 'Agree' })
+    expect(src('index.html')).toContain('<label class="row"><data>Agree</data><input type="checkbox"></label>')
+    writeFileSync(path.join(dir, 'index.html'), page('<label><span>Name</span><input name="n"><small>Help</small></label>'))
+    r = await structure({ op: 'label', tag: 'input', match: { name: 'n' }, before: [], position: 'beside', text: 'Name' })
+    expect(r.reason).toMatch(/holds more than its field/)
+    r = await structure({ op: 'label', tag: 'input', match: { name: 'n' }, before: [], position: 'sideways', text: 'Name' })
+    expect(r.status).toBe('error')
+})
+
+it('swaps an SVG for cleaned drawing code, and loads SVG files', async () => {
+    const page = (body) => `<!doctype html>\n<html>\n<body>\n  ${body}\n</body>\n</html>\n`
+    writeFileSync(path.join(dir, 'index.html'), page('<div class="size-10" x-svg="\'/a.svg\'"></div>'))
+    writeFileSync(path.join(dir, 'a.svg'), '<svg viewBox="0 0 4 4"><rect width="4" height="4"/></svg>')
+    let r = await structure({ op: 'svgsource', from: '/a.svg' })
+    expect(r).toEqual({ status: 'ok', svg: '<svg viewBox="0 0 4 4"><rect width="4" height="4"/></svg>' })
+    expect((await structure({ op: 'svgsource', from: '/../etc/x.svg' })).status).toBe('error')
+    expect((await structure({ op: 'svgsource', from: '/nope.svg' })).reason).toMatch(/no SVG file/)
+    const host = { tag: 'div', match: { class: 'size-10', 'x-svg': "'/a.svg'" }, before: [] }
+    r = await structure({ op: 'outer', ...host, markup: '<svg viewBox="0 0 4 4" class="size-10"><rect width="4" height="4"></rect></svg>' })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<svg viewBox="0 0 4 4" class="size-10"><rect width="4" height="4"></rect></svg>')
+    const drawn = { tag: 'svg', match: { viewBox: '0 0 4 4', class: 'size-10' }, before: [] }
+    expect((await structure({ op: 'outer', ...drawn, markup: '<svg viewBox="0 0 4 4" onload="x()"></svg>' })).status).toBe('error')
+    expect((await structure({ op: 'outer', ...drawn, markup: '<svg><script>x()</script></svg>' })).status).toBe('error')
+    expect((await structure({ op: 'outer', ...drawn, markup: '<svg><use href="https://x.test/a#b"></use></svg>' })).status).toBe('error')
+    expect((await structure({ op: 'outer', ...drawn, markup: '<div>no</div>' })).status).toBe('error')
+    r = await structure({ op: 'outer', ...drawn, markup: '<svg viewBox="0 0 8 8" class="size-10"><circle cx="4" cy="4" r="3"></circle></svg>' })
+    expect(r.status, r.reason).toBe('written')
+    expect(src('index.html')).toContain('<circle cx="4" cy="4" r="3"></circle>')
+})
+
+it('keeps SVG loading to public addresses, and swaps only what the source writes plainly', async () => {
+    for (const from of ['https://127.0.0.1/a.svg', 'https://localhost/a.svg', 'https://[::1]/a.svg', 'https://10.0.0.1/a.svg', 'https://169.254.169.254/a.svg', 'http://example.com/a.svg'])
+        expect((await structure({ op: 'svgsource', from })).status, from).toBe('error')
+    const page = (body) => `<!doctype html>\n<html>\n<body>\n  ${body}\n</body>\n</html>\n`
+    writeFileSync(path.join(dir, 'index.html'), page('<div class="avatar"><span x-text="me.initials"></span></div>'))
+    let r = await structure({ op: 'outer', tag: 'div', match: { class: 'avatar' }, before: [], markup: '<div class="avatar"><span>AB</span></div>' })
+    expect(r.reason).toMatch(/comes from data/)
+    writeFileSync(path.join(dir, 'index.html'), page('<div class="avatar"><span>AB</span></div>'))
+    r = await structure({ op: 'outer', tag: 'div', match: { class: 'avatar' }, before: ['AB'], markup: '<div class="avatar"><p><div>x</div></p></div>' })
+    expect(r.status).toBe('error')
+    r = await structure({ op: 'outer', tag: 'div', match: { class: 'avatar' }, before: ['AB'], markup: '<div class="avatar" style="background:url(https://x.test/t.png)"><span>AB</span></div>' })
+    expect(r.status).toBe('error')
+    writeFileSync(path.join(dir, 'index.html'), page('<div id="logo" class="size-10" x-svg="\'/a.svg\'" x-tooltip="\'Logo\'"></div>'))
+    r = await structure({ op: 'outer', tag: 'div', match: { id: 'logo', class: 'size-10', 'x-svg': "'/a.svg'", 'x-tooltip': "'Logo'" }, before: [], markup: '<svg viewBox="0 0 4 4" class="size-10"><rect width="4" height="4"></rect></svg>' })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain(`<svg viewBox="0 0 4 4" class="size-10" id="logo" x-tooltip="'Logo'"><rect`)
+    writeFileSync(path.join(dir, 'index.html'), page('<label for="e"><span>Email</span><input id="e"></label>'))
+    r = await structure({ op: 'label', tag: 'input', match: { id: 'e' }, before: [], position: 'beside', text: 'Email' })
+    expect(src('index.html')).toContain('<label for="e"><data>Email</data><input id="e"></label>')
 })
