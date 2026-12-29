@@ -96,6 +96,27 @@
     document.querySelectorAll('[data-preview-edit-list]').forEach(function (n) { n.removeAttribute('data-preview-edit-list'); });
     var t = active ? active.el : sel; if (proseItem(t)) outerList(t).setAttribute('data-preview-edit-list', '');
   }
+  // Text that does something when clicked, so a click picks it before typing in it.
+  function clicky(t, leaf) {
+    if (leaf.closest('a,button,label,summary,legend,option,[role=button],[role=tab],[popovertarget]')) return true;
+    for (var n = t; n && n.nodeType === 1 && n !== document.body; n = n.parentElement) {
+      var mine = leaf.contains(n);
+      if (mine && typeof n.onclick === 'function') return true;
+      for (var i = 0; i < n.attributes.length; i++) {
+        var a = n.attributes[i].name;
+        if (mine ? /^(@|x-on:|onclick$|x-toast|x-dropdown|x-tab|x-code)/.test(a) : /^((@|x-on:)click(\.(?!outside)|$)|onclick$)/.test(a)) return true;
+      }
+    }
+    return false;
+  }
+  // Parts of text a click picks on their own.
+  function ownPick(t) { return t.closest('a,input,select,textarea,button,svg,img,picture,video,audio,iframe,[x-icon],[x-svg]'); }
+  // The text a plain click types in: not a list's, not locked, bound, calculated, or clickable.
+  function textAt(t, el) {
+    if (!el || lockedRoot(el) || ownPick(t) || listOf(el)) return null;
+    var leaf = leafAt(t);
+    return leaf && leaf.contains(el) && !clicky(t, leaf) && !bound(leaf) && !calculated(leaf) ? leaf : null;
+  }
   function leafAt(t) {
     if (!t || t.nodeType !== 1 || t === host) return null;
     var el = t.closest('svg') ? t.closest('svg').parentElement : t;
@@ -1181,13 +1202,13 @@
     '.locked{display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:14px 10px;color:var(--strong)}.locked small{color:var(--mute);font-size:12px}' +
     '.it{display:flex;width:100%;height:30px;justify-content:space-between;gap:12px;padding:0 10px;border-radius:6px;color:var(--strong)}.it:focus{background:var(--hover);outline:none}' +
     '.it[disabled]{opacity:.4;cursor:default;background:none}.it.danger{color:var(--err)}' +
-    '.pbody[data-tab=styles],.pbody[data-tab=add]{display:flex;flex-direction:column;overflow:hidden;padding:0}.pbody[data-tab=styles] .list,.pbody[data-tab=add] .list{flex:1;min-height:0;overflow:auto;padding:4px}' +
+    '.pbody[data-tab=styles],.pbody[data-tab=add]{display:flex;flex-direction:column;overflow:hidden;padding:0}.pbody[data-tab=styles] .list,.pbody[data-tab=add] .list{flex:1;min-height:0;overflow:auto;padding:4px;padding-inline-end:2px;scrollbar-width:thin}' +
     '.sh.col{display:flex;flex-direction:column;gap:8px}.cbx .seg{flex:none;margin-left:auto}.cbx .seg button{width:24px;height:22px;padding:0}.cbx .seg button[aria-pressed=true]{background:var(--sel);color:var(--strong);box-shadow:0 1px 2px rgba(0,0,0,.15)}.tiles{display:flex;flex-wrap:wrap;gap:4px;padding:0 6px 4px}.tile{width:auto;height:26px;gap:6px;padding:0 9px 0 7px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px}.tile:hover,.tile:focus-visible{background:var(--on)}.tile svg{flex:none;color:var(--mute)}.tile{position:relative}.tdel{display:none;position:absolute;top:-5px;right:-5px;width:16px;height:16px;border-radius:50%;background:var(--inv);box-shadow:0 0 0 1px var(--line);align-items:center;justify-content:center;color:var(--mute)}.tile:hover .tdel,.tdel[data-armed]{display:inline-flex}.tdel:hover,.tdel[data-armed]{color:#fff;background:#d33}.tdel svg{color:inherit}.sh .cbx>svg{flex:none;margin:0 2px 0 4px;color:var(--mute)}.ti{flex:none;display:inline-flex;width:14px;color:var(--mute)}' +
     '.sh{flex:none;padding:8px;border-bottom:1px solid var(--line)}.none{padding:2px;font-size:12px;color:var(--mute)}.list .none{padding:10px}' +
     '.cbx{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-height:32px;padding:4px;border-radius:7px;border:1px solid var(--line);cursor:text}.cbx:focus-within{outline:2px solid var(--mute);outline-offset:-1px}' +
     '.panel .cbx input[type=search]{flex:1 1 90px;min-width:0;height:22px;padding:0 4px;border:0;background:none;outline:none}' +
     '.tag .ic{width:10px;height:10px;border-radius:3px}.tag{width:auto;max-width:100%;height:22px;gap:4px;padding:0 3px 0 6px;border-radius:5px;background:var(--on);color:var(--strong);font-size:12px}.tag span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tag.code span{font:11px ui-monospace,SFMono-Regular,Menlo,monospace}.tag{display:inline-flex;align-items:center;cursor:pointer}.tag:hover{background:var(--hover);box-shadow:inset 0 0 0 1px var(--line)}.tag .x{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:4px;color:var(--mute)}.tag .x:hover{background:var(--on);color:var(--strong)}' +
-    '.st{justify-content:flex-start;gap:8px}.st .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.st code{flex:0 1 auto;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mute)}' +
+    '.st{justify-content:flex-start;gap:8px;padding-inline-end:6px}.st kbd{font:11px system-ui,sans-serif;color:var(--mute)}.st .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.st code{flex:0 1 auto;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mute)}' +
     '.st[aria-pressed=true]{background:var(--on)}' +
     '.ic{flex:none;width:12px;height:12px;border-radius:3px;box-shadow:inset 0 0 0 1px var(--line)}' +
     '.list .grp:not(:first-child){margin-top:6px;border-top:1px solid var(--line)}input[type=search]::-webkit-search-cancel-button{-webkit-appearance:none;appearance:none;display:none}.grp{padding:10px 10px 4px;font-size:11px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--mute)}.set .grp{padding:4px 0 0}' +
@@ -2184,6 +2205,7 @@
   function listFree(g) { if (!g) return null; var li = g.el.closest('li'); return li && textItem(li) || g.where === 'inside' && /^(UL|OL)$/.test(g.el.tagName) && textItem(g.el.firstElementChild) ? null : g; }
   // A text list is one block: it's hovered and picked whole, and its items are typed in directly.
   function listOf(el) { var li = el && el.closest && el.closest('li'); return li && textItem(li) ? outerList(li) : null; }
+  function hoverAt(t) { var el = pickAt(t); return textAt(t, el) || listUnit(el); }
   function listUnit(el) {
     var o = listOf(el); if (!o || lockedRoot(el)) return el;
     return active && o.contains(active.el) ? null : o;
@@ -2470,8 +2492,9 @@
       return '<button class="it st" role="option" data-act="cls" data-v="' + esc(e.c) + '" aria-pressed="' + (on.indexOf(e.c) >= 0) + '">' + sw + '<span class="nm">' + esc(e.n) + '</span><code>' + esc(e.c) + '</code></button>';
     };
     var html = '', raw = q.trim();
+    var typed = !fam && typedClasses(raw), fresh = typed && typed.filter(function (c, i) { return on.indexOf(c) < 0 && typed.indexOf(c) === i; });
+    if (fresh && fresh.length) html += '<button class="it st" data-act="' + (fresh.length > 1 ? 'clsmany' : 'cls') + '" data-v="' + esc(fresh.join(' ')) + '"><span class="nm">' + (fresh.length > 1 ? 'Add classes' : 'Add class') + '</span><code>' + esc(fresh.join(' ')) + '</code><kbd>↵</kbd></button>';
     if (words.length) html += rank(hits, words).slice(0, 400).map(row).join('');
-    if (raw && !fam && CLASS_OK.test(raw) && on.indexOf(raw) < 0 && !catalog.some(function (e) { return e.c === raw; })) html += '<button class="it st" data-act="cls" data-v="' + esc(raw) + '"><span class="nm">Add class</span><code>' + esc(raw) + '</code></button>';
     if (!words.length) {
       var com = commonFor(el);
       if (com.length) html += '<div class="grp">Common</div>' + com.map(row).join('');
@@ -2570,6 +2593,29 @@
     if (!e) { q.value = c; fillStyles(c); q.focus(); return; }
     var f = family(e); related = { f: f, label: f.charAt(0).toUpperCase() + f.slice(1) };
     q.value = related.label; fillStyles(related.label); q.focus(); q.select();
+  }
+  // What Enter adds in Styles: a style by its exact name, one typed class, or several that read as classes.
+  function typedClasses(raw) {
+    raw = raw.trim(); if (!raw || (related && raw === related.label)) return null;
+    var low = raw.toLowerCase(), named = catalog && catalog.filter(function (e) { return e.n.toLowerCase() === low; })[0];
+    if (named) return [named.c];
+    var cs = raw.split(/\s+/);
+    if (cs.some(function (c) { return !CLASS_OK.test(c); })) return null;
+    if (cs.length > 1 && !cs.every(function (c) { return /[-:\/\[\]0-9]/.test(c) || (catalog && catalog.some(function (e) { return e.c === c; })); })) return null;
+    return cs;
+  }
+  function stylesEnter(q) {
+    var el = panelEl, cs = el && typedClasses(q.value);
+    if (!cs) { var first = panel.querySelector('.list .it'); if (first && q.value.trim()) first.click(); return; }
+    var on = classesOf(el), add = [], remove = [];
+    cs.forEach(function (c) {
+      if (on.indexOf(c) >= 0 || add.indexOf(c) >= 0) return;
+      add.push(c);
+      var entry = catalog && catalog.filter(function (e) { return e.c === c; })[0];
+      if (entry) on.forEach(function (x) { if (remove.indexOf(x) < 0 && catalog.some(function (e) { return e.c === x && e.g === entry.g && e.k === entry.k; })) remove.push(x); });
+    });
+    q.value = ''; fillStyles('');
+    if (add.length) saveClasses(el, add, remove);
   }
   function toggleClass(c) {
     var el = panelEl; if (!el || !CLASS_OK.test(c)) return;
@@ -2845,6 +2891,7 @@
     else if (act === 'related') showRelated(v);
     else if (act === 'scope') { session('copyScope', v); pressIn(b); }
     else if (act === 'colour') { if (!fmenu.hidden && fmenu._colour === v) { fmenu.hidden = true; fmenu._colour = null; } else colourMenu(b); }
+    else if (act === 'clsmany') { var qm = panel.querySelector('[name=q]'); if (qm) { qm.value = v; stylesEnter(qm); qm.focus(); } }
     else if (act === 'cls') { var q = panel.querySelector('[name=q]'); if (!b.closest('.tag') && q) q.value = ''; toggleClass(v); if (q) q.focus(); }
     else if (act === 'attr-rm') { liveSet(v, null); commitPop(); showTab('settings'); }
     else if (act === 'attr-add') addAttr();
@@ -3633,7 +3680,8 @@
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (inner.name === 'q' && inner.value) { inner.value = ''; if (panelTab === 'add') fillAdd(''); else fillStyles(''); } else closePanel(true); }
       else if (e.key === 'Enter' && inner.tagName === 'INPUT' && !e.isComposing) {
         e.preventDefault(); e.stopPropagation();
-        if (inner.name === 'q') { var first = panel.querySelector('.list .it,.list .tile'); if (first && inner.value.trim()) first.click(); }
+        if (inner.name === 'q' && panelTab === 'styles') stylesEnter(inner);
+        else if (inner.name === 'q') { var first = panel.querySelector('.list .it,.list .tile'); if (first && inner.value.trim()) first.click(); }
         else if (inner.name === 'cname') panelAct('make', inner);
         else if (inner.name === 'newname' || inner.name === 'newval') addAttr();
         else if (inner.closest && inner.closest('.panel')) commitPop();
@@ -3728,17 +3776,19 @@
     // A click selects; clicking the selected element again edits its text, or opens an image's settings.
     var el = pickAt(e.target); if (!el) { if (e.target === document.body || e.target === document.documentElement) select(isPage(sel) ? null : document.body); else select(null); return; }
     if (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) { var deep = el; select(deep); openPanel(deep, null, 'styles'); return; }
-    // Text in a list is typed in with one click; links, icons, and controls in it are picked on their own.
-    var lst = !lockedRoot(el) && !e.target.closest('a,input,select,textarea,button,svg,[x-icon],[x-svg]') && listOf(el);
+    // Plain text is typed in with one click; links, controls, icons, and media in it are picked on their own.
+    var lst = !lockedRoot(el) && !ownPick(e.target) && listOf(el);
     var leaf = !lockedRoot(el) && leafAt(e.target), x = e.clientX, y = e.clientY, run;
+    var txt = textAt(e.target, el);
     if (lst && leaf && leaf.tagName === 'LI' && !bound(leaf) && !calculated(leaf)) run = function () { begin(leaf, x, y); };
     else if (lst) run = function () { select(lst); };
+    else if (txt) run = function () { begin(txt, x, y); };
     else if (leaf && (el === sel ? leaf === sel || leaf.contains(sel) : sel === leaf && sel.contains(el) && !el.closest('a'))) run = function () { begin(leaf, x, y); };
     else if (el === sel && e.detail > 1 && kindOf(el) === 'image' && !lockedRoot(el)) run = function () { openPanel(el, null, 'settings'); };
     else if (el === sel && codeBlock(el) === el) run = function () { beginCode(el); };
     else run = function () { select(el); };
     // A press waits: a click does the above, dragging moves the element (the selection, when pressed inside it).
-    var mover = lst || (sel && !isPage(sel) && sel.contains(el) ? sel : el);
+    var mover = lst || (sel && !isPage(sel) && sel.contains(el) && sel !== txt ? sel : txt || el);
     if (!lockedRoot(mover) && !active) { press = { x: x, y: y, run: run, el: mover }; return; }
     run();
   }, true);
@@ -3772,12 +3822,12 @@
     if (press && !drag && Math.hypot(e.clientX - press.x, e.clientY - press.y) > (press.el === sel ? 5 : 10)) startDrag(press.el);
     if (drag) { setHover(null); showDrop(dropAt(e.clientX, e.clientY)); return; }
     if (e.target !== host) { if (editing(e)) queueGap(e); else dropGap(); }
-    setHover(editing(e) && !mine(e.target) && !(active && active.el.contains(e.target)) ? listUnit(pickAt(e.target)) : null);
+    setHover(editing(e) && !mine(e.target) && !(active && active.el.contains(e.target)) ? hoverAt(e.target) : null);
   }, true);
   document.documentElement.addEventListener('mouseleave', function () { setHover(null); dropGap(); });
   document.addEventListener('contextmenu', function (e) {
     if (mine(e.target) || !editing(e) || (active && active.el.contains(e.target))) return;
-    var pk = pickAt(e.target), el = (pk && !e.target.closest('a,input,select,textarea,button,svg,[x-icon],[x-svg]') && !lockedRoot(pk) && listOf(pk) || pk) || (e.target === document.body || e.target === document.documentElement ? document.body : null); if (!el) return;
+    var pk = pickAt(e.target), el = (pk && !ownPick(e.target) && !lockedRoot(pk) && listOf(pk) || pk) || (e.target === document.body || e.target === document.documentElement ? document.body : null); if (!el) return;
     e.preventDefault(); e.stopPropagation();
     if (active) commit();
     if (!panel.hidden) closePanel();
