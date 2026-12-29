@@ -96,9 +96,20 @@ export function boot({ cfg, responder, persisted = null, search = '', realtime =
     setMaxListeners(100, target, docTarget)
     const events = []
     const stores = {}
+    // Every module wires its store methods 100ms after alpine:init. One turn for all: a stall between
+    // the registrations would otherwise let the team load run on a half-wired store
+    let wiring = null
+    const pageTimeout = (fn, ms, ...args) => {
+        if (ms !== 100) return setTimeout(fn, ms, ...args)
+        if (!wiring) {
+            const jobs = wiring = []
+            setTimeout(() => { wiring = null; jobs.forEach(job => job()) }, ms)
+        }
+        wiring.push(() => fn(...args))
+    }
     const ctx = {
         console: { log() {}, info() {}, debug() {}, warn() {}, error() {} },
-        setTimeout, clearTimeout, setInterval, clearInterval, Promise, URL, URLSearchParams, JSON, Date, Map, Set,
+        setTimeout: pageTimeout, clearTimeout, setInterval, clearInterval, Promise, URL, URLSearchParams, JSON, Date, Map, Set,
         CustomEvent, Event, crypto,
         localStorage: storage({ ...local, ...(persisted ? { 'manifest:auth:state': JSON.stringify(persisted) } : {}) }),
         sessionStorage: storage(sess),

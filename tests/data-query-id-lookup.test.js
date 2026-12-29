@@ -197,9 +197,9 @@ describe('$query equal $id: fresh after every kind of write', () => {
 })
 
 describe('$query equal $id: randomized differential', () => {
-    it('matches the scanning path over random rows, writes and queries', async () => {
-        let cases = 0
-        for (let seed = 1; seed <= 30; seed++) {
+    let cases = 0
+    for (let seed = 1; seed <= 30; seed++) {
+        it(`matches the scanning path over random rows, writes and queries (seed ${seed})`, async () => {
             const r = rng(seed)
             const ctx = load()
             const { store, $x } = ctx
@@ -232,7 +232,10 @@ describe('$query equal $id: randomized differential', () => {
                     cases++
                 }
             }
-        }
+        })
+    }
+
+    it('covered every case', () => {
         expect(cases).toBeGreaterThanOrEqual(7000)
     })
 })

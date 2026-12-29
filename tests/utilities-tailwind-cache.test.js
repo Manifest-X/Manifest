@@ -10,6 +10,7 @@ import { readFileSync } from 'fs'
 import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { budget } from './helpers/time-budget.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const bundleSrc = readFileSync(join(__dirname, '../lib/manifest.utilities.js'), 'utf8')
@@ -19,6 +20,9 @@ const CSS = '/*! tailwindcss v4.3.1 */ :root{--text-xs:0.75rem} .p-4{padding:1re
 const A = '@theme { --color-a: red; }'
 const B = '@theme { --color-b: blue; }'
 const wait = (ms) => new Promise(r => setTimeout(r, ms))
+const until = (check) => vi.waitFor(check, { timeout: budget(4000), interval: 5 })
+const saves = (state) => until(() => expect(state.saved).toBeTruthy())
+const frame = () => new Promise(r => requestAnimationFrame(r))
 const block = (t) => `<style type="text/tailwindcss">${t}</style>`
 const idFor = (blocks) => 'id-' + blocks.length + '-' + blocks.join('|').length
 
@@ -61,8 +65,12 @@ const engineArrives = (css = CSS + ' .pt-7{padding-top:1.75rem}') => {
 }
 const entries = () => { const i = JSON.parse(localStorage.getItem(KEY) || 'null'); return i ? i.ids.map(id => JSON.parse(localStorage.getItem(`${KEY}:${id}`))) : [] }
 
-// One window per file: detach the previous boot's observers
-afterEach(() => { window.__tailwindCache?.stop?.() })
+// One window per file: detach the previous boot's observers. A handoff attaches its last one
+// two frames after the engine loads; stopping sooner leaves it to answer the next test
+afterEach(async () => {
+    for (let i = 0; i < 4; i++) await frame()
+    window.__tailwindCache?.stop?.()
+})
 
 beforeEach(() => {
     localStorage.clear()
@@ -119,7 +127,8 @@ describe('Tailwind cache: replay mode', () => {
         expect(document.querySelector('style[data-tailwind-cache]')).not.toBeNull()
         const cachedNext = state.style.nextElementSibling
         const engine = engineArrives()
-        await wait(50)
+        await until(() => expect(events.length).toBeGreaterThan(0))
+        await wait(20)
         expect(document.querySelector('style[data-tailwind-cache]')).toBeNull()
         expect(document.querySelector('[data-tailwind-seed]')).toBeNull()
         expect(engine.nextElementSibling).toBe(cachedNext)
@@ -179,7 +188,7 @@ describe('Tailwind cache: engine mode', () => {
     it('records the engine output, the tokens it was shown, the ordered blocks and the variants text', async () => {
         const { state } = await boot({ bodyHtml: '<div class="p-4 author-thing"></div>', headHtml: block(A) + block(B) })
         engineArrives(CSS)
-        await wait(1200)
+        await saves(state)
         const [saved] = entries()
         expect(saved.v).toBe('test|v')
         expect(saved.css).toBe(CSS)
@@ -191,7 +200,7 @@ describe('Tailwind cache: engine mode', () => {
     })
 
     it('records classes that came and went, <template> contents and literal Alpine class strings, showing the engine the ones not on the page', async () => {
-        await boot({
+        const { state } = await boot({
             bodyHtml: `<div class="p-4"><button :class="open ? 'bg-indigo-600 text-white' : { 'ring-2': x, active: y }">b</button>
                 <div x-transition:enter="transition ease-out" x-transition:enter-start="opacity-0 scale-90"></div>
                 <template x-if="t"><section class="grid-cols-3"><template><i class="col-span-2"></i></template></section></template></div>`
@@ -202,7 +211,7 @@ describe('Tailwind cache: engine mode', () => {
         const el = document.querySelector('.p-4')
         el.classList.add('scale-95')
         el.classList.remove('scale-95')
-        await wait(1300)
+        await saves(state)
         const [saved] = entries()
         for (const t of ['scale-95', 'bg-indigo-600', 'text-white', 'ring-2', 'active', 'transition', 'ease-out', 'opacity-0', 'scale-90', 'grid-cols-3', 'col-span-2', 'p-4']) expect(saved.tokens).toContain(t)
         expect(carriers.every(c => c.startsWith('head:'))).toBe(true)
@@ -211,11 +220,11 @@ describe('Tailwind cache: engine mode', () => {
     })
 
     it('carries the cached tokens forward after a seeded handoff', async () => {
-        await boot({ record: rec({ tokens: ['p-4', 'card', 'from-page-a'] }) })
+        const { state } = await boot({ record: rec({ tokens: ['p-4', 'card', 'from-page-a'] }) })
         document.body.insertAdjacentHTML('beforeend', '<span class="pt-7"></span>')
         await wait(10)
         engineArrives()
-        await wait(1300)
+        await saves(state)
         const [saved] = entries()
         expect(saved.tokens).toEqual(expect.arrayContaining(['from-page-a', 'pt-7', 'p-4']))
         expect(saved.css).toContain('.pt-7')
@@ -224,7 +233,7 @@ describe('Tailwind cache: engine mode', () => {
     it('saves at most once per interval, and flushes on pagehide', async () => {
         const { state } = await boot()
         const engine = engineArrives(CSS)
-        await wait(1200)
+        await saves(state)
         const first = state.saved
         expect(first).toBeTruthy()
         document.body.insertAdjacentHTML('beforeend', '<span class="pt-3"></span>')
@@ -238,9 +247,9 @@ describe('Tailwind cache: engine mode', () => {
 
     it('keeps one entry per block set, at most four, newest first', async () => {
         for (let i = 0; i < 6; i++) {
-            await boot({ headHtml: block(`@theme { --c: ${'x'.repeat(i + 1)}; }`) })
+            const { state } = await boot({ headHtml: block(`@theme { --c: ${'x'.repeat(i + 1)}; }`) })
             engineArrives(CSS)
-            await wait(1400)
+            await saves(state)
             window.__tailwindCache.stop()
         }
         const index = JSON.parse(localStorage.getItem(KEY))
@@ -257,7 +266,7 @@ describe('Tailwind cache: engine mode', () => {
         document.body.innerHTML = '<div class="p-4"></div>'
         await wait(10)
         engineArrives(CSS)
-        await wait(1300)
+        await saves(state)
         expect(state.recordingEnded).toBeUndefined()
         expect(entries().map(e => e.blocks)).toEqual([[A]])
     })
@@ -265,7 +274,7 @@ describe('Tailwind cache: engine mode', () => {
     it('stops recording for the page view when a block is added (no later sheet is attributable to a full build)', async () => {
         const { state } = await boot()
         const engine = engineArrives(CSS)
-        await wait(1300)
+        await saves(state)
         const first = state.saved
         expect(first).toBeTruthy()
         document.head.insertAdjacentHTML('beforeend', block('@theme { --c: 1; }'))
@@ -283,7 +292,7 @@ describe('Tailwind cache: engine mode', () => {
         it(`stops recording for the page view when a block is ${how} (the engine does not rebuild)`, async () => {
             const { state } = await boot({ headHtml: block(A) })
             const engine = engineArrives(CSS)
-            await wait(1300)
+            await saves(state)
             const first = state.saved
             expect(first).toBeTruthy()
             document.body.insertAdjacentHTML('beforeend', `<div id="cmp">${block(B)}</div>`)
@@ -308,8 +317,7 @@ describe('Tailwind cache: engine mode', () => {
     it('over the cap: stops recording at once, marks the block set, and a later visit skips recording', async () => {
         const { state } = await boot()
         engineArrives('/*! tailwindcss */' + 'x'.repeat(260 * 1024))
-        await wait(1300)
-        expect(state.over).toBe(true)
+        await until(() => expect(state.over).toBe(true))
         const index = JSON.parse(localStorage.getItem(KEY))
         expect(Object.keys(index.over)).toEqual([idFor([])])
         window.__tailwindCache.stop()
@@ -325,9 +333,9 @@ describe('Tailwind cache: engine mode', () => {
         localStorage.setItem(KEY + ':orphan', '{}')
         localStorage.setItem('tailwind-engine-cache:v1', '{}')
         localStorage.setItem('unrelated', 'x')
-        await boot()
+        const { state } = await boot()
         engineArrives(CSS)
-        await wait(1300)
+        await saves(state)
         expect(localStorage.getItem(KEY + ':orphan')).toBeNull()
         expect(localStorage.getItem('tailwind-engine-cache:v1')).toBeNull()
         expect(localStorage.getItem('unrelated')).toBe('x')

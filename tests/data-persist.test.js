@@ -40,7 +40,8 @@ const idb = createIndexedDB()
 const DB = () => `manifest:${window.location.origin}`
 const released = []
 const tick = () => Alpine.nextTick()
-const settle = (ms = 80) => new Promise(r => setTimeout(r, ms))
+const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+const settle = async (ms = 80) => { await sleep(ms); await idb.idle() }
 const rows = (prefix, n, from = 0) => Array.from({ length: n }, (_, i) => ({ $id: `${prefix}${from + i}`, name: `${prefix} ${from + i}`, n: from + i }))
 const ids = (list) => (Array.isArray(list) ? list.map(r => r.$id) : [])
 const record = (scope, source, rowsOrObject, extra = {}) => ({
@@ -124,7 +125,8 @@ async function load(opts = {}) {
     vm.createContext(ctx)
     const scripts = opts.realApi ? [SUBSCRIPTS[0], SUBSCRIPTS[1], API_SUBSCRIPT, ...SUBSCRIPTS.slice(2)] : SUBSCRIPTS
     for (const [name, src] of scripts) vm.runInContext(src, ctx, { filename: name })
-    for (let i = 0; i < 60 && !Alpine.store('data')?._ready; i++) await settle(5)
+    for (let i = 0; i < 60 && !Alpine.store('data')?._ready; i++) await sleep(5)
+    await idb.idle() // a stall can pass the boot hydration cap
     const store = window.ManifestDataStore
     const main = window.ManifestDataMain
     const persist = window.ManifestDataPersist
@@ -208,12 +210,13 @@ describe('boot tier', () => {
 
     it('a late hydration is discarded once a fresh landing has happened', async () => {
         idb.seed(DB(), record('', 'chats', [...rows('c', 2), { $id: 'gone', name: 'late' }]))
-        idb.delayMs = 40 // IndexedDB slower than the network and the boot cap
+        const release = idb.hold() // IndexedDB slower than the network and the boot cap
         const { main, data, $x } = await load()
         expect(data().chats).toBeUndefined()
         await main.loadDataSource('chats')
         expect($x().chats.$stale).toBe(false)
-        await settle(200)
+        release()
+        await settle(60)
         expect(ids(data().chats)).toEqual(['c0', 'c1'])
         expect($x().chats.$stale).toBe(false)
     })
@@ -241,7 +244,7 @@ describe('write path', () => {
     it('writes are debounced 500ms after the last landing of that source; due sources share one transaction', async () => {
         const { main, records } = await load()
         await main.loadDataSource('chats')
-        await settle(300)
+        await sleep(300)
         expect(records()).toEqual([])
         await main.loadDataSource('settings')
         await settle(250)
@@ -257,7 +260,7 @@ describe('write path', () => {
         let n = 0
         const busy = setInterval(() => { store.landRows('chats', [{ $id: 'c0', name: 'tick ' + (++n) }], { mode: 'append' }) }, 200)
         try {
-            await settle(persist.WRITE_MAX_WAIT_MS - 1200)
+            await sleep(persist.WRITE_MAX_WAIT_MS - 1200)
             expect(records()).toEqual([]) // every landing restarts the debounce
             await settle(1700)
             const rec = records().find(r => r.source === 'chats')

@@ -4,6 +4,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { boot, until, sleep } from './helpers/auth-boot-harness.js'
+import { budget } from './helpers/time-budget.js'
 
 const user = { $id: 'uA', email: 'a@x' }
 const persisted = { isAuthenticated: true, isAnonymous: false, user }
@@ -106,12 +107,13 @@ for (const [label, cfg] of [['without template roles', baseCfg], ['with template
             await viewing()
             pending(page.fake, 'teams.listMemberships', 't1').resolve(members('t1'))
             await until(() => page.events.some(e => e.type === 'teams-loaded'))
-            const before = page.fake.names().filter(n => n === 'teams.list').length
-            await sleep(2100)
-            expect(page.fake.names().filter(n => n === 'teams.list').length - before).toBeGreaterThanOrEqual(15)
+            const polls = () => page.fake.names().filter(n => n === 'teams.list').length
+            const before = polls()
+            await until(() => polls() - before >= 20, budget(6000))
+            await sleep(30)
             expectOnT2(page.store, cfg)
             page.store.stopTeamsPolling()
-        }, 8000)
+        }, budget(8000))
     })
 }
 

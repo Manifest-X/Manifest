@@ -95,6 +95,7 @@ describe('boot identity requests', () => {
         let manual = false
         const { fake, events, store } = boot({ cfg, persisted: signedIn, responder: n => (manual ? undefined : n === 'account.get' ? offline() : n === 'account.listSessions' ? emailSession : undefined) })
         await initialized(events)
+        await until(() => !fake.pending().length) // else settle() below answers a boot call
         manual = true
         expect(store._sessionUnverified).toBe(true)
         const before = fake.calls.length
