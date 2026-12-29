@@ -39,6 +39,7 @@ export function editStrings() {
         if (!/\s/.test(s) && /[\/+]|-\{\d\}|\{\d\}-|^\w+-\w/.test(s)) return
         if (/^\(|^(Arrow|Key|Digit)[A-Z]\w*$|^[0-9]+x?[a-z]*$/.test(s)) return
         if (/^(span-|flip-|repeating-|hover:|selection:)/.test(s)) return
+        if (/^[a-z][a-z0-9-]*:[a-z0-9-]+$/.test(s)) return
         if (/^[A-Z_]+$/.test(s) || /^[a-z]+([A-Z][a-z]+)+$/.test(s)) return
         out.add(s)
     }

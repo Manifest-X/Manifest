@@ -153,3 +153,21 @@ it('changes every copy through the component, and one copy on its own tag', asyn
     writeFileSync(path.join(dir, 'components/card.html'), '<article class="col"></article>\n<footer></footer>\n')
     expect((await attr({ ...card, copies: 'every', set: {}, classes: { add: ['shadow'], remove: [] } })).reason).toMatch(/more than one top-level/)
 })
+
+it('writes the module settings the edit bar offers, and nothing that runs code', async () => {
+    const page = `<!doctype html>\n<html>\n<body>\n  <span x-icon="lucide:smile"></span>\n  <pre x-code="javascript"><code>a</code></pre>\n  <form action="/_forms/contact"></form>\n  <button x-dropdown="m">Menu</button>\n</body>\n</html>\n`
+    writeFileSync(path.join(dir, 'index.html'), page)
+    const icon = { tag: 'span', match: { 'x-icon': 'lucide:smile' } }
+    expect((await attr({ ...icon, set: { 'x-icon': 'mdi:heart' } })).status).toBe('written')
+    expect(src('index.html')).toContain('<span x-icon="mdi:heart"></span>')
+    expect((await attr({ tag: 'span', match: { 'x-icon': 'mdi:heart' }, set: { 'x-icon': "alert(1)" } })).status).toBe('error')
+    expect((await attr({ tag: 'pre', match: { 'x-code': 'javascript' }, set: { 'x-code': 'css', lines: '' } })).status).toBe('written')
+    expect(src('index.html')).toContain('<pre x-code="css" lines><code>')
+    expect((await attr({ tag: 'pre', match: { 'x-code': 'css' }, set: { 'x-code': 'x()' } })).status).toBe('error')
+    const form = { tag: 'form', match: { action: '/_forms/contact' } }
+    expect((await attr({ ...form, set: { 'x-submit': '', method: 'post' } })).status).toBe('written')
+    expect((await attr({ tag: 'form', match: { action: '/_forms/contact', 'x-submit': '', method: 'post' }, set: { 'x-submit': 'send()' } })).status).toBe('error')
+    expect((await attr({ tag: 'form', match: { action: '/_forms/contact', 'x-submit': '', method: 'post' }, set: { action: 'javascript:x' } })).status).toBe('error')
+    expect((await attr({ tag: 'button', match: { 'x-dropdown': 'm' }, set: { 'x-dropdown': null, 'x-dropdown.hover': 'm' } })).status).toBe('written')
+    expect(src('index.html')).toContain('<button x-dropdown.hover="m">Menu</button>')
+})
