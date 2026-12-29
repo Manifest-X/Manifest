@@ -4,8 +4,19 @@
 // slows every request, `failPut` injects a quota-style error.
 export function createIndexedDB() {
     const databases = new Map() // name -> { version, stores: Map<name, { keyPath, records: Map }> }
-    const api = { opens: 0, delayMs: 0, failPut: null, databases }
-    const later = (fn) => setTimeout(fn, api.delayMs)
+    const api = { opens: 0, pending: 0, delayMs: 0, failPut: null, databases }
+    let held = null
+    const later = (fn) => {
+        if (held) return held.push(fn)
+        api.pending++
+        setTimeout(() => { api.pending--; fn() }, api.delayMs)
+    }
+    // Requests made while held are answered only after the returned release
+    api.hold = () => { held = []; return () => { const fns = held; held = null; fns.forEach(later) } }
+    // Resolves once no request, nor one its answer led to, is outstanding
+    api.idle = async () => {
+        for (let quiet = 0; quiet < 3; quiet = api.pending ? 0 : quiet + 1) await new Promise(r => setTimeout(r, 0))
+    }
     const clone = (v) => (v === undefined ? v : JSON.parse(JSON.stringify(v)))
 
     class Request {
@@ -124,6 +135,6 @@ export function createIndexedDB() {
         const store = databases.get(dbName)?.stores.get(storeName)
         return store ? [...store.records.values()].map(clone) : []
     }
-    api.reset = () => { databases.clear(); api.opens = 0; api.delayMs = 0; api.failPut = null }
+    api.reset = () => { databases.clear(); api.opens = 0; api.delayMs = 0; api.failPut = null; held = null }
     return api
 }

@@ -4,13 +4,15 @@
  * of every rendered icon on any insertion) stays paused.
  */
 import { readFileSync } from 'fs'
-import { describe, it, expect, beforeAll } from 'vitest'
+import { describe, it, expect, beforeAll, vi } from 'vitest'
 import path from 'path'
 import { fileURLToPath } from 'url'
+import { budget } from './helpers/time-budget.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const SRC = readFileSync(path.join(__dirname, '../src/scripts/manifest.icons.js'), 'utf8')
 const wait = (ms) => new Promise(r => setTimeout(r, ms))
+const until = (check) => vi.waitFor(check, { timeout: budget(4000), interval: 5 })
 const HOUSE = { body: '<path d="M0 0h24v24H0z"/>', width: 24, height: 24 }
 const STAR = { body: '<path d="M1 1h2v2H1z"/>', width: 24, height: 24 }
 
@@ -28,7 +30,7 @@ beforeAll(async () => {
     })
     window.Iconify.addIcon('lucide:house', HOUSE)
     window.Iconify.addIcon('lucide:star', STAR)
-    await wait(30)
+    await until(() => expect(window.__manifestIconScanning).toBe(true))
 })
 
 const host = (tag = 'i') => document.getElementById('list').appendChild(document.createElement(tag))
@@ -63,8 +65,8 @@ describe('icons scan where they are created', () => {
         const el = host()
         processIcon(el, 'lucide:late')
         expect(el.querySelector('svg')).toBeNull()
-        await wait(120)
-        expect(el.querySelector('svg')?.getAttribute('data-icon')).toBe('lucide:late')
+        // Its landing rescans the document: must be over before the read-count test
+        await until(() => expect(el.querySelector('svg')?.getAttribute('data-icon')).toBe('lucide:late'))
     })
 
     it('authored Iconify placeholders added later still render', async () => {
@@ -76,9 +78,10 @@ describe('icons scan where they are created', () => {
         direct.setAttribute('data-icon', 'lucide:house')
         const parent = host('div')
         parent.appendChild(direct)
-        await wait(20)
-        expect(wrap.querySelector('svg.iconify')).not.toBeNull()
-        expect(parent.querySelector('svg.iconify')).not.toBeNull()
+        await until(() => {
+            expect(wrap.querySelector('svg.iconify')).not.toBeNull()
+            expect(parent.querySelector('svg.iconify')).not.toBeNull()
+        })
     })
 
     it('an unrelated insertion never re-reads the rendered icons', async () => {

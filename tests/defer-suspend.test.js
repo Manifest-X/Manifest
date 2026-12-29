@@ -490,26 +490,35 @@ describe('suspension API and switches', () => {
         const L = Alpine.reactive({ rows: [] })
         globalThis.L = L
         mount(`<div x-data><template x-for="r in L.rows" :key="r"><div><b x-text="r"></b><i :class="'r' + r"></i></div></template></div>`)
+        // CPU time, best of interleaved rounds: wall time also counts whatever else the machine runs
+        const cpu = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1000 }
         const land = async (base) => {
-            const t0 = performance.now()
+            const t0 = cpu()
             L.rows = Array.from({ length: 100 }, (_, i) => base + i)
             await settle(1)
-            return performance.now() - t0
+            const ms = cpu() - t0
+            L.rows = []
+            await settle(1)
+            return ms
         }
-        const withSuspended = []
-        for (let k = 0; k < 5; k++) { withSuspended.push(await land(k * 1000)); L.rows = []; await settle(1) }
-        window.ManifestDeferConfig.suspend = false
-        for (let i = 0; i < 48; i++) D.hold($('#c' + i))
-        await settle()
-        expect(D.stats().suspended).toBe(base)
-        const without = []
-        for (let k = 0; k < 5; k++) { without.push(await land(100000 + k * 1000)); L.rows = []; await settle(1) }
+        const withSuspended = [], without = []
+        for (let k = 0; k < 5; k++) {
+            window.ManifestDeferConfig.suspend = true
+            for (let i = 0; i < 48; i++) D.release($('#c' + i))
+            await settle()
+            expect(D.stats().suspended).toBe(base + 48)
+            withSuspended.push(await land(k * 1000))
+            window.ManifestDeferConfig.suspend = false
+            for (let i = 0; i < 48; i++) D.hold($('#c' + i))
+            await settle()
+            expect(D.stats().suspended).toBe(base)
+            without.push(await land(100000 + k * 1000))
+        }
         window.ManifestDeferConfig.suspend = true
         for (let i = 0; i < 48; i++) D.release($('#c' + i))
         await settle()
-        const med = (a) => a.slice().sort((x, y) => x - y)[2]
-        console.log(`[P8.1] 100-row landing median: ${med(withSuspended).toFixed(1)} ms with 48 suspended roots, ${med(without).toFixed(1)} ms with none`)
-        expect(med(withSuspended)).toBeLessThan(med(without) * 2 + 20)
+        console.log(`[P8.1] 100-row landing CPU: ${Math.min(...withSuspended).toFixed(1)} ms with 48 suspended roots, ${Math.min(...without).toFixed(1)} ms with none`)
+        expect(Math.min(...withSuspended)).toBeLessThan(Math.min(...without) * 2 + 20)
     })
 
     it('suspends right after a prewarm render', async () => {

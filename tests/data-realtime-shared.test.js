@@ -290,7 +290,8 @@ describe('one shared realtime client per tab', () => {
         let runs = 0
         const e = Alpine.effect(() => { void store._v.other; runs++ })
         store._v.other = 1
-        await settle()
+        // Alpine flushes in microtasks; a timer turn could let the post-load version bump in
+        for (let i = 0; i < 5; i++) await null
         Alpine.release(e)
         expect(runs).toBe(2)
     })

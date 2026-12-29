@@ -11,6 +11,7 @@ import vm from 'vm'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import Alpine from 'alpinejs'
+import { isolateVm } from './helpers/vm-isolation.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DATA = path.join(__dirname, '../src/scripts/data')
@@ -27,13 +28,15 @@ const SUBSCRIPTS = [
 ].map(f => [f, readFileSync(path.join(DATA, f), 'utf8')])
 
 const released = []
+let iso = null
 const tick = () => Alpine.nextTick()
 
 function load(order) {
     window.Alpine = Alpine
     window.ManifestDataConfig = { getManifest: () => ({ data: { fine: { granular: true }, plain: {}, odd: { granular: 'yes' } } }) }
+    iso = isolateVm()
     const ctx = {
-        window, document, Alpine, console, setTimeout, clearTimeout, performance,
+        window, document, Alpine, console, ...iso.timers, clearTimeout, performance,
         requestAnimationFrame: cb => window.requestAnimationFrame(cb),
         cancelAnimationFrame: id => window.cancelAnimationFrame(id),
         CustomEvent: window.CustomEvent, Event: window.Event, location: window.location, history: window.history,
@@ -50,7 +53,8 @@ function load(order) {
     return { store, mut: window.ManifestDataMutations, $x, effect, data: () => Alpine.store('data') }
 }
 
-afterEach(() => { released.splice(0).forEach(e => Alpine.release(e)); delete window.ManifestDataConfig })
+// A landed load bumps every source 200ms later: cancelled here, or it hits the next test's store
+afterEach(() => { released.splice(0).forEach(e => Alpine.release(e)); iso?.release(); iso = null; delete window.ManifestDataConfig })
 
 const rows = (n) => Array.from({ length: n }, (_, i) => ({ $id: `r${i}`, name: `row ${i}`, status: i % 2 ? 'open' : 'closed', n: i }))
 

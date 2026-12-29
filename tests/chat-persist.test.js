@@ -29,7 +29,8 @@ const DAY = 86400000
 const idb = createIndexedDB()
 const DB = () => `manifest:${window.location.origin}`
 const released = []
-const settle = (ms = 30) => new Promise(r => setTimeout(r, ms))
+const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+const settle = async (ms = 30) => { await sleep(ms); await idb.idle() }
 const msg = (id, i, extra = {}) => ({ id, conversationId: 'c1', author: { id: 'ana', displayName: 'Ana' }, body: { text: `msg ${id}` }, ts: 1000 + i, status: 'delivered', ...extra })
 const msgs = (prefix, n) => Array.from({ length: n }, (_, i) => msg(`${prefix}${i}`, i))
 const ids = (list) => list.map(m => m.id)
@@ -90,7 +91,7 @@ async function load(opts = {}) {
     const dp = window.ManifestDataPersist
     const cp = window.ManifestChatPersist
     dp.configure(manifest)
-    await settle(5)
+    await sleep(5)
     window.ensureManifestChatInitialized()
     const chat = Alpine.evaluate(document.body, '$chat')
     const net = makeNet()
@@ -140,7 +141,7 @@ describe('snapshot (write path)', () => {
     it('writes are debounced 500ms after the last change of that conversation', async () => {
         const { open, records } = await load({ persist: true })
         open('c1')
-        await settle(300)
+        await sleep(300)
         expect(records()).toEqual([])
         await settle(400)
         expect(records().map(r => r.key).sort()).toEqual(['|chat', '|chat|c1'])
@@ -499,7 +500,7 @@ describe('scope', () => {
         await cp.flushPending()
         expect(keys()).toEqual(['|chat', '|chat|c1'])
         open('c2')
-        await settle()
+        await sleep(30) // landed, its debounced write not due
         expect(cp.state.pending.size).toBeGreaterThan(0)
         dispatch('manifest:auth:session-cleared')
         await settle(40)
