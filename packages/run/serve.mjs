@@ -1206,7 +1206,7 @@ const BAR_DIRECTIVES = [
   [/^x-code$/, (v, t) => t === 'pre' && (v === '' || WORD.test(v))],
   [/^x-date(\.(range|multiple))?$/, (v, t) => /^(input|button)$/.test(t) && v === ''],
   [/^x-combobox(\.(multiple|chips|create|strict))*$/, (v, t) => /^(input|textarea|button)$/.test(t) && (v === '' || WORD.test(v))],
-  [/^x-colorpicker\.swatch$/, (v, t) => t === 'button' && v === ''],
+  [/^x-colorpicker\.swatch$/, (v, t) => t === 'button' && (v === '' || /^\[\s*(['"])(solid|gradient|library)\1(\s*,\s*(['"])(solid|gradient|library)\4){0,2}\s*\]$/.test(v))],
   [/^x-submit$/, (v, t) => t === 'form' && v === ''],
   [/^x-dropdown(\.(hover|context))?$/, (v, t) => WORD.test(v)],
   [/^x-tab$/, (v) => WORD.test(v)],
@@ -3029,7 +3029,8 @@ function structureEdit(p, manifest) {
     if (kids.length && !one || one && one.children.length) return { status: 'error', reason: 'This code block has parts the page adds, so it can\'t be changed here. Ask your AI to change it.' };
     const box = one || n, next = p.text.replace(/\r\n?/g, '\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     if (next === html.slice(box.innerStart, box.innerEnd)) return { status: 'noop', file: rel };
-    return write(new Map([[file, html.slice(0, box.innerStart) + next + html.slice(box.innerEnd)]]));
+    const out = html.slice(0, box.innerStart) + next + html.slice(box.innerEnd);
+    return write(new Map([[file, out]]), { region: out.slice(n.tagStart, n.closeEnd + next.length - (box.innerEnd - box.innerStart)) });
   }
   if (p.op === 'inner') {
     if (NOT_COPY.test(n.name)) return { status: 'error', reason: 'This can\'t be changed here. Ask your AI to change it.' };
@@ -3268,7 +3269,9 @@ function structureEdit(p, manifest) {
     if (!(to === from || (FIELD_ROOTS.has(to) && FIELD_ROOTS.has(from)) || (to === 'svg' && svgFile))) return no;
     if (from !== 'svg' && NOT_COPY.test(from)) return no;
     // What's written in the source must be what the page shows, or the swap would lose it.
-    const bound = (k) => k.implied || /-/.test(k.name) || /^(template|slot|script|style|textarea|noscript)$/.test(k.name) || scanTag(openOf(html, k)).attrs.some(a => /^(x-|:|@)/.test(a.lower)) || k.children.some(bound);
+    // Settings the bar writes on an empty element (an avatar's or divider's x-icon) are fine: the page fills them, not the source.
+    const own = (k, a) => { const v = a.value == null ? '' : decodeEntities(a.value, true); return TIP_NAME.test(a.lower) ? plainTip(v) : barDirective(a.lower, v, k.name) === null && !k.children.length; };
+    const bound = (k) => k.implied || /-/.test(k.name) || /^(template|slot|script|style|textarea|noscript)$/.test(k.name) || scanTag(openOf(html, k)).attrs.some(a => /^(x-|:|@)/.test(a.lower) && !own(k, a)) || k.children.some(bound);
     if (svgFile ? n.children.some(bound) : bound(n)) return { status: 'error', reason: 'Part of this comes from data or a script, so it can\'t be changed here. Ask your AI to change it.' };
     let made = clean.markup;
     if (svgFile) {

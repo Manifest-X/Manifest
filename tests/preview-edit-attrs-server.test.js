@@ -172,6 +172,15 @@ it('writes the module settings the edit bar offers, and nothing that runs code',
     expect(src('index.html')).toContain('<button x-dropdown.hover="m">Menu</button>')
 })
 
+it('writes which panels a colour swatch shows, as a plain list', async () => {
+    writeFileSync(path.join(dir, 'index.html'), `<!doctype html>\n<html>\n<body>\n  <button x-colorpicker.swatch aria-label="Colour"></button>\n</body>\n</html>\n`)
+    const sw = { tag: 'button', match: { 'x-colorpicker.swatch': '', 'aria-label': 'Colour' } }
+    expect((await attr({ ...sw, set: { 'x-colorpicker.swatch': "['solid', 'library']", value: '#3b82f6' } })).status).toBe('written')
+    expect(src('index.html')).toContain(`<button x-colorpicker.swatch="['solid', 'library']" aria-label="Colour" value="#3b82f6"></button>`)
+    const now = { tag: 'button', match: { 'x-colorpicker.swatch': "['solid', 'library']", 'aria-label': 'Colour', value: '#3b82f6' } }
+    for (const bad of ["['solid', x]", "picker", "['solid'] + 1"]) expect((await attr({ ...now, set: { 'x-colorpicker.swatch': bad } })).status).toBe('error')
+})
+
 it('writes chart settings and button messages only as plain values', async () => {
     const page = `<!doctype html>\n<html>\n<body>\n  <div x-chart="{ type: 'line', labels: ['A'], series: [{ name: 'S', data: [1] }] }"></div>\n  <button>Go</button>\n</body>\n</html>\n`
     writeFileSync(path.join(dir, 'index.html'), page)

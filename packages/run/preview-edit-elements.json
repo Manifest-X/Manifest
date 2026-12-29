@@ -282,7 +282,7 @@
 "name": "Video",
 "group": "Media",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><path d=\"m16 13l5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5\"/><rect width=\"14\" height=\"12\" x=\"2\" y=\"6\" rx=\"2\"/></g>",
-"markup": "<video controls></video>",
+"markup": "<video controls class=\"w-full aspect-video\"></video>",
 "fill": null,
 "holds": "none"
 },
@@ -476,15 +476,6 @@
 "group": "Menus",
 "icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><rect width=\"20\" height=\"16\" x=\"2\" y=\"4\" rx=\"2\"/><path d=\"M6 8h.01M10 8h.01M14 8h.01\"/></g>",
 "markup": "<div class=\"col gap-4\"><div role=\"tablist\"><button x-tab=\"{{id}}-1\">Tab 1</button><button x-tab=\"{{id}}-2\">Tab 2</button></div><div id=\"{{id}}-1\" x-tabpanel=\"{{id}}\">Tab 1 content</div><div id=\"{{id}}-2\" x-tabpanel=\"{{id}}\">Tab 2 content</div></div>",
-"fill": null,
-"holds": "none"
-},
-{
-"key": "tab-bars",
-"name": "Tab bar",
-"group": "Menus",
-"icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><rect width=\"20\" height=\"8\" x=\"2\" y=\"8\" rx=\"4\"/><rect width=\"8\" height=\"4\" x=\"4\" y=\"10\" rx=\"2\"/></g>",
-"markup": "<div role=\"tablist\"><button class=\"selected\">Option 1</button><button>Option 2</button><button>Option 3</button></div>",
 "fill": null,
 "holds": "none"
 }

@@ -276,7 +276,7 @@ it('changes an element into another, keeping its words and attributes', async ()
     r = await structure({ op: 'retag', ...hero, element: 'grid' })
     expect(r.markup.startsWith('<div class="grid grid-cols-2 gap-4 hero p-4">\n    <h1>Title</h1>')).toBe(true)
     writeFileSync(path.join(dir, 'index.html'), PAGE)
-    r = await structure({ op: 'retag', ...second, element: 'tab-bars' })
+    r = await structure({ op: 'retag', ...second, element: 'tables' })
     expect(r.reason).toMatch(/would be lost/)
     writeFileSync(path.join(dir, 'index.html'), PAGE)
     expect((await structure({ op: 'retag', tag: 'article', match: { class: 'card' }, instance: { name: 'card', nth: 0, count: 2 }, element: 'box' })).status).toBe('error')
@@ -683,6 +683,21 @@ it('swaps an SVG for cleaned drawing code, and loads SVG files', async () => {
     r = await structure({ op: 'outer', ...drawn, markup: '<svg viewBox="0 0 8 8" class="size-10"><circle cx="4" cy="4" r="3"></circle></svg>' })
     expect(r.status, r.reason).toBe('written')
     expect(src('index.html')).toContain('<circle cx="4" cy="4" r="3"></circle>')
+})
+
+it('rewrites an avatar or divider with the icon settings the bar writes', async () => {
+    let r
+    writeFileSync(path.join(dir, 'index.html'), `<!doctype html>\n<html>\n<body>\n  <div class="avatar" x-icon="lucide:user"></div>\n  <div class="divider">Or</div>\n</body>\n</html>\n`)
+    r = await structure({ op: 'outer', tag: 'div', match: { class: 'avatar', 'x-icon': 'lucide:user' }, before: [], markup: '<div class="avatar"><span>AB</span></div>' })
+    expect(r.status, r.reason).toBe('written')
+    r = await structure({ op: 'outer', tag: 'div', match: { class: 'divider' }, before: ['Or'], markup: '<div class="divider"><span x-icon="lucide:star"></span> Or</div>' })
+    expect(r.status, r.reason).toBe('written')
+    expect(src('index.html')).toContain('<div class="avatar"><span>AB</span></div>\n  <div class="divider"><span x-icon="lucide:star"></span> Or</div>')
+    expect((await structure({ op: 'outer', tag: 'div', match: { class: 'divider' }, before: ['Or'], markup: '<div class="divider"><span x-icon="alert(1)"></span></div>' })).status).toBe('error')
+    expect((await structure({ op: 'outer', tag: 'div', match: { class: 'avatar' }, before: ['AB'], markup: '<div class="avatar" x-text="x"></div>' })).status).toBe('error')
+    writeFileSync(path.join(dir, 'index.html'), `<!doctype html>\n<html>\n<body>\n  <div class="avatar" x-icon="lucide:user" x-tooltip="'Ann'"></div>\n</body>\n</html>\n`)
+    r = await structure({ op: 'outer', tag: 'div', match: { class: 'avatar', 'x-icon': 'lucide:user', 'x-tooltip': "'Ann'" }, before: [], markup: `<div class="avatar" x-tooltip="'Ann'"><span>AN</span></div>` })
+    expect(r.status, r.reason).toBe('written')
 })
 
 it('keeps SVG loading to public addresses, and swaps only what the source writes plainly', async () => {

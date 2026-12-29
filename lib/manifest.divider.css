@@ -58,7 +58,7 @@
         width: fit-content;
         min-width: 1px;
         height: auto;
-        min-height: 100%;
+        min-height: max(100%, var(--spacing-field-height, 2.25rem));
         margin: 0 var(--spacing-field-padding, 0.625rem);
 
         &:before,
