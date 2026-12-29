@@ -1067,5 +1067,6 @@
   "This page has no Manifest colour picker. Type the gradient in its field.": "Bu sayfada Manifest renk seçici yok. Renk geçişini kendi alanına yazın.",
   "bg-{0} is already a background style. Choose another name.": "bg-{0} zaten bir arka plan stili. Başka bir ad seçin.",
   "{0} gradient background": "{0} renk geçişli arka plan",
-  "{0} gradient text": "{0} renk geçişli metin"
+  "{0} gradient text": "{0} renk geçişli metin",
+  "Select the field": "Alanı seç"
 }

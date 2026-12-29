@@ -1067,5 +1067,6 @@
   "This page has no Manifest colour picker. Type the gradient in its field.": "Den här sidan har ingen färgväljare från Manifest. Skriv övertoningen i dess fält.",
   "bg-{0} is already a background style. Choose another name.": "bg-{0} är redan en bakgrundsstil. Välj ett annat namn.",
   "{0} gradient background": "{0}-övertoning som bakgrund",
-  "{0} gradient text": "{0}-övertoning som text"
+  "{0} gradient text": "{0}-övertoning som text",
+  "Select the field": "Markera fältet"
 }

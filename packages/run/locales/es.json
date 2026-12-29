@@ -1067,5 +1067,6 @@
   "This page has no Manifest colour picker. Type the gradient in its field.": "Esta página no tiene el selector de color de Manifest. Escribe el degradado en su campo.",
   "bg-{0} is already a background style. Choose another name.": "bg-{0} ya es un estilo de fondo. Elige otro nombre.",
   "{0} gradient background": "Fondo degradado {0}",
-  "{0} gradient text": "Texto degradado {0}"
+  "{0} gradient text": "Texto degradado {0}",
+  "Select the field": "Seleccionar el campo"
 }

@@ -201,7 +201,8 @@
     return is({ TEXTAREA: 'textarea', SELECT: 'select', FORM: 'form', LABEL: 'label', IMG: 'image', PICTURE: 'image', VIDEO: 'video', AUDIO: 'audio', IFRAME: 'frame', FIGURE: 'figure', TABLE: 'table', UL: 'ul', OL: 'ol', DETAILS: 'accordion', SECTION: 'section', ARTICLE: 'article', HEADER: 'header', FOOTER: 'footer', MAIN: 'section' }[T] || (/^(P|SPAN|SMALL|LI|BLOCKQUOTE|FIGCAPTION|STRONG|B|EM|I|U|CODE|DT|DD|SUMMARY|CAPTION|TH|TD|Q|CITE|TIME|MARK|DATA)$/.test(T) ? 'text' : 'other'), name);
   }
   function labelOf(el) {
-    var t = el.tagName, c = el._manifestComponent;
+    var t = el.tagName, c = el._manifestComponent, lf = t === 'LABEL' && labelled(el);
+    if (lf) return labelOf(lf);
     if (c) { c = String(c).split('/').pop().replace(/-/g, ' '); return c.charAt(0).toUpperCase() + c.slice(1); }
     if (t.indexOf('-') > 0) { var n = t.toLowerCase().replace(/^x-/, '').replace(/-/g, ' '); return n.charAt(0).toUpperCase() + n.slice(1); }
     return whatIs(el).n;
@@ -231,16 +232,26 @@
     var hit = document.elementFromPoint(ptr.x, ptr.y); de.removeAttribute('data-preview-frames');
     return hit && hit.tagName === 'IFRAME' && t.contains(hit) ? hit : null;
   }
-  // A field and its label are one thing: the label's control, when the label wraps it.
+  // A label that wraps its field is one unit, picked whole; clicking it again goes inside to its parts.
   function labelled(lb) {
     var c = lb && lb.tagName === 'LABEL' && lb.control;
     return c && /^(INPUT|SELECT|TEXTAREA)$/.test(c.tagName) && c.type !== 'hidden' && lb.contains(c) && !lockedRoot(lb) && visible(c) ? c : null;
   }
   function wrapOf(el) { var lb = el && el.parentElement && el.closest('label'); return lb && labelled(lb) === el ? lb : null; }
-  function unitOf(el) { return wrapOf(el) || el; }
+  // Whether a point is on a label's own words, not its padding.
+  function onWords(el, x, y, deep) {
+    return Array.prototype.some.call(el.childNodes, function (n) {
+      if (deep && n.nodeType === 1 && !/^(INPUT|SELECT|TEXTAREA)$/.test(n.tagName)) return onWords(n, x, y, true);
+      if (n.nodeType !== 3 || !n.data.trim()) return false;
+      var r = document.createRange(); r.selectNodeContents(n);
+      return Array.prototype.some.call(r.getClientRects(), function (q) { return x >= q.left && x <= q.right && y >= q.top && y <= q.bottom; });
+    });
+  }
+  // A field whose unit is selected stays the unit, unless the click goes inside.
+  function keepUnit(el) { var w = el && sel && sel !== el && sel.tagName === 'LABEL' && wrapOf(el); return w && (w === sel || !sel.isConnected) ? w : el; }
   function pickAt(t) {
     if (!t || t.nodeType !== 1 || t === host) return null;
-    var lb = t.closest('label'), lc = labelled(lb); if (lc && lc !== sel && !(sel && lb.contains(sel) && sel !== lb)) t = lc;
+    var lb = t.closest('label'); if (labelled(lb) && !(sel && lb.contains(sel))) t = lb;
     var fu = frameUnder(t); if (fu) return lockedRoot(fu) || fu;
     var s = t.closest('svg'); if (s) t = s;
     var xs = t.closest('[x-svg],[x-icon],.chart'); if (xs) t = xs;
@@ -318,7 +329,7 @@
   function firstChild(el) { for (var c = el.firstElementChild; c; c = c.nextElementSibling) if (visible(c) && !/^(SCRIPT|STYLE|TEMPLATE)$/.test(c.tagName)) return c; return null; }
   function parentOf(el) { var p = el.parentElement; return p && p !== document.body && p !== document.documentElement ? p : null; }
   // What selecting the parent reaches: an element's parent, then the page.
-  function upOf(el) { if (el === document.body) return null; el = unitOf(el); return parentOf(el) || (el.parentElement === document.body ? document.body : null); }
+  function upOf(el) { if (el === document.body) return null; return parentOf(el) || (el.parentElement === document.body ? document.body : null); }
   function isPage(el) { return el === document.body; }
   // Attributes Manifest adds while the page runs; never in the source.
   var RUNTIME_ATTR = /^(contenteditable|data-component|data-processed|data-pre-rendered|data-original-placeholder|data-order)$/;
@@ -383,14 +394,14 @@
     target = el;
     if (target && target !== sel) inset(target), target.setAttribute('data-preview-edit-target', '');
   }
-  function select(el) {
-    if (el && el.tagName === 'LABEL' && labelled(el)) el = labelled(el);
+  function select(el, into) {
+    if (!into) el = keepUnit(el);
     if (sel === el) { if (el && chip.hidden && !drag) showChip(el); return; }
     if (coding && el !== coding.el) endCode(true);
     if (sel) sel.removeAttribute('data-preview-edit-selected');
     sel = el; if (panel && panelEl && panelEl !== el) closePanel();
     if (pageFrame) pageFrame.hidden = !isPage(el);
-    if (el) { setTarget(null); setHover(null); inset(el); el.setAttribute('data-preview-edit-selected', !isPage(el) && isText(el) ? 'text' : ''); showChip(el); }
+    if (el) { setTarget(null); setHover(null); inset(el); el.setAttribute('data-preview-edit-selected', !isPage(el) && !labelled(el) && isText(el) ? 'text' : ''); showChip(el); }
     else hideChip();
     setRing('sl', el);
     listFrame();
@@ -610,12 +621,13 @@
   function selectNodes(first, last) { var r = document.createRange(); r.setStartBefore(first); r.setEndAfter(last); var s = getSelection(); s.removeAllRanges(); s.addRange(r); }
   // The text to format: what's selected in the text being edited, else all of it (starting the edit if needed).
   function fmtRange() {
-    var el = sel; if (!el || !(active && active.el === el) && !isText(el)) return null;
+    var el = sel; if (!el || !(active && active.el === el) && (!isText(el) || labelled(el))) return null;
     if (!active || active.el !== el) { begin(el); if (!active) return null; var all = document.createRange(); all.selectNodeContents(el); var s0 = getSelection(); s0.removeAllRanges(); s0.addRange(all); }
     var s = getSelection(); if (!s.rangeCount) return null;
     var r = s.getRangeAt(0);
     if (!active.el.contains(r.commonAncestorContainer)) { r = document.createRange(); r.selectNodeContents(active.el); }
     if (r.collapsed || !String(r).trim()) { r = document.createRange(); r.selectNodeContents(active.el); }
+    if (Array.prototype.some.call(active.el.querySelectorAll('input,select,textarea'), function (f) { return r.intersectsNode(f); })) return null;
     // Spaces at either end stay outside the formatting.
     while (r.startContainer.nodeType === 3 && r.startOffset < r.startContainer.length && /\s/.test(r.startContainer.data[r.startOffset])) r.setStart(r.startContainer, r.startOffset + 1);
     while (r.endContainer.nodeType === 3 && r.endOffset > 0 && /\s/.test(r.endContainer.data[r.endOffset - 1])) r.setEnd(r.endContainer, r.endOffset - 1);
@@ -1122,7 +1134,7 @@
       post('/__edit/restore', { id: entry.id, back: back }).then(function (res) {
         busyUntil = 0;
         if (res.status !== 'written') { failed(res.reason || 'not saved.'); return; }
-        if (du) { hush(res.files); select(null); (back ? du.back : du.fwd)(); done(); return; }
+        if (du) { var wasUnit = !!(sel && labelled(sel)); hush(res.files); select(null); (back ? du.back : du.fwd)(); if (wasUnit && sel && wrapOf(sel)) select(wrapOf(sel), true); done(); return; }
         done(); var to = entry.go && (back ? entry.go.back : entry.go.fwd);
         if (to && to !== routeHere()) location.assign(to); else location.reload();
       }, function (e) { busyUntil = 0; release(); toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
@@ -1798,7 +1810,7 @@
   function showChip(el) {
     if (drag) return;
     chipEl = el; openFmt(false);
-    var page = isPage(el), lock = lockedRoot(el), own = lock === el, words = !page && isText(el) && !bound(el) && !calculated(el) && !cloudTarget(el);
+    var page = isPage(el), lock = lockedRoot(el), own = lock === el, words = !page && !labelled(el) && isText(el) && !bound(el) && !calculated(el) && !cloudTarget(el);
     chip.innerHTML = '<span class="ename' + (lock || page ? ' fixed' : '') + '"' + (own ? ' title="Locked"' : '') + '>' + (own ? svg('lock', 12) : '') + esc(page ? 'Page' : labelOf(el.tagName === 'LI' && listOf(el) || el)) + '</span><span class="sep"></span>' +
       (words ? btn('fmt', svg('bold', 14), 'Bold (' + MOD + 'B)', 'strong') + btn('fmt', svg('italic', 14), 'Italic (' + MOD + 'I)', 'em') + btn('linkfmt', svg('link', 14), 'Link (' + MOD + 'K)') + btn('insert', svg('smile', 14), 'Emoji and icons') + btn('fmore', svg('type', 14), 'More formatting') + '<span class="sep"></span>' : '') +
       btn('panel', svg('dots', 14), 'More options');
@@ -1827,9 +1839,10 @@
   function selectChild() {
     if (!sel) return;
     if (lockedRoot(sel)) { toast('This is locked. Unlock it to change what\'s inside.'); return; }
+    var lf = labelled(sel); if (lf) { var op0 = !panel.hidden, tb0 = panelTab; select(lf, true); if (op0) { openPanel(lf, null, tb0); keepFocus('child'); } return; }
     if (isText(sel)) { closePanel(); begin(sel); return; }
     var c = firstChild(sel); if (!c) { toast('There\'s nothing inside this to select.'); return; }
-    var open = !panel.hidden, tab = panelTab; select(c); if (open) { openPanel(c, null, tab); keepFocus('child'); }
+    var open = !panel.hidden, tab = panelTab; select(c, true); if (open) { openPanel(c, null, tab); keepFocus('child'); }
   }
 
   // The panel keeps one size for every tab (the Element tab's), and sits beside the element where it
@@ -1837,6 +1850,7 @@
   var panelEl = null, panelTab = 'element', panelSide = null, panelForm = null, panelH = 0, TABS = [['element', 'Element'], ['styles', 'Styles', 'brush'], ['settings', 'Attributes', 'gear'], ['add', 'Add', 'plus']];
   function floor() { return barHidden || pin !== 'bottom' ? 0 : 60; }
   function openPanel(el, at, tab, focus, form) {
+    el = keepUnit(el);
     if (panelEl !== el) styleLabel = false;
     if (panelEl && panelEl !== el) closePanel();
     if (panel.hidden && !(at && at.fixed) && layers && !layers.hidden) hub(null);
@@ -1847,7 +1861,7 @@
     panelEl = el; panelForm = null;
     panel.style.height = ''; panel.hidden = false;
     var keep = popState;
-    panelH = Math.max.apply(null, [elementTab(el), settingsTab(el)].map(function (b) { panel.innerHTML = panelTop('element') + '<div class="pbody">' + b + '</div>'; return panel.offsetHeight; }));
+    panelH = Math.max.apply(null, [elementTab(el), settingsTab(labelled(el) || el)].map(function (b) { panel.innerHTML = panelTop('element') + '<div class="pbody">' + b + '</div>'; return panel.offsetHeight; }));
     popState = keep;
     panelForm = form || null;
     var r = el.getBoundingClientRect(), w = 360, h = panelHeight(), vw = innerWidth, vh = innerHeight - floor(), g = 10;
@@ -1888,7 +1902,7 @@
     panelTab = tab; if (!adding) session('tab', tab);
     if (isPage(panelEl) && !adding) panelH = pageH[tab] || 420;
     var el = panelEl, locked = tab !== 'element' && lockedRoot(el);
-    var body = locked ? lockedTab(tab) : tab === 'element' ? elementTab(el) : tab === 'add' ? addTab(el) : tab === 'styles' ? stylesTab(el) : settingsTab(el);
+    var body = locked ? lockedTab(tab) : tab === 'element' ? elementTab(el) : tab === 'add' ? addTab(el) : tab === 'styles' ? stylesTab(el) : settingsTab(labelled(el) || el);
     if (!locked && (tab === 'styles' || tab === 'settings')) body = scopeBar(el, tab) + body;
     var top = panelTop(tab), tabs = !adding && !panel.hidden && panel._top === top.replace(/aria-selected="(true|false)"/g, '') && panel.querySelector('.ptop .tabs'), pb = tabs && panel.querySelector('.pbody');
     if (pb) {
@@ -2010,7 +2024,7 @@
     if (isPage(el)) return item('child', 'Select first child', RET, !firstChild(el)) + item('unselect', 'Unselect', 'Esc') + item('source', 'Open source file') + '<hr>' + item('ppages', 'Edit pages', PAGES_KEY) + item('players', 'Edit layers', LAYERS_KEY) + item('ptheme', 'Edit theme', THEME_KEY);
     var par = upOf(el), inst = instanceOf(el), lock = lockedRoot(el), own = lock === el;
     return item('parent', 'Select parent', 'Esc', !par) +
-      (isText(el) ? '' : item('child', 'Select first child', RET, !!lock || !firstChild(el))) +
+      (labelled(el) ? item('child', 'Select the field', RET, !!lock) : isText(el) ? '' : item('child', 'Select first child', RET, !!lock || !firstChild(el))) +
       item('source', inst || ownerRoot(el) ? 'Open component file' : 'Open source file') + '<hr>' +
       item('duplicate', 'Duplicate', MOD + 'D', !!lock) + item('copy', 'Copy', MOD + 'C') + item('code', 'Copy code') + item('cut', 'Cut', MOD + 'X', !!lock) +
       item('paste', 'Paste after', MOD + 'V', !!lock || !session('clip')) + '<hr>' +
@@ -2048,7 +2062,6 @@
   // Structural edits change the files, then the page reloads (undo history and the mode survive it).
   function structure(op, el, extra, local) {
     el = el || sel; if (!el) return;
-    if (/^(delete|duplicate|copy|cut|move|up|down|paste|component)$/.test(op) || (op === 'insert' && !(extra && extra.where === 'inside'))) el = unitOf(el);
     if (isPage(el) && !(op === 'insert' && extra && extra.where === 'inside')) { toast('The page itself can\'t be copied, moved, or deleted. Select an element on it first.'); return; }
     if (lockedRoot(el) && op !== 'copy') { toast('This is locked. Unlock it to change it.'); return; }
     if (active) commit();
@@ -2227,7 +2240,6 @@
   function dropAt(x, y) {
     var hit = document.elementFromPoint(x, y), t = pickAt(hit) || (hit === document.body || hit === document.documentElement ? document.body : null), el = drag.el;
     if (t && t.closest('[data-locked]') && lockedRoot(t) !== t) t = lockedRoot(t);
-    if (t) t = unitOf(t);
     if (!t || el.contains(t)) return null;
     var lf = leafAt(t); if (lf && lf !== t && lf.contains(t)) t = lf;
     var near = function (c) { var b = c.getBoundingClientRect(); return Math.hypot(Math.max(b.left - x, 0, x - b.right), Math.max(b.top - y, 0, y - b.bottom)); };
@@ -2257,7 +2269,6 @@
     else { st.left = r.left + 'px'; st.top = (at ? r.top : r.bottom) - 1.5 + 'px'; st.width = r.width + 'px'; st.height = '3px'; }
   }
   function startDrag(el) {
-    el = unitOf(el);
     if (active) commit();
     if (el !== sel) select(el);
     closePanel(); hideChip(); showGap(null);
@@ -2355,7 +2366,7 @@
     return null;
   }
   // A list is one block: its items are added with Return, so no + inside it.
-  function listFree(g) { if (!g) return null; var lw = g.el.parentElement && g.el.parentElement.closest('label'); if (lw && labelled(lw) || labelled(g.el) && g.where === 'inside') return null; var li = g.el.closest('li'); return li && textItem(li) || g.where === 'inside' && /^(UL|OL)$/.test(g.el.tagName) && textItem(g.el.firstElementChild) ? null : g; }
+  function listFree(g) { if (!g) return null; var lw = g.el.closest('label'); if (lw && labelled(lw) && !(sel && sel !== lw && lw.contains(sel)) && (lw !== g.el || g.where === 'inside')) return null; var li = g.el.closest('li'); return li && textItem(li) || g.where === 'inside' && /^(UL|OL)$/.test(g.el.tagName) && textItem(g.el.firstElementChild) ? null : g; }
   // A text list is one block: it's hovered and picked whole, and its items are typed in directly.
   function listOf(el) { var li = el && el.closest && el.closest('li'); return li && textItem(li) ? outerList(li) : null; }
   function hoverAt(t) { var el = pickAt(t); return textAt(t, el) || listUnit(el); }
@@ -2620,10 +2631,10 @@
   function classesOf(el) { return (el.getAttribute('class') || '').split(/\s+/).filter(function (c) { return c && !/^preview-edit/.test(c); }); }
   // A field's Styles tab styles the field or its label.
   var styleLabel = false;
-  function styleEl() { var lb = styleLabel && panelEl && wrapOf(panelEl); return lb || panelEl; }
+  function styleEl() { var f = panelEl && labelled(panelEl); return f ? (styleLabel ? panelEl : f) : panelEl; }
   function stylesTab(el) {
     if (!catalog) catalog = buildCatalog();
-    var lb = el && wrapOf(el);
+    var lb = el && labelled(el);
     return (lb ? '<div class="sfor"><div class="seg txt" role="group" aria-label="Style">' + ['Field', 'Label'].map(function (t, i) { return '<button data-act="stylefor" data-v="' + i + '" aria-pressed="' + (!!i === styleLabel) + '">' + t + '</button>'; }).join('') + '</div></div>' : '') + '<div class="sh"><div class="cbx">' + svg('search', 14) + '<input type="search" name="q" placeholder="Search styles, like padding or brand" spellcheck="false" autocomplete="off"></div></div><div class="list" role="listbox"></div>';
   }
   var VARIANT = { sm: 'on small screens up', md: 'on medium screens up', lg: 'on large screens up', xl: 'on extra large screens up', '2xl': 'on the widest screens', hover: 'on hover', focus: 'on focus', active: 'while pressed', dark: 'in dark mode', disabled: 'when disabled', first: 'on the first one', last: 'on the last one' };
@@ -4214,7 +4225,7 @@
   }
   function layerKids(n) {
     if (!isPage(n) && layerLeaf(n)) return [];
-    return Array.prototype.map.call(n.children, function (c) { return labelled(c) || c; }).filter(function (c) {
+    return Array.prototype.filter.call(n.children, function (c) {
       return !SKIPKID.test(c.tagName) && !c.hasAttribute('data-preview-edit-ui') && (visible(c) || !!c._manifestComponent || c.hasAttribute('data-preview-edit-hidden') || (!!c.closest('[data-preview-edit-hidden]') && getComputedStyle(c).display !== 'none'));
     });
   }
@@ -4298,7 +4309,7 @@
       var hidden = el.hasAttribute('data-preview-edit-hidden'), lock = el.hasAttribute('data-locked'), under = !lock && !!lockedRoot(el), data = !page && (inherited || rendered(el));
       html += '<div class="lrow' + (data ? ' data' : '') + (hidden ? ' off' : '') + '" role="treeitem" tabindex="-1" data-i="' + i + '" aria-level="' + (d + 1) + '"' + (kids.length && !page ? ' aria-expanded="' + open + '"' : '') + ' aria-selected="' + (el === sel) + '" style="padding-inline-start:' + (page ? 5 : 4 + Math.max(0, d - 1) * 12) + 'px"' + (data ? ' title="Shown from data: edit it in the page, not here"' : '') + '>' +
         (page ? '' : '<span class="tw"' + (kids.length ? ' data-lact="twist"' : '') + '>' + (kids.length ? svg('chev', 12) : '') + '</span>') +
-        '<svg class="li" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + layerIcon(el) + '</svg><span class="nm"' + (isPage(el) || el._manifestComponent || layerName(el) === labelOf(el) ? '' : ' translate="no"') + '>' + esc(layerName(el)) + '</span>' +
+        '<svg class="li" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + layerIcon(labelled(el) || el) + '</svg><span class="nm"' + (isPage(el) || el._manifestComponent || layerName(el) === labelOf(el) ? '' : ' translate="no"') + '>' + esc(layerName(el)) + '</span>' +
         (page ? '' : '<button data-lact="hide" class="' + (hidden ? 'on' : '') + '" aria-label="' + (hidden ? 'Show' : 'Hide') + ' in this preview" title="' + (hidden ? 'Show' : 'Hide') + ' in this preview">' + svg(hidden ? 'eyeOff' : 'eye', 13) + '</button>' +
           '<button data-lact="lock" class="' + (lock || under ? 'on' : '') + '"' + (under ? ' disabled' : '') + ' aria-label="' + (lock ? 'Unlock' : 'Lock') + '" title="' + (under ? 'Locked with what\'s around it' : lock ? 'Unlock' : 'Lock') + '">' + svg('lock', 12) + '</button>') +
         '</div>';
@@ -4316,7 +4327,7 @@
   function pickLayer(el) {
     if (!el) return;
     if (active) commit();
-    select(el);
+    select(el, true);
     if (!isPage(el)) { var r = el.getBoundingClientRect(); if (r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) el.scrollIntoView({ block: 'center' }); }
   }
   function layersKey(e) {
@@ -4324,7 +4335,7 @@
     var i = lrows.indexOf(el), focusRow = function (j) { var r = ltree.querySelector('[data-i="' + j + '"]'); if (r) { r.focus(); pickLayer(lrows[j]); } };
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { var j = i + (e.key === 'ArrowUp' ? -1 : 1); if (j >= 0 && j < lrows.length) focusRow(j); return true; }
     if (e.key === 'ArrowRight') { if (!isPage(el) && layerKids(el).length && !lopen.has(el)) { lopen.add(el); drawLayers(); } else if (i + 1 < lrows.length && lrows[i + 1].parentElement === el) focusRow(i + 1); return true; }
-    if (e.key === 'ArrowLeft') { if (lopen.has(el)) { lopen.delete(el); drawLayers(); } else { var p = unitOf(el).parentElement, k = lrows.indexOf(p); if (k >= 0) focusRow(k); } return true; }
+    if (e.key === 'ArrowLeft') { if (lopen.has(el)) { lopen.delete(el); drawLayers(); } else { var p = el.parentElement, k = lrows.indexOf(p); if (k >= 0) focusRow(k); } return true; }
     if (e.key === 'Enter' && !e.shiftKey) { pickLayer(el); return true; }
     if (e.key === 'Escape' && panel.hidden) { toggleLayers(false); return true; }
     return false;
@@ -4332,7 +4343,6 @@
   // Where a dragged row would land: above, below or inside the row under the pointer.
   function layerDrop(x, y) {
     var hit = root.elementFromPoint ? root.elementFromPoint(x, y) : null, row = hit && hit.closest && hit.closest('.lrow'), t = row && lrows[+row.dataset.i], el = ldrag.el;
-    if (t) t = unitOf(t);
     if (!t || t === el || el.contains(t)) return null;
     var r = row.getBoundingClientRect(), f = (y - r.top) / r.height, page = isPage(t);
     var where = page ? 'inside' : f < .3 ? 'before' : f > .7 ? 'after' : holds(t) ? 'inside' : f < .5 ? 'before' : 'after';
@@ -4378,7 +4388,7 @@
     if (!ldrag && Math.hypot(e.clientX - lpress.x, e.clientY - lpress.y) > 4) {
       ldrag = { el: lpress.el, to: null };
       if (active) commit();
-      if (lpress.el !== sel) select(lpress.el);
+      if (lpress.el !== sel) select(lpress.el, true);
       closePanel(); hideChip(); showGap(null);
       var r = ltree.querySelector('[data-i="' + lrows.indexOf(lpress.el) + '"]'); if (r) r.classList.add('lifted');
       document.documentElement.setAttribute('data-preview-dragging', ''); host.setAttribute('data-ldrag', '');
@@ -4403,8 +4413,8 @@
       if (ldragged) return;
       var el = rowEl(e.target); if (!el) return;
       if (act === 'twist') { if (lopen.has(el)) lopen.delete(el); else lopen.add(el); drawLayers(); return; }
-      if (act === 'hide') { el = unitOf(el); el.toggleAttribute('data-preview-edit-hidden'); if (sel && el.hasAttribute('data-preview-edit-hidden') && el.contains(sel)) select(null); drawLayers(); return; }
-      if (act === 'lock') { toggleLock(unitOf(el)); return; }
+      if (act === 'hide') { el.toggleAttribute('data-preview-edit-hidden'); if (sel && el.hasAttribute('data-preview-edit-hidden') && el.contains(sel)) select(null); drawLayers(); return; }
+      if (act === 'lock') { toggleLock(el); return; }
       pickLayer(el);
       var r = ltree.querySelector('[data-i="' + lrows.indexOf(el) + '"]'); if (r) r.focus({ preventScroll: true });
     });
@@ -4414,7 +4424,7 @@
       if (e.target.closest('.lpages')) { e.preventDefault(); e.stopPropagation(); var pr = e.target.closest('.prow'); if (pr) pageMenu(+pr.dataset.i); return; }
       var el = rowEl(e.target); e.preventDefault(); e.stopPropagation(); if (!el) return;
       if (active) commit();
-      select(el); openPanel(el, { x: e.clientX, y: e.clientY, fixed: true }, lastTab());
+      select(el, true); openPanel(el, { x: e.clientX, y: e.clientY, fixed: true }, lastTab());
     });
     layers.addEventListener('dblclick', function (e) { var el = rowEl(e.target); if (el && !e.target.closest('[data-lact]') && !isPage(el) && layerKids(el).length) { if (lopen.has(el)) lopen.delete(el); else lopen.add(el); drawLayers(); } });
     layers.addEventListener('mousedown', function (e) {
@@ -4678,7 +4688,7 @@
     if (e.key === 'Enter' && e.shiftKey && plain) { selectParent(); return true; }
     if (e.key === 'Enter' && !e.shiftKey && plain) { selectChild(); return true; }
     if (mod && e.shiftKey && !e.altKey && k === 'l') { toggleLock(); return true; }
-    if (mod && !e.shiftKey && !e.altKey && /^[biku]$/.test(k) && isText(sel) && !bound(sel) && !calculated(sel) && !cloudTarget(sel)) { if (k === 'k') linkForm(); else format({ b: 'strong', i: 'em', u: 'u' }[k]); return true; }
+    if (mod && !e.shiftKey && !e.altKey && /^[biku]$/.test(k) && isText(sel) && !labelled(sel) && !bound(sel) && !calculated(sel) && !cloudTarget(sel)) { if (k === 'k') linkForm(); else format({ b: 'strong', i: 'em', u: 'u' }[k]); return true; }
     if (locked && (e.key === 'Backspace' || e.key === 'Delete' || (mod && /^[dxv]$/.test(k)))) { toast('This is locked. Unlock it to change it.'); return true; }
     if ((e.key === 'Backspace' || e.key === 'Delete') && ((plain && !e.shiftKey) || (mod && e.shiftKey && !e.altKey))) { structure('delete'); return true; }
     if (!mod || e.altKey || e.shiftKey) return false;
@@ -4709,7 +4719,7 @@
     e.preventDefault(); e.stopPropagation();
     // A click selects; clicking the selected element again edits its text, or opens an image's settings.
     var el = pickAt(e.target); if (!el) { if (e.target === document.body || e.target === document.documentElement) select(isPage(sel) ? null : document.body); else select(null); return; }
-    if (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) { var deep = el; select(deep); openPanel(deep, null, 'styles'); return; }
+    if (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) { var deep = el; select(deep, true); openPanel(deep, null, 'styles'); return; }
     // Plain text is typed in with one click; links, controls, icons, and media in it are picked on their own.
     var lst = !lockedRoot(el) && !ownPick(e.target) && listOf(el);
     var leaf = !lockedRoot(el) && leafAt(e.target), x = e.clientX, y = e.clientY, run;
@@ -4717,10 +4727,10 @@
     if (lst && leaf && leaf.tagName === 'LI' && !bound(leaf) && !calculated(leaf)) run = function () { begin(leaf, x, y); };
     else if (lst) run = function () { select(lst); };
     else if (txt) run = function () { begin(txt, x, y); };
-    else if (leaf && (el === sel ? leaf === sel || leaf.contains(sel) : (sel === leaf || (sel && labelled(leaf) === sel)) && leaf.contains(el) && !el.closest('a'))) run = function () { begin(leaf, x, y); };
+    else if (leaf && (el === sel ? (!labelled(sel) || onWords(sel, x, y)) && (leaf === sel || leaf.contains(sel)) : (sel === leaf && (!labelled(sel) || onWords(el, x, y, true)) || (sel && labelled(leaf) === sel && (el !== leaf || onWords(leaf, x, y)))) && leaf.contains(el) && !el.closest('a'))) run = function () { begin(leaf, x, y); };
     else if (el === sel && e.detail > 1 && kindOf(el) === 'image' && !lockedRoot(el)) run = function () { openPanel(el, null, 'settings'); };
     else if (el === sel && codeBlock(el) === el) run = function () { beginCode(el); };
-    else run = function () { select(el); };
+    else { var into = sel && sel !== el && sel.tagName === 'LABEL' && labelled(sel) && sel.contains(el), fld = into && labelled(sel); run = into && leaf && leaf !== fld && !fld.contains(leaf) && !bound(leaf) && !el.closest('a') && !ownPick(e.target) && onWords(el, x, y, true) ? function () { begin(leaf, x, y); } : function () { select(el, into); }; }
     // A press waits: a click does the above, dragging moves the element (the selection, when pressed inside it).
     var mover = lst || (sel && !isPage(sel) && sel.contains(el) && sel !== txt ? sel : txt || el);
     if (!lockedRoot(mover) && !active) { press = { x: x, y: y, run: run, el: mover }; return; }
@@ -4766,6 +4776,7 @@
     if (active) commit();
     if (inserting) closeIns(false);
     if (!panel.hidden) closePanel();
+    if (sel && sel !== el && sel.tagName === 'LABEL' && labelled(sel) && sel.contains(el)) select(el, true);
     openPanel(el, { x: e.clientX, y: e.clientY }, lastTab());
   }, true);
   // Dropping an image file on an image in edit mode opens its box with the file chosen.

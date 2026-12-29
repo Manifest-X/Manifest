@@ -1067,5 +1067,6 @@
   "This page has no Manifest colour picker. Type the gradient in its field.": "Trang này không có bộ chọn màu Manifest. Hãy nhập dải chuyển màu vào ô của nó.",
   "bg-{0} is already a background style. Choose another name.": "bg-{0} đã là một kiểu nền. Hãy chọn tên khác.",
   "{0} gradient background": "Nền chuyển màu {0}",
-  "{0} gradient text": "Văn bản chuyển màu {0}"
+  "{0} gradient text": "Văn bản chuyển màu {0}",
+  "Select the field": "Chọn trường"
 }

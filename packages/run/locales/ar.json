@@ -1067,5 +1067,6 @@
   "This page has no Manifest colour picker. Type the gradient in its field.": "لا تحتوي هذه الصفحة على منتقي ألوان Manifest. اكتب التدرّج في حقله.",
   "bg-{0} is already a background style. Choose another name.": "bg-{0} نمط خلفية موجود بالفعل. اختر اسمًا آخر.",
   "{0} gradient background": "خلفية التدرّج {0}",
-  "{0} gradient text": "نص التدرّج {0}"
+  "{0} gradient text": "نص التدرّج {0}",
+  "Select the field": "تحديد الحقل"
 }

@@ -1067,5 +1067,6 @@
   "This page has no Manifest colour picker. Type the gradient in its field.": "Αυτή η σελίδα δεν έχει επιλογέα χρώματος του Manifest. Πληκτρολογήστε τη διαβάθμιση στο πεδίο της.",
   "bg-{0} is already a background style. Choose another name.": "Το bg-{0} είναι ήδη στυλ φόντου. Επιλέξτε άλλο όνομα.",
   "{0} gradient background": "Φόντο διαβάθμισης: {0}",
-  "{0} gradient text": "Κείμενο διαβάθμισης: {0}"
+  "{0} gradient text": "Κείμενο διαβάθμισης: {0}",
+  "Select the field": "Επιλογή του πεδίου"
 }
