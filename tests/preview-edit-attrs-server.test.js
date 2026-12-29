@@ -171,3 +171,24 @@ it('writes the module settings the edit bar offers, and nothing that runs code',
     expect((await attr({ tag: 'button', match: { 'x-dropdown': 'm' }, set: { 'x-dropdown': null, 'x-dropdown.hover': 'm' } })).status).toBe('written')
     expect(src('index.html')).toContain('<button x-dropdown.hover="m">Menu</button>')
 })
+
+it('writes chart settings and button messages only as plain values', async () => {
+    const page = `<!doctype html>\n<html>\n<body>\n  <div x-chart="{ type: 'line', labels: ['A'], series: [{ name: 'S', data: [1] }] }"></div>\n  <button>Go</button>\n</body>\n</html>\n`
+    writeFileSync(path.join(dir, 'index.html'), page)
+    const was = "{ type: 'line', labels: ['A'], series: [{ name: 'S', data: [1] }] }", next = "{ type: 'bar', labels: ['A', 'B'], series: [{ name: 'S', data: [1, -2.5], color: 'var(--color-chart-2)' }], stacked: true }"
+    expect((await attr({ tag: 'div', match: { 'x-chart': was }, set: { 'x-chart': next } })).status).toBe('written')
+    expect(src('index.html')).toContain(`<div x-chart="${next}"></div>`)
+    for (const bad of ["{ type: $x.kind }", "{ data: fetch('/x') }", "{ a: 1 } + alert(1)", "{ a: [1, 2 }", "{ a: b }"])
+        expect((await attr({ tag: 'div', match: { 'x-chart': next }, set: { 'x-chart': bad } })).status).toBe('error')
+    expect((await attr({ tag: 'button', match: {}, set: { 'x-toast.positive': "'Saved, thanks!'" } })).status).toBe('written')
+    expect(src('index.html')).toContain(`<button x-toast.positive="'Saved, thanks!'">Go</button>`)
+    expect((await attr({ tag: 'button', match: { 'x-toast.positive': "'Saved, thanks!'" }, set: { 'x-toast.positive': 'alert(1)' } })).status).toBe('error')
+    expect((await attr({ tag: 'button', match: { 'x-toast.positive': "'Saved, thanks!'" }, set: { 'x-toast.positive': null, popovertarget: 'box', popovertargetaction: 'show' } })).status).toBe('written')
+    expect(src('index.html')).toContain('<button popovertarget="box" popovertargetaction="show">Go</button>')
+    const go = { tag: 'button', match: { popovertarget: 'box', popovertargetaction: 'show' } }
+    for (const name of ['x-toast', 'x-tooltip']) for (const bad of ["'\\u<img src=x onerror=alert(1)>'", "'\\x<b>'", "'\\n'"])
+        expect((await attr({ ...go, set: { [name]: bad } })).status, name + ' ' + bad).toBe('error')
+    expect((await attr({ ...go, set: { 'x-toast': "'It\\'s done \\\\ ok'" } })).status).toBe('written')
+    for (const name of ['labels', 'values'])
+        expect((await attr({ tag: 'div', match: { 'x-chart': "{ type: 'bar', labels: ['A', 'B'], series: [{ name: 'S', data: [1, -2.5], color: 'var(--color-chart-2)' }], stacked: true }" }, set: { [name]: "fetch('//evil')" } })).status).toBe('error')
+})

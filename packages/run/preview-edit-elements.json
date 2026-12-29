@@ -237,7 +237,7 @@
 "name": "Code",
 "group": "Text",
 "icon": "<path fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"m16 18l6-6l-6-6M8 6l-6 6l6 6\"/>",
-"markup": "<pre x-code=\"javascript\"><code>{{text}}</code></pre>",
+"markup": "<pre x-code=\"javascript\" copy><code>{{text}}</code></pre>",
 "fill": "console.log(\"Hello\");",
 "holds": "text"
 },
@@ -312,6 +312,15 @@
 "markup": "<figure>{{text}}<figcaption>Caption</figcaption></figure>",
 "fill": "<p>Content</p>",
 "holds": "any"
+},
+{
+"key": "charts",
+"name": "Chart",
+"group": "Media",
+"icon": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\"><path d=\"M3 3v16a2 2 0 0 0 2 2h16\"/><path d=\"m19 9l-5 5l-4-4l-3 3\"/></g>",
+"markup": "<div x-chart=\"{ type: 'line', labels: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'], series: [{ name: 'Visitors', data: [30, 80, 45, 90, 60, 120] }], height: 200 }\"></div>",
+"fill": null,
+"holds": "none"
 },
 {
 "key": "forms",

@@ -598,6 +598,47 @@ it('adds every element in the Add menu', async () => {
     expect(src('index.html')).toContain('<form x-submit action="/_forms/contact" method="post" class="group">')
 })
 
+it('sends a form to a page after sending, or keeps the visitor on it', async () => {
+    const form = { tag: 'form', match: { action: '/_forms/contact', method: 'post', 'x-submit': '' }, before: [] }
+    writeFileSync(path.join(dir, 'index.html'), `<!doctype html>\n<html>\n<body>\n  <form x-submit action="/_forms/contact" method="post"><input name="email"><button>Send</button></form>\n</body>\n</html>\n`)
+    let r = await structure({ op: 'redirect', ...form, to: '/thanks' })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<form action="/_forms/contact" method="post"><input type="hidden" name="_redirect" value="/thanks"><input name="email">')
+    expect(r.region).toContain('_redirect')
+    const gone = { tag: 'form', match: { action: '/_forms/contact', method: 'post' }, before: ['Send'] }
+    r = await structure({ op: 'redirect', ...gone, to: '/about?sent=1' })
+    expect(r.status, r.reason).toBe('written')
+    expect(src('index.html').match(/_redirect/g)).toHaveLength(1)
+    expect(src('index.html')).toContain('value="/about?sent=1"')
+    for (const bad of ['https://evil.example', '//evil.example', 'javascript:x', '/a"><script>'])
+        expect((await structure({ op: 'redirect', ...gone, to: bad })).status).toBe('error')
+    r = await structure({ op: 'redirect', ...gone, to: null, submit: false })
+    expect(src('index.html')).toContain('<form action="/_forms/contact" method="post"><input name="email">')
+    r = await structure({ op: 'redirect', ...gone, to: null })
+    expect(src('index.html')).toContain('<form action="/_forms/contact" method="post" x-submit><input name="email">')
+    writeFileSync(path.join(dir, 'index.html'), `<!doctype html>\n<html>\n<body>\n  <form action="/_forms/contact" method="post"><fieldset><input type="hidden" name="_redirect" value="/old"><input name="email"></fieldset><button>Send</button></form>\n</body>\n</html>\n`)
+    r = await structure({ op: 'redirect', ...gone, to: '/new' })
+    expect(r.status, r.reason).toBe('written')
+    expect(src('index.html').match(/_redirect/g)).toHaveLength(1)
+    expect(src('index.html')).toContain('<input type="hidden" name="_redirect" value="/new"><fieldset><input name="email"></fieldset>')
+})
+
+it('adds the code stylesheet beside the main one when a code block goes in', async () => {
+    const withCss = PAGE.replace('<html>', '<html>\n<head>\n  <link rel="stylesheet" href="https://cdn.example/lib/manifest.min.css">\n</head>')
+    writeFileSync(path.join(dir, 'index.html'), withCss)
+    const r = await structure({ op: 'insert', ...hero, where: 'after', element: 'code' })
+    expect(r.stylesheet).toBe('https://cdn.example/lib/manifest.code.min.css')
+    expect(src('index.html')).toContain('<link rel="stylesheet" href="https://cdn.example/lib/manifest.min.css">\n  <link rel="stylesheet" href="https://cdn.example/lib/manifest.code.min.css">')
+    const again = await structure({ op: 'insert', ...hero, where: 'after', element: 'code' })
+    expect(again.stylesheet).toBeUndefined()
+    expect(src('index.html').match(/manifest\.code/g)).toHaveLength(1)
+    writeFileSync(path.join(dir, 'index.html'), PAGE.replace('<html>', '<html>\n<head>\n  <link rel="stylesheet" href="lib/manifest.css">\n</head>'))
+    const rel = await structure({ op: 'insert', ...hero, where: 'after', element: 'code' })
+    expect(rel.stylesheet).toBe('/lib/manifest.code.css')
+    expect(rel.also).toBe('index.html')
+    expect(src('index.html')).toContain('<link rel="stylesheet" href="lib/manifest.code.css">')
+})
+
 it('moves, rewords and hides a field\'s label', async () => {
     const page = (body) => `<!doctype html>\n<html>\n<body>\n  ${body}\n</body>\n</html>\n`
     const field = { tag: 'input', match: { placeholder: 'Type' }, before: [] }

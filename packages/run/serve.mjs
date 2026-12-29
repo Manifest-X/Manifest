@@ -1198,7 +1198,8 @@ const DATA_IMAGE = /^data:image\/(png|jpeg|gif|webp|avif)[;,]/;
 const LOADS = { script: ['src', 'type'], iframe: ['src', 'srcdoc'], embed: ['src', 'srcdoc'], object: ['src', 'srcdoc', 'data'], frame: ['src', 'srcdoc'], link: ['href', 'rel'], base: ['href', 'rel'], meta: ['http-equiv', 'content'] };
 // Tooltip text is written as one quoted string, which the page shows and never runs.
 const TIP_NAME = /^x-tooltip(\.(top|bottom|start|end|center|corner))*$/;
-function plainTip(v) { v = String(v); return v.length < 1000 && /^'(?:[^'\\\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029])*'$/.test(v); }
+// Only the escapes the bar writes (\\\\ and \\'): any other escape fails to parse in the browser, and modules then show the raw value as markup.
+function plainTip(v) { v = String(v); return v.length < 1000 && /^'(?:[^'\\\r\n\u2028\u2029]|\\['\\])*'$/.test(v); }
 const WORD = /^[a-z0-9][\w-]{0,79}$/i, ICON_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*:[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const BAR_DIRECTIVES = [
   [/^x-icon$/, (v) => ICON_NAME.test(v)],
@@ -1209,8 +1210,26 @@ const BAR_DIRECTIVES = [
   [/^x-submit$/, (v, t) => t === 'form' && v === ''],
   [/^x-dropdown(\.(hover|context))?$/, (v, t) => WORD.test(v)],
   [/^x-tab$/, (v) => WORD.test(v)],
-  [/^x-tabpanel$/, (v) => v === '' || WORD.test(v)]
+  [/^x-tabpanel$/, (v) => v === '' || WORD.test(v)],
+  [/^x-toast(\.(brand|accent|positive|negative|dismiss|long))*$/, (v) => plainTip(v)],
+  [/^x-chart(\.[a-z]+)?$/, (v, t) => /^(div|figure|section)$/.test(t) && chartLiteral(v)]
 ];
+// A chart's settings as plain values: keys, quoted words, numbers, true, false, null, lists and groups; nothing that runs.
+function chartLiteral(v) {
+  v = String(v); if (v.length > 20000) return false;
+  const re = /\s+|'(?:[^'\\\r\n\u2028\u2029]|\\['"\\])*'|"(?:[^"\\\r\n\u2028\u2029]|\\['"\\])*"|-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?|[{}\[\]:,]|[A-Za-z_$][\w$]*/gy;
+  const t = [];
+  while (re.lastIndex < v.length) { const at = re.lastIndex, m = re.exec(v); if (!m || m.index !== at) return false; if (m[0].trim()) t.push(m[0]); }
+  if (t[0] !== '{') return false;
+  const open = [];
+  for (let i = 0; i < t.length; i++) {
+    const x = t[i];
+    if (x === '{' || x === '[') open.push(x);
+    else if (x === '}' || x === ']') { if (open.pop() !== (x === '}' ? '{' : '[')) return false; if (!open.length && i !== t.length - 1) return false; }
+    else if (/^[A-Za-z_$]/.test(x) && !/^(true|false|null)$/.test(x) && !(/^[{,]$/.test(t[i - 1]) && t[i + 1] === ':' && open[open.length - 1] === '{')) return false;
+  }
+  return !open.length;
+}
 // undefined: not one of these, so the usual rules apply.
 function barDirective(n, value, t) {
   const d = BAR_DIRECTIVES.find(x => x[0].test(n)); if (!d) return undefined;
@@ -1224,6 +1243,8 @@ function attrRefusal(name, value, tag, bar) {
   if (bar && n === 'x-svg') return value != null && /^'\/?(?![\/\\])[\w%.-][^'\\\s"<>`:]*'$/.test(String(value).trim()) ? null : 'SVG elements take one file in this project here';
   // In the preview bar, the settings an element's own controls write: a name, an id or nothing, never an expression.
   if (bar && n.startsWith('x-')) { const why = barDirective(n, value, t); if (why !== undefined) return why; }
+  // A declarative chart evaluates these as code.
+  if (bar && (n === 'labels' || n === 'values')) return 'refused name';
   if (bar && n === 'action' && t === 'form') return value == null || /^(\/_forms(\/[a-z0-9_-]{1,40})?|https:\/\/[^\s"'<>\\]+)$/i.test(String(value).trim()) ? null : 'A form sends to Manifest Forms or a web address starting with https://';
   if (n === 'text' || n === 'srcdoc' || n === 'action' || n === 'formaction' || n.startsWith('on') || n.startsWith('x-') || n.startsWith('data-edit-')) return 'refused name';
   // In the preview bar, an embedded page may show a web address or one of the site's pages, never script.
@@ -3211,8 +3232,20 @@ function structureEdit(p, manifest) {
     const laid = layout(add, indentUnit(html)), ins = placement(html, t, where, laid, '', add);
     if (!ins) return { status: 'error', reason: 'It can\'t go inside there.' };
     // The page gets what the file got, so the new element's text still matches it.
-    const out = ins.text.trim() === add ? add : laid;
-    return write(new Map([[file, html.slice(0, ins.start) + ins.text + html.slice(ins.end)]]), { markup: out, created: null });
+    const out = ins.text.trim() === add ? add : laid, files = new Map([[file, html.slice(0, ins.start) + ins.text + html.slice(ins.end)]]);
+    // Code blocks take Manifest's code stylesheet, which pages don't load by default: it goes in beside the main one.
+    let stylesheet;
+    if (/^<pre\b[^>]*\bx-code\b/.test(add)) {
+      const home = join(root, 'index.html'), page = files.has(home) ? files.get(home) : existsSync(home) ? readFileSync(home, 'utf8') : '';
+      const head = page.match(/<head\b[^>]*>[\s\S]*?<\/head>/i), main = head && head[0].match(/<link\b[^>]*\bhref=["']((?:[^"']*\/)?)manifest(\.min)?\.css["'][^>]*>/i);
+      if (main && !/manifest\.code(\.min)?\.css/.test(head[0])) {
+        stylesheet = main[1] + 'manifest.code' + (main[2] || '') + '.css';
+        if (!/^([a-z][\w+.-]*:|\/)/i.test(stylesheet)) stylesheet = '/' + stylesheet;
+        const at = head.index + head[0].indexOf(main[0]) + main[0].length, ind = (page.slice(0, head.index + head[0].indexOf(main[0])).match(/\n([ \t]*)$/) || [, ''])[1];
+        files.set(home, page.slice(0, at) + '\n' + ind + '<link rel="stylesheet" href="' + escAttr(main[1] + 'manifest.code' + (main[2] || '') + '.css') + '">' + page.slice(at));
+      }
+    }
+    return write(files, { markup: out, created: null, ...(stylesheet ? { stylesheet, also: 'index.html' } : {}) });
   }
   if (!p.instance && component && n.parent && n.parent.name === '#root' && ['delete', 'cut', 'duplicate', 'component', 'up', 'down', 'move', 'retag'].includes(p.op)) return { status: 'error', reason: 'This is the whole component. Select its copy on the page instead.' };
   const done = (files, extra) => { const id = snapshot(files); writeAll(files); return { status: 'written', file: rel, component, undo: id, ...(inTemplate(n) ? { templated: true } : {}), ...extra }; };
@@ -3270,6 +3303,19 @@ function structureEdit(p, manifest) {
     const src = html.slice(box.tagStart, box.closeEnd);
     if (next === src) return { status: 'noop', file: rel };
     return write(new Map([[file, html.slice(0, box.tagStart) + next + html.slice(box.closeEnd)]]), { region: next });
+  }
+  if (p.op === 'redirect') {
+    const to = p.to == null ? null : String(p.to).trim();
+    if (n.name !== 'form' || p.instance || inTemplate(n) || (to != null && !/^\/(?![\/\\])[^\s"'<>`\\]{0,300}$/.test(to))) return { status: 'error', reason: 'malformed edit' };
+    const hids = allElements(parseHTML(html, n.innerStart, n.innerEnd)).filter(k => !k.implied && k.name === 'input' && !inTemplate(k) && (scanTag(html.slice(k.tagStart, k.openEnd + 1)).attrs.find(a => a.lower === 'name') || {}).value === '_redirect');
+    const open = setAttr(html.slice(n.tagStart, n.openEnd + 1), 'x-submit', to || p.submit === false ? null : '');
+    let inner = '', at = n.innerStart;
+    for (const k of hids.sort((a, b) => a.tagStart - b.tagStart)) { inner += html.slice(at, k.tagStart); at = k.closeEnd; }
+    inner += html.slice(at, n.innerEnd);
+    if (to) inner = '<input type="hidden" name="_redirect" value="' + escAttr(to) + '">' + inner;
+    const next = open + inner + html.slice(n.innerEnd, n.closeEnd), src = html.slice(n.tagStart, n.closeEnd);
+    if (next === src) return { status: 'noop', file: rel };
+    return write(new Map([[file, html.slice(0, n.tagStart) + next + html.slice(n.closeEnd)]]), { region: next });
   }
   if (p.op === 'retag') {
     const no = { status: 'error', reason: 'This can\'t be replaced here. Ask your AI to change it.' };
