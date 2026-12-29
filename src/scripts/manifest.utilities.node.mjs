@@ -78,6 +78,9 @@ function createUtilityGenerators() {
             utilities.push([`to-${suffix}`, `--tw-gradient-to: ${value}; --tw-gradient-stops: var(--tw-gradient-via-stops)`]);
             return utilities;
         },
+        'background-image-': (suffix, value) => [
+            [`bg-${suffix}`, `background-image: ${value}`]
+        ],
         'font-': (suffix, value) => [
             [`font-${suffix}`, `font-family: ${value}`]
         ],
@@ -548,7 +551,7 @@ class TailwindCompiler {
             root: new RegExp(`${this.options.rootSelector}\\s*{([^}]*)}`, 'g'),
             theme: new RegExp(`${this.options.themeSelector}\\s*{([^}]*)}`, 'g'),
             variable: /--([\w-]+):\s*([^;]+);/g,
-            tailwindPrefix: /^(color|font|text|font-weight|tracking|leading|breakpoint|container|spacing|radius|shadow|inset-shadow|drop-shadow|blur|perspective|aspect|ease|animate|border-width|border-style|outline|outline-width|outline-style|ring|ring-offset|divide|accent|caret|decoration|placeholder|selection|scrollbar)-/
+            tailwindPrefix: /^(background-image|color|font|text|font-weight|tracking|leading|breakpoint|container|spacing|radius|shadow|inset-shadow|drop-shadow|blur|perspective|aspect|ease|animate|border-width|border-style|outline|outline-width|outline-style|ring|ring-offset|divide|accent|caret|decoration|placeholder|selection|scrollbar)-/
         };
 
         // Initialize utility generators from component
@@ -2135,10 +2138,12 @@ TailwindCompiler.prototype.generateUtilitiesFromVars = function (cssText, usedDa
                 continue;
             }
 
-            const suffix = varName.split('-').slice(1).join('-');
+            // background-image is the one two-word family resolved here; others keep the first-word split
+            const isImage = varName.startsWith('background-image-');
+            const prefix = isImage ? 'background-image-' : varName.split('-')[0] + '-';
+            const suffix = isImage ? varName.slice(prefix.length) : varName.split('-').slice(1).join('-');
             if (!usedBases.some(base => base.includes(suffix))) continue;
             const value = `var(--${varName})`;
-            const prefix = varName.split('-')[0] + '-';
             const generator = this.utilityGenerators[prefix];
 
             if (generator) {
@@ -2159,6 +2164,9 @@ TailwindCompiler.prototype.generateUtilitiesFromVars = function (cssText, usedDa
                         slot = utilitySlot(0, css, className);
                         generateUtility(className, css);
                     }
+
+                    // color-mix() can't take a gradient: no opacity variants for images
+                    if (isImage) continue;
 
                     // Opacity variants: collect the bare base (e.g. `bg-black/10`),
                     // not the prefixed class — generateUtility discovers variant
@@ -3410,7 +3418,7 @@ function createNodeCompiler() {
         root: new RegExp(`${instance.options.rootSelector}\\s*{([^}]*)}`, 'g'),
         theme: new RegExp(`${instance.options.themeSelector}\\s*{([^}]*)}`, 'g'),
         variable: /--([\w-]+):\s*([^;]+);/g,
-        tailwindPrefix: /^(color|font|text|font-weight|tracking|leading|breakpoint|container|spacing|radius|shadow|inset-shadow|drop-shadow|blur|perspective|aspect|ease|animate|border-width|border-style|outline|outline-width|outline-style|ring|ring-offset|divide|accent|caret|decoration|placeholder|selection|scrollbar)-/
+        tailwindPrefix: /^(background-image|color|font|text|font-weight|tracking|leading|breakpoint|container|spacing|radius|shadow|inset-shadow|drop-shadow|blur|perspective|aspect|ease|animate|border-width|border-style|outline|outline-width|outline-style|ring|ring-offset|divide|accent|caret|decoration|placeholder|selection|scrollbar)-/
     };
     instance.utilityGenerators = createUtilityGenerators();
     instance.variants = createVariants();

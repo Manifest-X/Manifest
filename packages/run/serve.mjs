@@ -3930,9 +3930,12 @@ function setTagFont(css, tag, role) {
   return css.replace(/\s*$/, '') + '\n\n@layer base {\n' + rule('    ') + '\n}\n';
 }
 // Project files outside the theme that use a font role: its font-<name> class or var(--font-<name>).
-function fontUses(name, manifest, theme) {
+function fontUses(name, manifest, theme) { return classUses(name.slice(2), name, manifest, theme); }
+// A gradient's bg-<name> class or var(--background-image-<name>).
+function gradientUses(name, manifest, theme) { return classUses('bg-' + name.slice(GRADIENT.length), name, manifest, theme); }
+function classUses(className, name, manifest, theme) {
   // A class in markup or scripts; in CSS only as a selector, since font-display (say) is also a property.
-  const cls = new RegExp('(^|[\\s"\'`:])' + name.slice(2) + '(?![\\w-]|\\s*:)'), sel = new RegExp('\\.' + name.slice(2) + '(?![\\w-])'), v = new RegExp('var\\(\\s*' + name + '\\s*[,)]'), files = [];
+  const cls = new RegExp('(^|[\\s"\'`:])' + className + '(?![\\w-]|\\s*:)'), sel = new RegExp('\\.' + className + '(?![\\w-])'), v = new RegExp('var\\(\\s*' + name + '\\s*[,)]'), files = [];
   for (const f of projectFiles(manifest, /\.(html|css|js|mjs|md|json)$/i)) {
     if (f === theme) continue;
     let t = ''; try { t = readFileSync(f, 'utf8'); } catch { continue; }
@@ -3941,6 +3944,9 @@ function fontUses(name, manifest, theme) {
   return files;
 }
 const usedIn = (what, used) => what + ' is used in ' + used.slice(0, 3).join(', ') + (used.length > 3 ? ' and ' + (used.length - 3) + ' more' : '');
+const GRADIENT = '--background-image-';
+// bg-<name> classes Tailwind already has for backgrounds.
+const GRADIENT_RESERVED = /^(none|cover|contain|auto|fixed|local|scroll|center|top|bottom|left|right|(left|right)-(top|bottom)|(top|bottom)-(left|right)|(no-)?repeat(-.*)?|space|round|clip-.*|origin-.*|blend-.*|linear(-.*)?|radial(-.*)?|conic(-.*)?|gradient-.*|transparent|current|inherit|white|black|position-.*|size-.*)$/;
 // Utility class names a font role can't take: font-bold and the rest are font weights.
 const FONT_RESERVED = /^(thin|extralight|light|normal|medium|semibold|bold|extrabold|black|weight(-.*)?)$/;
 function themeFonts(p, manifest) {
@@ -3977,6 +3983,26 @@ function themeFonts(p, manifest) {
     const taken = fontUses(n, manifest, t.file); if (taken.length) return { status: 'error', reason: usedIn('The class font-' + s, taken) + ' already. Choose another name.' };
     const out = css.replace(new RegExp(p.name.replace(/-/g, '\\-') + '(?![\\w-])', 'g'), n);
     return save(out, { name: n });
+  }
+  if (p.op === 'addgradient') {
+    const s = slug(p.label); if (!s) return { status: 'error', reason: 'Give the gradient a name, like Hero or Sunset.' };
+    const n = GRADIENT + s; if (names.has(n)) return { status: 'error', reason: 'There\'s already a gradient named ' + s + '.' };
+    if (names.has('--color-' + s)) return { status: 'error', reason: 'A colour is already named ' + s + ', and bg-' + s + ' would set both. Choose another name.' };
+    if (GRADIENT_RESERVED.test(s)) return { status: 'error', reason: 'bg-' + s + ' is already a background style. Choose another name.' };
+    const taken = gradientUses(n, manifest, t.file); if (taken.length) return { status: 'error', reason: usedIn('The class bg-' + s, taken) + ' already. Choose another name.' };
+    const c = (a, b) => names.has(a) ? 'var(' + a + ')' : names.has(b) ? 'var(' + b + ')' : null;
+    const from = c('--color-brand-surface', '--color-brand') || '#3b82f6', to = c('--color-accent-surface', '--color-accent') || '#a855f7';
+    const r = themeSet({ name: n, scope: 'light', value: 'linear-gradient(90deg, ' + from + ', ' + to + ')', dry: true }); if (r.status === 'error') return r;
+    return save(r.out, { name: n });
+  }
+  if (p.op === 'removegradient') {
+    if (typeof p.name !== 'string' || !/^--background-image-[a-z0-9][\w-]*$/.test(p.name) || !names.has(p.name)) return { status: 'error', reason: 'malformed edit' };
+    if (refs(p.name, css)) return { status: 'error', reason: 'Other theme settings use this gradient. Change them first.' };
+    const used = gradientUses(p.name, manifest, t.file);
+    if (used.length) return { status: 'error', reason: usedIn('This gradient', used) + '. Remove it there first.' };
+    let out = css;
+    for (;;) { const r = themeDeclRemove(out, p.name); if (r == null) break; out = r; }
+    return save(out);
   }
   if (p.op === 'removefont') {
     if (!role(p.name) || !names.has(p.name)) return { status: 'error', reason: 'malformed edit' };

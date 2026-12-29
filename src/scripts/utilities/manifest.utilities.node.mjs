@@ -22,7 +22,7 @@ function createNodeCompiler() {
         root: new RegExp(`${instance.options.rootSelector}\\s*{([^}]*)}`, 'g'),
         theme: new RegExp(`${instance.options.themeSelector}\\s*{([^}]*)}`, 'g'),
         variable: /--([\w-]+):\s*([^;]+);/g,
-        tailwindPrefix: /^(color|font|text|font-weight|tracking|leading|breakpoint|container|spacing|radius|shadow|inset-shadow|drop-shadow|blur|perspective|aspect|ease|animate|border-width|border-style|outline|outline-width|outline-style|ring|ring-offset|divide|accent|caret|decoration|placeholder|selection|scrollbar)-/
+        tailwindPrefix: /^(background-image|color|font|text|font-weight|tracking|leading|breakpoint|container|spacing|radius|shadow|inset-shadow|drop-shadow|blur|perspective|aspect|ease|animate|border-width|border-style|outline|outline-width|outline-style|ring|ring-offset|divide|accent|caret|decoration|placeholder|selection|scrollbar)-/
     };
     instance.utilityGenerators = createUtilityGenerators();
     instance.variants = createVariants();

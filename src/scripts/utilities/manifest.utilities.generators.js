@@ -23,6 +23,9 @@ function createUtilityGenerators() {
             utilities.push([`to-${suffix}`, `--tw-gradient-to: ${value}; --tw-gradient-stops: var(--tw-gradient-via-stops)`]);
             return utilities;
         },
+        'background-image-': (suffix, value) => [
+            [`bg-${suffix}`, `background-image: ${value}`]
+        ],
         'font-': (suffix, value) => [
             [`font-${suffix}`, `font-family: ${value}`]
         ],

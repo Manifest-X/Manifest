@@ -1370,7 +1370,7 @@
     '.fnew{all:unset;display:inline-flex;align-items:center;gap:5px;margin:6px 0 2px;padding:3px 6px 3px 4px;border-radius:6px;font-size:12px;color:var(--strong);cursor:pointer}.fnew:hover{background:var(--hover)}.fnew:focus-visible{outline:2px solid var(--mute)}' +
     '.fadd{display:flex;gap:6px;align-items:center;padding:6px 0 2px}.fadd input{flex:1;min-width:0}.fadd button{flex:none}.dlg h5.fuse{all:unset;display:block;margin:14px 0 4px;font-size:12px;font-weight:600;color:var(--strong)}' +
     '.trow select{box-sizing:border-box;width:100%;min-width:0;height:28px;padding:0 6px;border-radius:7px;border:1px solid var(--line);background:var(--field);color:var(--strong);font:inherit;font-size:12px}' +
-    '.trow.c{grid-template-columns:22px 22px 1fr minmax(0,170px)}.sw[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--line),0 0 0 2px var(--inv),0 0 0 3.5px var(--mute)}.sw.same{opacity:.55}' +
+    '.trow.c{grid-template-columns:22px 22px 1fr minmax(0,170px)}.trow.c.f{grid-template-columns:22px 22px 1fr minmax(0,150px) 22px}.sw[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--line),0 0 0 2px var(--inv),0 0 0 3.5px var(--mute)}.sw.same{opacity:.55}' +
     '.trow{display:grid;grid-template-columns:22px 1fr minmax(0,170px);align-items:center;gap:10px;padding:4px 0}.trow.np{grid-template-columns:1fr minmax(0,170px)}.dlg .head button.txt,.ltheme .tfile button{width:auto;padding:0 8px;font-size:12px;color:var(--strong)}.trow>span{justify-self:start;max-width:100%}.info{display:inline-flex;vertical-align:-1px;margin-left:5px;color:var(--mute);cursor:help}.info:hover{color:var(--strong)}.dlg h4 .info{vertical-align:-2px}.trow span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--strong)}' +
     '.sw{all:unset;box-sizing:border-box;width:22px;height:22px;border-radius:6px;box-shadow:inset 0 0 0 1px var(--line);cursor:pointer;background-clip:padding-box}.sw.flat{cursor:default}.sw.shw{display:flex;align-items:center;justify-content:center;background:#f4f4f5;box-shadow:none}.sw.shw span{width:12px;height:12px;border-radius:3px;background:#fff}:host([data-scheme=dark]) .sw.shw{background:#d4d4d8}' +
     '.help input[type=text],.ltheme input[type=text]{box-sizing:border-box;width:100%;height:30px;margin:0;padding:0 8px;border-radius:7px;border:1px solid var(--line);background:var(--field);color:var(--strong);font:12px ui-monospace,SFMono-Regular,Menlo,monospace}.help input[type=text]:focus,.ltheme input[type=text]:focus{outline:2px solid var(--mute);outline-offset:-1px}' +
@@ -1546,7 +1546,7 @@
       else if (act === 'tfile') { if (themeData) openFile(themeData.file); }
       else if (act === 'reveal') { openMenu(false); post('/__edit/reveal', {}).then(function (r) { if (r.status !== 'ok') toast(r.reason || 'Couldn\'t open the folder.', true); }, function (e) { toast(serverError(e).replace('Not saved', 'Couldn\'t open the folder'), true); }); }
       else if (act === 'pin') { setPin(b.getAttribute('data-v')); pressIn(b); }
-      else if (act === 'swatch') { if (!manifestPicker(b)) pickColor(b); }
+      else if (act === 'swatch') { if (!manifestPicker(b)) { if (isGrad(b.getAttribute('data-v'))) themeNote(NO_GRAD_PICKER); else pickColor(b); } }
       else if (act === 'fonts') openFonts(b);
       else if (act === 'font') chooseFont(b);
       else if (act === 'fcat') { fontCat = b.getAttribute('data-v'); pressIn(b); fillFonts(themeDlg.querySelector('[name=fq]').value); themeDlg.querySelector('.flist').scrollTop = 0; }
@@ -1559,7 +1559,7 @@
       else if (act === 'pick') pickDone(b);
       else if (act === 'colourrole') colourRole(b.getAttribute('data-v'));
       else if (act === 'fontmenu') fontMenuAct(b.getAttribute('data-v'), b.getAttribute('data-n'), b);
-      else if (act === 'fontadd') { fontForm = { value: '' }; fillTheme(); var fi = themeDlg.querySelector('[name=fontname]'); if (fi) fi.focus(); }
+      else if (act === 'fontadd') { fontForm = { value: '', kind: b.getAttribute('data-v') || undefined }; fillTheme(); var fi = themeDlg.querySelector('[name=fontname]'); if (fi) fi.focus(); }
       else if (act === 'fontcancel') { fontForm = null; fillTheme(); themeNote(''); }
       else if (act === 'fontok') fontSubmit();
       else if (act === 'classnames') { store('classNames', !store('classNames')); render(); if (panelEl && panelTab === 'styles') fillStyles(qValue()); }
@@ -2521,7 +2521,7 @@
   }
 
   // Styles tab: the theme's utility classes by plain name, class name trailing
-  var catalog = null, GROUPS = { layout: 'Layout', align: 'Alignment', space: 'Spacing', size: 'Size', type: 'Text', color: 'Colours', border: 'Border and corners', effects: 'Effects', manifest: 'Common' };
+  var catalog = null, GROUPS = { layout: 'Layout', align: 'Alignment', space: 'Spacing', size: 'Size', type: 'Text', color: 'Colours', grad: 'Gradients', border: 'Border and corners', effects: 'Effects', manifest: 'Common' };
   // Custom properties on the root: the project's theme file first, then the framework's (like its color palette).
   var ownVars = {};
   function themeVars() {
@@ -2582,6 +2582,11 @@
       add('color', 'tcolor', 'text-' + n, nm + ' text', !own, sw, own); add('color', 'bg', 'bg-' + n, nm + ' background', !own, sw, own); add('color', 'bcolor', 'border-' + n, nm + ' border', !own || n !== 'line', sw, own);
     });
     [['transparent', 'Transparent'], ['white', 'White'], ['black', 'Black']].forEach(function (a) { add('color', 'bg', 'bg-' + a[0], a[1] + ' background', 1, a[0]); add('color', 'tcolor', 'text-' + a[0], a[1] + ' text', 1, a[0]); });
+    // Theme gradients: a background, or text filled with it (three classes, added and removed together).
+    named('--background-image-').forEach(function (n) {
+      var sw = 'var(--background-image-' + n + ')', own = ownVars['--background-image-' + n], nm = nice(n);
+      add('grad', 'grad', 'bg-' + n, nm + ' gradient background', !own, sw, own); add('grad', 'grad', 'bg-' + n + ' ' + GRAD_TEXT, nm + ' gradient text', !own, sw, own);
+    });
     [['border', 'Border'], ['border-2', 'Thick border'], ['border-0', 'No border'], ['border-t', 'Top border', 1], ['border-b', 'Bottom border', 1], ['border-l', 'Left border', 1], ['border-r', 'Right border', 1], ['border-dashed', 'Dashed border', 1]].forEach(function (a) { add('border', /^border-[tblr]$/.test(a[0]) ? a[0] : a[0] === 'border-dashed' ? 'bstyle' : 'bw', a[0], a[1], a[2]); });
     add('border', 'radius', 'rounded', 'Rounded corners');
     named('--radius-').forEach(function (n) { add('border', 'radius', 'rounded-' + n, 'Rounded ' + n); });
@@ -2605,6 +2610,12 @@
     add('manifest', 'msize', 'sm', 'Small'); add('manifest', 'msize', 'lg', 'Large'); add('manifest', 'prose', 'prose', 'Article text');
     [['hug', 'Hug contents'], ['selected', 'Selected look'], ['unstyle', 'No Manifest styling'], ['no-scrollbar', 'Hide scrollbar']].forEach(function (a) { add('manifest', 'misc-' + a[0], a[0], a[1], 1); });
     return L;
+  }
+  var GRAD_TEXT = ['bg-clip-text', 'text-transparent'].join(' ');
+  // A gradient entry is on when all its classes are; the background one only when the text one isn't.
+  function gradOn(e, on) {
+    var all = e.c.split(' ').every(function (c) { return on.indexOf(c) >= 0; });
+    return all && (e.c.indexOf(' ') > 0 || !GRAD_TEXT.split(' ').every(function (c) { return on.indexOf(c) >= 0; }));
   }
   function classesOf(el) { return (el.getAttribute('class') || '').split(/\s+/).filter(function (c) { return c && !/^preview-edit/.test(c); }); }
   // A field's Styles tab styles the field or its label.
@@ -2630,6 +2641,7 @@
   }
   function fillStyles(q) {
     var el = styleEl(), list = panel.querySelector('.list'), box = panel.querySelector('.cbx'), input = panel.querySelector('[name=q]'); if (!el || !list) return;
+    if (!catalog) catalog = buildCatalog();
     var on = classesOf(el), words = q.toLowerCase().split(/\s+/).filter(Boolean), codes = !!store('classNames');
     box.querySelectorAll('.tag').forEach(function (t) { t.remove(); });
     on.forEach(function (c) {
@@ -2650,7 +2662,7 @@
         var uses = COLOR_ROLES.filter(function (r) { return on.indexOf(r[0] + '-' + cn) >= 0; }).map(function (r) { return r[2]; }).filter(function (u, i, a) { return a.indexOf(u) === i; });
         return '<button class="it st" role="option" data-act="colour" data-v="' + esc(cn) + '" aria-haspopup="menu" aria-pressed="' + !!uses.length + '">' + sw + '<span class="nm">' + esc(colourName(e)) + '</span><code>' + esc(uses.join(', ')) + '</code>' + svg('chev', 12) + '</button>';
       }
-      return '<button class="it st" role="option" data-act="cls" data-v="' + esc(e.c) + '" aria-pressed="' + (on.indexOf(e.c) >= 0) + '">' + sw + '<span class="nm">' + esc(e.n) + '</span><code>' + esc(e.c) + '</code></button>';
+      return '<button class="it st" role="option" data-act="cls" data-v="' + esc(e.c) + '" aria-pressed="' + (e.k === 'grad' ? gradOn(e, on) : on.indexOf(e.c) >= 0) + '">' + sw + '<span class="nm">' + esc(e.n) + '</span><code>' + esc(e.c) + '</code></button>';
     };
     var html = '', raw = q.trim();
     var typed = !fam && typedClasses(raw), fresh = typed && typed.filter(function (c, i) { return on.indexOf(c) < 0 && typed.indexOf(c) === i; });
@@ -2689,9 +2701,9 @@
   ];
   function colourOf(c) { return c.replace(/^(text|bg|border)-/, ''); }
   function colourName(e) { return e.n.replace(/ (text|background|border)$/, ''); }
-  function isColour(cn) { return catalog.some(function (e) { return e.k === 'color' && e.c === 'bg-' + cn; }); }
+  function isColour(cn) { if (!catalog) catalog = buildCatalog(); return catalog.some(function (e) { return e.k === 'color' && e.c === 'bg-' + cn; }); }
   function colourMenu(b) {
-    var cn = b.getAttribute('data-v'), el = styleEl(); if (!el || !catalog) return;
+    var cn = b.getAttribute('data-v'), el = styleEl(); if (!el) return; if (!catalog) catalog = buildCatalog();
     var on = classesOf(el), keep = !fmenu.hidden && fmenu._colour === cn ? fmenu.scrollTop : 0, r = b.getBoundingClientRect();
     var fits = COLOR_ROLES.filter(function (k) { return !k[3] || k[3](el) || on.indexOf(k[0] + '-' + cn) >= 0; });
     var it = function (k) { var c = k[0] + '-' + cn, ck = on.indexOf(c) >= 0; return '<button class="it ck" role="menuitemcheckbox" aria-checked="' + ck + '" data-act="colourrole" data-v="' + esc(c) + '"><span>' + k[1] + '</span><code translate="no">' + esc(c) + '</code>' + (ck ? svg('check', 14) : '<i></i>') + '</button>'; };
@@ -2817,8 +2829,10 @@
     q.value = ''; fillStyles('');
     if (add.length) saveClasses(el, add, remove);
   }
-  function toggleClass(c) {
-    var el = styleEl(); if (!el || !CLASS_OK.test(c)) return;
+  function toggleClass(c, tag) {
+    var el = styleEl(); if (!el) return; if (!catalog) catalog = buildCatalog();
+    if (catalog.some(function (e) { return e.k === 'grad' && e.c === c; })) return toggleGrad(el, c, tag);
+    if (!CLASS_OK.test(c)) return;
     var on = classesOf(el), entry = catalog && catalog.filter(function (e) { return e.c === c; })[0], add = [], remove = [];
     if (on.indexOf(c) >= 0) remove.push(c);
     else {
@@ -2826,6 +2840,21 @@
       if (entry) on.forEach(function (x) { if (catalog.some(function (e) { return e.c === x && e.g === entry.g && e.k === entry.k; })) remove.push(x); });
     }
     saveClasses(el, add, remove);
+  }
+  // One theme gradient per element: choosing one takes off the others; removing one takes its text classes too.
+  function toggleGrad(el, c, tag) {
+    var on = classesOf(el), e = catalog.filter(function (x) { return x.k === 'grad' && x.c === c; })[0], parts = c.split(' '), add = [], remove = [];
+    var grads = catalog.filter(function (x) { return x.k === 'grad' && x.c.indexOf(' ') < 0; }).map(function (x) { return x.c; });
+    var drop = function (x) { if (on.indexOf(x) >= 0 && remove.indexOf(x) < 0 && add.indexOf(x) < 0) remove.push(x); };
+    if (tag || gradOn(e, on)) {
+      parts.concat(GRAD_TEXT.split(' ')).forEach(drop);
+    } else {
+      parts.forEach(function (x) { if (on.indexOf(x) < 0) add.push(x); });
+      grads.forEach(function (x) { if (parts.indexOf(x) < 0) drop(x); });
+      if (parts.length === 1) GRAD_TEXT.split(' ').forEach(drop);
+      else on.forEach(function (x) { if (catalog.some(function (y) { return y.g === 'tcolor' && y.c === x; })) drop(x); });
+    }
+    if (add.length || remove.length) saveClasses(el, add, remove);
   }
   function applyTo(n, body) {
     if (body.set) setAttrs(n, body.set);
@@ -3711,7 +3740,7 @@
     else if (act === 'scope') { session('copyScope', v); pressIn(b); }
     else if (act === 'colour') { if (!fmenu.hidden && fmenu._colour === v) { fmenu.hidden = true; fmenu._colour = null; } else colourMenu(b); }
     else if (act === 'clsmany') { var qm = panel.querySelector('[name=q]'); if (qm) { qm.value = v; stylesEnter(qm); qm.focus(); } }
-    else if (act === 'cls') { var q = panel.querySelector('[name=q]'); if (!b.closest('.tag') && q) q.value = ''; toggleClass(v); if (q) q.focus(); }
+    else if (act === 'cls') { var q = panel.querySelector('[name=q]'); if (!b.closest('.tag') && q) q.value = ''; toggleClass(v, !!b.closest('.tag')); if (q) q.focus(); }
     else if (act === 'attr-rm') { liveSet(v, null); commitPop(); showTab('settings'); }
     else if (act === 'attr-add') addAttr();
     else if (act === 'pop-choose') panel.querySelector('[name=file]').click();
@@ -3719,7 +3748,7 @@
   }
 
   // Theme: the theme stylesheet's custom properties, light and dark, edited in place (the page restyles without a reload).
-  var themeData = null, TGROUPS = [['Colours', /^--color-/, 'Each item\'s first swatch is its light/default colour, and the second is the dark variant—for projects with a colour mode toggle.'], ['Fonts', /^--font-/, 'The fonts this project uses. Open a font\'s options (⋯) to rename it or choose which text uses it.'], ['Sizes and spacing', /^--(spacing|radius|container|text)(-|$)/], ['Shadows', /^--shadow(-|$)/]];
+  var themeData = null, TGROUPS = [['Colours', /^--color-/, 'Each item\'s first swatch is its light/default colour, and the second is the dark variant—for projects with a colour mode toggle.'], ['Gradients', /^--background-image-/, 'Gradients to use as a background or as text. Like colours, the second swatch is the dark variant.'], ['Fonts', /^--font-/, 'The fonts this project uses. Open a font\'s options (⋯) to rename it or choose which text uses it.'], ['Sizes and spacing', /^--(spacing|radius|container|text)(-|$)/], ['Shadows', /^--shadow(-|$)/]];
   // Manifest's own settings too specific to show here.
   var THEME_SKIP = /^--(icon-.*|spacing-(popover-offset|resize-handle|viewport-padding)|tooltip-hover-delay)$/;
   var SIZE_NAME = { '2xs': 'Tiniest', xs: 'Tiny', sm: 'Small', md: 'Medium', lg: 'Large', xl: 'Extra large', '2xl': 'Huge' };
@@ -3733,7 +3762,7 @@
   }
   function preview(name, value, scope) {
     var v = esc(value);
-    if (/^--color-/.test(name)) return '<button class="sw" data-act="swatch" data-v="' + esc(name) + '" title="Pick a colour" style="background:' + esc(swBg(value)) + '"></button>';
+    if (/^--color-/.test(name) || isGrad(name)) return '<button class="sw" data-act="swatch" data-v="' + esc(name) + '" title="Pick a colour" style="background:' + esc(swBg(value)) + '"></button>';
     if (/^--shadow/.test(name)) return '<span class="sw flat shw"><span style="box-shadow:' + v + '"></span></span>';
     if (/^--radius/.test(name)) return '<span class="sw flat" style="border-radius:' + v + ';border:2px solid var(--mute);box-shadow:none"></span>';
     if (/^--font-/.test(name)) return '<button class="sw flat font" data-act="fonts" data-v="' + esc(name) + '" data-sc="' + (scope || 'light') + '" title="Choose a font" style="font-family:' + v + '">Aa</button>';
@@ -3755,7 +3784,8 @@
       return '<button class="sw' + (same ? ' same' : '') + '" data-act="swatch" data-v="' + esc(v.name) + '" data-sc="' + scope + '" aria-pressed="' + (!!picked && sc === scope) + '" title="' + (scope === 'dark' ? 'Dark mode' : 'Light mode') + ': ' + esc(shown) + (same ? (scope === 'dark' ? ' (same as light)' : ' (not set)') : '') + '" style="background:' + esc(swBg(resolved(shown, scope))) + '"></button>';
     };
     var val = (sc === 'dark' ? (v.dark != null ? v.dark : v.light) : v.light != null ? v.light : '') || '';
-    return '<div class="trow c" data-n="' + esc(v.name) + '">' + both('light') + both('dark') + '<span title="' + esc(v.name) + '"' + labelNo(v.name) + '>' + esc(themeLabel(v.name)) + '</span><input type="text" name="t:' + esc(v.name) + '" data-sc="' + sc + '" value="' + esc(val) + '" aria-label="' + esc(themeLabel(v.name)) + (sc === 'dark' ? ' in dark mode' : '') + '" spellcheck="false" autocomplete="off"></div>';
+    var dots = isGrad(v.name) ? '<button class="fdots' + (fmenu && !fmenu.hidden && fmenu._font === v.name ? ' on' : '') + '" data-act="fontrole" data-v="' + esc(v.name) + '" aria-label="Gradient options" data-tip="Options">' + svg('dots', 14) + '</button>' : '';
+    return '<div class="trow c' + (dots ? ' f' : '') + '" data-n="' + esc(v.name) + '">' + both('light') + both('dark') + '<span title="' + esc(v.name) + '"' + labelNo(v.name) + '>' + esc(themeLabel(v.name)) + '</span><input type="text" name="t:' + esc(v.name) + '" data-sc="' + sc + '" value="' + esc(val) + '" aria-label="' + esc(themeLabel(v.name)) + (sc === 'dark' ? ' in dark mode' : '') + '" spellcheck="false" autocomplete="off">' + dots + '</div>';
   }
   var FONT_NAME = { sans: 'Main font', serif: 'Serif', mono: 'Monospace' }, FONT_TAG = [['body', 'Body text'], ['headings', 'Headings'], ['code', 'Code']],
     FONT_ONE = [['h1', 'Heading 1'], ['h2', 'Heading 2'], ['h3', 'Heading 3'], ['h4', 'Heading 4'], ['h5', 'Heading 5'], ['h6', 'Heading 6'], ['p', 'Paragraph'], ['blockquote', 'Quote'], ['li', 'List item'], ['a', 'Link'], ['button', 'Button'], ['label', 'Label'], ['figcaption', 'Caption'], ['small', 'Small text']];
@@ -3764,19 +3794,19 @@
   function themeLabel(name) {
     var m = name.match(/^--shadow-(.+)$/); if (m && SIZE_NAME[m[1]]) return SIZE_NAME[m[1]];
     m = name.match(/^--font-(.+)$/); if (m && FONT_NAME[m[1]]) return FONT_NAME[m[1]];
-    return nice(name.replace(/^--(color|font|shadow|spacing)-/, '').replace(/^--/, ''));
+    return nice(name.replace(/^--(color|font|shadow|spacing|background-image)-/, '').replace(/^--/, ''));
   }
   function fillTheme() {
     var d = themeData; if (!d) return;
     var used = {}, vars = d.vars.filter(function (v) { return !THEME_SKIP.test(v.name) && (v.light != null || v.dark != null); });
     var row = function (v) {
       used[v.name] = 1;
-      if (/^--color-/.test(v.name)) return colorRow(v, 'light');
+      if (/^--color-/.test(v.name) || isGrad(v.name)) return colorRow(v, 'light');
       var one = function (scope) { var pv = preview(v.name, resolved(v[scope], scope), scope); return '<div class="trow' + (pv ? '' : ' np') + '">' + pv + '<span title="' + esc(v.name) + '"' + labelNo(v.name) + '>' + esc(themeLabel(v.name)) + (scope === 'dark' ? ' (dark mode)' : '') + '</span><input type="text" name="t:' + esc(v.name) + '" data-sc="' + scope + '" value="' + esc(v[scope]) + '" spellcheck="false" autocomplete="off"></div>'; };
       return (v.light != null ? one('light') : '') + (v.dark != null ? one('dark') : '');
     };
     var title = function (g) { return '<h4>' + g[0] + (g[2] ? infoTip(g[2]) : '') + '</h4>'; };
-    var body = TGROUPS.map(function (g) { var vs = vars.filter(function (v) { return g[1].test(v.name); }); return g[0] === 'Fonts' ? title(g) + fontRows(vs, row) : vs.length ? title(g) + vs.map(row).join('') : ''; }).join('');
+    var body = TGROUPS.map(function (g) { var vs = vars.filter(function (v) { return g[1].test(v.name); }); return g[0] === 'Fonts' ? title(g) + fontRows(vs, row) : g[0] === 'Gradients' ? title(g) + vs.map(row).join('') + addRow('gradient', 'Add gradient', 'Name of the new gradient', 'Name, like Hero or Sunset') : vs.length ? title(g) + vs.map(row).join('') : ''; }).join('');
     var rest = vars.filter(function (v) { return !used[v.name]; });
     if (rest.length) body += '<h4>Other</h4>' + rest.map(row).join('');
     var sb = themeDlg.querySelector('.body'), keepTop = [themeDlg.scrollTop, sb ? sb.scrollTop : 0, layers ? layers.scrollTop : 0];
@@ -3795,8 +3825,13 @@
       if (fontForm && fontForm.name === v.name) r = r.replace(/<span[^>]*>[^<]*<\/span>/, fontInput('Font name', ''));
       return r;
     }).join('');
-    return html + (fontForm && !fontForm.name ? '<div class="trow fnew"><span class="fpv">' + svg('plus', 13) + '</span>' + fontInput('Name of the new font', 'Name, like Headings or Display') + '</div>' : '<button class="trow fnew" data-act="fontadd"><span class="fpv">' + svg('plus', 13) + '</span><span>Add font</span></button>');
+    return html + addRow('', 'Add font', 'Name of the new font', 'Name, like Headings or Display');
   }
+  // A group's last row: a button that becomes the new item's name field.
+  function addRow(kind, label, aria, ph) {
+    return fontForm && !fontForm.name && (fontForm.kind || '') === kind ? '<div class="trow fnew"><span class="fpv">' + svg('plus', 13) + '</span>' + fontInput(aria, ph) + '</div>' : '<button class="trow fnew" data-act="fontadd"' + (kind ? ' data-v="' + kind + '"' : '') + '><span class="fpv">' + svg('plus', 13) + '</span><span>' + label + '</span></button>';
+  }
+  function isGrad(name) { return /^--background-image-/.test(name || ''); }
   function fontInput(label, ph) { return '<input class="nmin" type="text" name="fontname" value="' + esc(fontForm.value || '') + '" placeholder="' + ph + '" aria-label="' + label + '" spellcheck="false" autocomplete="off">'; }
   // Inline names save on Enter or when focus leaves; Esc or an empty name cancels.
   function fontBlur() {
@@ -3805,6 +3840,7 @@
   }
   var fontForm = null;
   function fontRoleMenu(b) {
+    if (isGrad(b.getAttribute('data-v'))) return gradMenu(b);
     var name = b.getAttribute('data-v'), r = b.getBoundingClientRect(), tags = (themeData && themeData.tags) || {}, main = name === '--font-sans', keep = !fmenu.hidden && fmenu._font === name ? fmenu.scrollTop : 0;
     var it = function (v, label, icon, cls, tip) { return '<button class="it' + (cls || '') + '" role="menuitem" data-act="fontmenu" data-v="' + v + '" data-n="' + esc(name) + '"' + (tip ? ' aria-disabled="true" data-tip="' + tip + '"' : '') + '><span class="ico">' + svg(icon, 14) + label + '</span></button>'; };
     var ck = function (t) {
@@ -3821,6 +3857,18 @@
     fmenu.scrollTop = keep;
     themeDlg.querySelectorAll('.fdots').forEach(function (x) { x.classList.toggle('on', x === b); });
   }
+  // A gradient's options: removing it (renaming waits for a later batch).
+  function gradMenu(b) {
+    var name = b.getAttribute('data-v'), r = b.getBoundingClientRect();
+    openMenu(false); openFmt(false); closePanel();
+    var label = 'Remove gradient';
+    fmenu.innerHTML = '<button class="it danger" role="menuitem" data-act="fontmenu" data-v="remove" data-n="' + esc(name) + '"><span class="ico">' + svg('trash', 14) + label + '</span></button>';
+    fmenu._font = name; fmenu.hidden = false; fmenu.style.maxHeight = '';
+    var w = fmenu.offsetWidth, h = fmenu.offsetHeight, top = r.bottom + 2;
+    if (top + h > innerHeight - 8) top = Math.max(8, r.top - h - 2);
+    fmenu.style.left = Math.min(Math.max(8, r.right - w), innerWidth - w - 8) + 'px'; fmenu.style.top = top + 'px';
+    themeDlg.querySelectorAll('.fdots').forEach(function (x) { x.classList.toggle('on', x === b); });
+  }
   function fontMenuAct(v, name, b) {
     if (b && b.getAttribute('aria-disabled') === 'true') return;
     if (v.indexOf('use:') === 0) {
@@ -3831,14 +3879,20 @@
     }
     fmenu.hidden = true; fmenu._font = null; themeDlg.querySelectorAll('.fdots.on').forEach(function (x) { x.classList.remove('on'); });
     if (v === 'rename') { fontForm = { name: name, value: themeLabel(name), start: themeLabel(name) }; fillTheme(); var i = themeDlg.querySelector('[name=fontname]'); if (i) { i.focus(); i.select(); } }
-    else if (v === 'remove') themeOp({ op: 'removefont', name: name });
+    else if (v === 'remove') themeOp({ op: isGrad(name) ? 'removegradient' : 'removefont', name: name });
   }
   function fontSubmit() {
     var i = themeDlg.querySelector('[name=fontname]'), label = i ? i.value.trim() : ''; if (!fontForm || fontForm.busy) return;
     if (fontForm.value != null) fontForm.value = label;
     if (!label) { fontForm = null; fillTheme(); return; }
-    var ff = fontForm; ff.busy = true;
-    themeOp(fontForm.name ? { op: 'renamefont', name: fontForm.name, label: label } : { op: 'addfont', label: label }).then(function (r) { if (r && (r.status === 'written' || r.status === 'noop')) { if (fontForm === ff) fontForm = null; fillTheme(); } else ff.busy = false; });
+    var ff = fontForm;
+    if (ff.kind === 'gradient') {
+      var s = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+      // bg-<name> would set both a colour and the gradient
+      if (s && themeVars().indexOf('--color-' + s) >= 0) { themeNote('A colour is already named ' + s + ', and bg-' + s + ' would set both. Choose another name.'); return; }
+    }
+    ff.busy = true;
+    themeOp(fontForm.name ? { op: 'renamefont', name: fontForm.name, label: label } : { op: ff.kind === 'gradient' ? 'addgradient' : 'addfont', label: label }).then(function (r) { if (r && (r.status === 'written' || r.status === 'noop')) { if (fontForm === ff) fontForm = null; fillTheme(); } else ff.busy = false; });
   }
   // Theme edits the server snapshots: undone by restoring the file, then reading the theme again.
   function themeOp(body) {
@@ -3851,7 +3905,7 @@
     }, function (e) { themeNote(serverError(e)); });
   }
   function refreshTheme() {
-    return post('/__edit/theme', {}).then(function (r) { if (r.status === 'ok') { themeData = r; paletteRgb = null; if (themeOpen()) { var keep = themeDlg.querySelector('.body'), top = keep ? keep.scrollTop : 0; fillTheme(); keep = themeDlg.querySelector('.body'); if (keep) keep.scrollTop = top; } } }, function () { });
+    return post('/__edit/theme', {}).then(function (r) { if (r.status === 'ok') { themeData = r; paletteRgb = null; catalog = null; if (themeOpen()) { var keep = themeDlg.querySelector('.body'), top = keep ? keep.scrollTop : 0; fillTheme(); keep = themeDlg.querySelector('.body'); if (keep) keep.scrollTop = top; } } }, function () { });
   }
   function hex(c) { var m = rgba(c); return m ? '#' + [m[0], m[1], m[2]].map(function (n) { return ('0' + n.toString(16)).slice(-2); }).join('') : '#000000'; }
   function pickColor(b) {
@@ -3917,7 +3971,7 @@
     }, function (e) { b.disabled = false; if (list) list.removeAttribute('aria-busy'); b.querySelector('small').textContent = serverError(e); });
   }
   // Manifest's colour picker, run by the page's own Manifest; the browser's picker when the page has none.
-  var cp = null, cpFor = null;
+  var cps = {}, cpFor = null;
   function manifestPicker(b) {
     var A = window.Alpine, M = window.Manifest;
     if (!A || !A.initTree || !A.effect || !M || !M.loadPlugin) return false;
@@ -3926,32 +3980,37 @@
     var name = b.getAttribute('data-v'), sc = b.getAttribute('data-sc') || 'light', row = b.closest('.trow.c'), tv = themeVar(name);
     if (row && tv) { row.outerHTML = colorRow(tv, sc, true); b = themeDlg.querySelector('.trow.c[data-n="' + name + '"] [data-sc="' + sc + '"]') || b; }
     var f = themeField(name, sc), r = b.getBoundingClientRect(), side = layers.getBoundingClientRect();
-    var raw = f ? f.value.trim() : '', seed = cssColor(resolved(raw, sc)), lib = /^var\(--color-[a-z]+-\d+\)$/.test(raw) || /^(#000|#fff|black|white)$/i.test(raw);
+    var raw = f ? f.value.trim() : '', grad = isGrad(name), seed = grad ? resolved(raw, sc) : cssColor(resolved(raw, sc)), lib = !grad && (/^var\(--color-[a-z]+-\d+\)$/.test(raw) || /^(#000|#fff|black|white)$/i.test(raw));
+    if (grad && raw && gSplit(seed, ',').length !== gLayers(seed).length) { themeNote('The picker edits gradients only. Type this value in its field.'); return true; }
+    if (grad && !/gradient\(/i.test(seed)) seed = 'linear-gradient(' + '90deg, #ffffff 0%, #000000 100%)';
+    // Gradients get their own proxy, showing only the picker's Gradient tab.
     M.loadPlugin('colorpicker').then(function () {
+      var cp = cps[grad ? 'g' : 'c'];
       if (!cp) {
-        cp = document.createElement('div'); cp.setAttribute('data-preview-edit-ui', ''); cp.setAttribute('x-data', '{ c: \'\' }');
-        cp.innerHTML = '<button type="button" x-colorpicker.swatch="[\'solid\',\'library\']" x-model="c" aria-label="Pick a colour"></button>';
+        cp = cps[grad ? 'g' : 'c'] = document.createElement('div'); cp.setAttribute('data-preview-edit-ui', ''); cp.setAttribute('x-data', '{ c: \'\' }');
+        cp.innerHTML = '<button type="button" x-colorpicker.swatch="[' + (grad ? ['gradient'] : ['solid', 'library']).map(function (x) { return '\'' + x + '\''; }).join(',') + ']" x-model="c" aria-label="' + (grad ? 'Edit the gradient' : 'Pick a colour') + '"></button>';
         document.body.appendChild(cp); A.initTree(cp);
-        var first = true;
-        A.effect(function () { var v = A.$data(cp).c; if (first) { first = false; return; } if (cpFor && v) cpPicked(v); });
+        var first = true, own = cp;
+        A.effect(function () { var v = A.$data(own).c; if (first) { first = false; return; } if (cpFor && cpFor.cp === own && v) cpPicked(v); });
         // The picker shows its colour on the swatch while dragging; the page follows it.
-        new MutationObserver(function () { var v = cp.firstElementChild.style.getPropertyValue('--color-picker-swatch').trim(); if (cpFor && v) cpPicked(v); }).observe(cp.firstElementChild, { attributes: true, attributeFilter: ['style'] });
+        new MutationObserver(function () { var v = own.firstElementChild.style.getPropertyValue('--color-picker-swatch').trim(); if (cpFor && cpFor.cp === own && v) cpPicked(v); }).observe(own.firstElementChild, { attributes: true, attributeFilter: ['style'] });
       }
       cp.style.cssText = 'position:fixed;z-index:2147483646;left:' + side.left + 'px;top:' + r.top + 'px;width:' + side.width + 'px;height:' + r.height + 'px;opacity:0;pointer-events:none';
       var btn = cp.firstElementChild; btn.style.cssText = 'width:100%;height:100%;min-width:0;padding:0';
       setTimeout(function () {
-        A.$data(cp).c = seed; cpSeed = pixel(seed);
+        A.$data(cp).c = seed; cpSeed = grad ? null : pixel(seed); cpGrad = grad ? { seed: seed, raw: raw, out: null, map: null } : null;
         var pop = document.getElementById(btn.getAttribute('x-dropdown'));
         if (pop) { pop.style.positionArea = 'span-bottom right'; pop.style.positionTryFallbacks = 'flip-inline, flip-block, flip-block flip-inline, top, bottom'; pop.style.margin = '8px'; }
-        cpFor = { name: name, sc: sc }; btn.click();
+        cpFor = { name: name, sc: sc, cp: cp }; btn.click();
         setTimeout(function () {
           var pop = document.getElementById(btn.getAttribute('x-dropdown')); if (!pop) return;
           pop.setAttribute('data-preview-edit-ui', '');
           if (!pop._closeSave) { pop._closeSave = true; pop.addEventListener('toggle', function (e) { if (e.newState === 'closed') cpCommit(); }); }
           var st = pop._colorpickerState || (pop.querySelector('[x-colorpicker]') || {})._colorpickerState;
           setTimeout(function () { if (st && st._updateActiveSwatches) st._updateActiveSwatches(); }, 20);
-          var t = pop.querySelector('[data-cp-tab]'), scope = t && t.closest('[x-data]');
-          if (scope && !lib && A.$data(scope).tab !== 'solid') A.$data(scope).tab = 'solid';
+          if (grad) { gradSeed(st, cpGrad, 0); if (gradLossy(raw)) themeNote('This gradient has parts the picker can\'t show, like repeats, exact lengths, or colour hints. Editing it here will simplify them.'); }
+          var t = pop.querySelector('[data-cp-tab]'), scope = t && t.closest('[x-data]'), want = grad ? 'gradient' : 'solid';
+          if (scope && !lib && A.$data(scope).tab !== want) A.$data(scope).tab = want;
           if (scope && lib) {
             A.$data(scope).tab = 'library';
             var tries = 0, show = function () {
@@ -3964,7 +4023,7 @@
           }
         }, 0);
       }, 30);
-    }, function () { pickColor(b); });
+    }, function () { if (grad) themeNote(NO_GRAD_PICKER); else pickColor(b); });
     return true;
   }
   // A pick that matches a palette shade the page defines is saved as that variable: #ffb86a → var(--color-orange-300).
@@ -3984,12 +4043,19 @@
     for (var i = 0; i < paletteRgb.length; i++) { var px = paletteRgb[i][1]; if (paletteRgb[i][0] !== self && Math.abs(px[0] - want[0]) <= 2 && Math.abs(px[1] - want[1]) <= 2 && Math.abs(px[2] - want[2]) <= 2) return 'var(' + paletteRgb[i][0] + ')'; }
     return v;
   }
-  var cpSeed = null;
+  var cpSeed = null, cpGrad = null;
   function cpPicked(v) {
     var f = themeField(cpFor.name, cpFor.sc); if (!f) return;
-    var px = !cpPending && cpSeed && pixel(v); if (px && px[0] === cpSeed[0] && px[1] === cpSeed[1] && px[2] === cpSeed[2] && px[3] === cpSeed[3]) return;
-    if (/gradient\(/i.test(v)) { themeNote('Theme colours can\'t be gradients. Use the solid or library tab.'); return; }
-    v = asPaletteVar(v, cpFor.name);
+    if (isGrad(cpFor.name)) {
+      // Until the picker has read the gradient, what it shows is the seed coming back.
+      if (!cpGrad || !cpGrad.map || !/gradient\(/i.test(v)) return;
+      if (!cpPending && (v === cpGrad.out || v === cpGrad.seed)) return;
+      v = gradTidy(v, cpGrad, cpFor.name);
+    } else {
+      var px = !cpPending && cpSeed && pixel(v); if (px && px[0] === cpSeed[0] && px[1] === cpSeed[1] && px[2] === cpSeed[2] && px[3] === cpSeed[3]) return;
+      if (/gradient\(/i.test(v)) { themeNote('Theme colours can\'t be gradients. Use the solid or library tab.'); return; }
+      v = asPaletteVar(v, cpFor.name);
+    }
     f.value = v;
     var sw = themeDlg.querySelector('.trow.c[data-n="' + cpFor.name + '"] [data-sc="' + cpFor.sc + '"]'); if (sw) sw.style.background = swBg(resolved(v, cpFor.sc));
     // The page shows the colour while picking; the file is written once, when the picker closes.
@@ -4002,6 +4068,52 @@
     var f = themeField(p.name, p.sc), done = function () { setTimeout(function () { document.documentElement.style.removeProperty(p.name); }, 1500); };
     if (!f) { done(); return; }
     saveTheme(p.name, f.value.trim(), f); done();
+  }
+  // Gradient saving: top-level splits, so stops can be matched back to the theme's own text.
+  function gSplit(str, sep) {
+    var out = [], depth = 0, cur = '';
+    for (var i = 0; i < str.length; i++) { var c = str[i]; if (c === '(') depth++; else if (c === ')') depth--; if (depth === 0 && (sep === ',' ? c === ',' : /\s/.test(c))) { if (cur.trim()) out.push(cur.trim()); cur = ''; } else cur += c; }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  }
+  // Each gradient layer's comma parts, inside its brackets.
+  function gLayers(str) {
+    return gSplit(str, ',').filter(function (l) { return /^(repeating-)?(linear|radial|conic)-gradient\s*\(/i.test(l); }).map(function (l) { return gSplit(l.slice(l.indexOf('(') + 1, l.lastIndexOf(')')), ','); });
+  }
+  var GPOS = /^(-?[\d.]+([a-z]+|%)?|calc\(.*\))$/i, NO_GRAD_PICKER = 'This page has no Manifest colour picker. Type the gradient in its field.';
+  function gColour(part) { var t = gSplit(part, ' '); while (t.length > 1 && GPOS.test(t[t.length - 1])) t.pop(); return t.join(' '); }
+  function gradLossy(v) {
+    return /repeating-|calc\(|\d(px|r?em|vw|vh|vmin|vmax|ch|ex|cm|mm|in|pt|pc)\b|\bto\s+(top|bottom|left|right)\s+(top|bottom|left|right)\b|\bin\s+[a-z]/i.test(v) ||
+      /radial-gradient\((?![^,]*\bcircle\b)/i.test(v) || gLayers(v).some(function (ps) { return ps.some(function (p, k) { return k > 0 && GPOS.test(p); }); });
+  }
+  // Once the picker has read the seed: its own text for each stop, and which theme part it came from.
+  function gradSeed(st, g, tries) {
+    if (!g || cpGrad !== g) return;
+    if (!st || !st.isGradient || !st.layers || !st.toSwatchColor) { if (tries < 20) setTimeout(function () { gradSeed(st, g, tries + 1); }, 25); return; }
+    var out = st.toSwatchColor(), outL = gLayers(out), rawL = gLayers(g.raw), seedL = gLayers(g.seed), map = {};
+    if (rawL.length === st.layers.length && rawL.every(function (ps, li) { return seedL[li] && seedL[li].length === ps.length; })) st.layers.forEach(function (layer, li) {
+      var sorted = layer.stops.slice().sort(function (a, b) { return a.position - b.position; }), parts = outL[li] || [], head = parts.length - sorted.length;
+      sorted.forEach(function (stop, k) {
+        var src = stop.part != null && rawL[li][stop.part], col = src && gColour(src);
+        if (col && /^var\(/i.test(col)) (map[li + '|' + parts[head + k]] = map[li + '|' + parts[head + k]] || []).push(col);
+      });
+    });
+    g.out = out; g.map = map;
+  }
+  // A picked gradient as the theme keeps it: untouched var() stops as written, palette shades as variables, the rest as hex.
+  function gradTidy(v, g, name) {
+    var used = {};
+    return gSplit(v, ',').map(function (layer, li) {
+      var open = layer.indexOf('('), parts = gSplit(layer.slice(open + 1, layer.lastIndexOf(')')), ',');
+      return layer.slice(0, open + 1) + parts.map(function (p, k) {
+        var m = p.match(/^(.*\S)\s+(-?[\d.]+%)$/); if (!m || k === 0 && !pixel(m[1])) return p;
+        var key = li + '|' + p, list = g.map[key], n = used[key] || 0;
+        if (list && n < list.length) { used[key] = n + 1; return list[n] + ' ' + m[2]; }
+        var c = asPaletteVar(m[1], name);
+        if (c === m[1]) { var px = pixel(c); if (px) c = '#' + [px[0], px[1], px[2]].concat(px[3] < 255 ? [px[3]] : []).map(function (x) { return ('0' + x.toString(16)).slice(-2); }).join(''); }
+        return c + ' ' + m[2];
+      }).join(', ') + ')';
+    }).join(', ');
   }
   function pageDark() { var h = document.documentElement; return h.classList.contains('dark') || (!h.classList.contains('light') && matchMedia('(prefers-color-scheme: dark)').matches); }
   // Any CSS colour as the browser computes it, so var() chains reach the picker as a real colour.
@@ -4137,7 +4249,7 @@
   }
   function toggleLayers(on) {
     if (on) { hub('layers'); return; }
-    layersOn = false; session('layers', false); closeFonts(); if (cp) cpClose();
+    layersOn = false; session('layers', false); closeFonts(); if (cps.c || cps.g) cpClose();
     showLayers();
   }
   function showLayers() {
@@ -4328,7 +4440,7 @@
     layers.setAttribute('aria-label', HUB.filter(function (t) { return t[0] === v; }).map(function (t) { return t[2].replace(/ \(.*/, ''); })[0] || 'Layers');
     Array.prototype.forEach.call(layers.querySelectorAll('[data-lact=tab]'), function (b) { b.setAttribute('aria-selected', String(b.getAttribute('data-v') === v)); });
     ltree.hidden = v !== 'layers'; lpages.hidden = v !== 'pages';
-    if (was === 'theme' && v !== 'theme') { closeFonts(); if (cp) cpClose(); }
+    if (was === 'theme' && v !== 'theme') { closeFonts(); if (cps.c || cps.g) cpClose(); }
     if (v !== 'layers') setHover(null);
     showLayers();
     if (before) hubResize(before);
@@ -4507,13 +4619,13 @@
         else if (inner.closest && inner.closest('.panel')) commitPop();
       }
       else if (e.key === 'ArrowDown' && inner.name === 'q') { e.preventDefault(); panelMove(1); }
-      else if (e.key === 'Backspace' && inner.name === 'q' && !inner.value && panelEl && panelTab === 'styles') { var have = classesOf(styleEl()); if (have.length) { e.preventDefault(); toggleClass(have[have.length - 1]); } }
+      else if (e.key === 'Backspace' && inner.name === 'q' && !inner.value && panelEl && panelTab === 'styles') { var have = classesOf(styleEl()); if (have.length) { e.preventDefault(); toggleClass(have[have.length - 1], true); } }
       return;
     }
     if (!panel.hidden && e.target === host) {
       var onTab = inner && inner.getAttribute && inner.getAttribute('role') === 'tab';
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePanel(true); return; }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && inner && inner.classList && inner.classList.contains('tag')) { e.preventDefault(); e.stopPropagation(); toggleClass(inner.getAttribute('data-v')); return; }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && inner && inner.classList && inner.classList.contains('tag')) { e.preventDefault(); e.stopPropagation(); toggleClass(inner.getAttribute('data-v'), true); return; }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); panelMove(e.key === 'ArrowUp' ? -1 : 1); return; }
       if (onTab && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); e.stopPropagation(); tabMove(e.key === 'ArrowLeft' ? -1 : 1); return; }
     }

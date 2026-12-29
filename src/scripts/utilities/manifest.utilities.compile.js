@@ -134,10 +134,12 @@ TailwindCompiler.prototype.generateUtilitiesFromVars = function (cssText, usedDa
                 continue;
             }
 
-            const suffix = varName.split('-').slice(1).join('-');
+            // background-image is the one two-word family resolved here; others keep the first-word split
+            const isImage = varName.startsWith('background-image-');
+            const prefix = isImage ? 'background-image-' : varName.split('-')[0] + '-';
+            const suffix = isImage ? varName.slice(prefix.length) : varName.split('-').slice(1).join('-');
             if (!usedBases.some(base => base.includes(suffix))) continue;
             const value = `var(--${varName})`;
-            const prefix = varName.split('-')[0] + '-';
             const generator = this.utilityGenerators[prefix];
 
             if (generator) {
@@ -158,6 +160,9 @@ TailwindCompiler.prototype.generateUtilitiesFromVars = function (cssText, usedDa
                         slot = utilitySlot(0, css, className);
                         generateUtility(className, css);
                     }
+
+                    // color-mix() can't take a gradient: no opacity variants for images
+                    if (isImage) continue;
 
                     // Opacity variants: collect the bare base (e.g. `bg-black/10`),
                     // not the prefixed class — generateUtility discovers variant
