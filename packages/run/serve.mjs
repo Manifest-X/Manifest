@@ -2131,9 +2131,41 @@ function writeAttrEdit(p, manifest) {
   commitFiles(new Map([[m.file, out]]));
   return { status: 'written', file: rel, line: lineAt(m.html, m.n.tagStart), component: componentName(rel, manifest) };
 }
+// Every copy: what the copy's own tag carries changes there; the rest changes on the component's top element.
+function writeEveryCopy(p, manifest, found) {
+  const comp = readComponent(p.instance.name, manifest); if (!comp) return { status: 'error', reason: 'The component file wasn\'t found.' };
+  const tops = parseHTML(comp.html).children.filter(n => !n.implied && !['script', 'style', 'template'].includes(n.name));
+  if (tops.length !== 1) return { status: 'error', reason: 'This component has more than one top-level element, so change it in its file or ask your AI.' };
+  // Every copy changes the component; the clicked copy drops its own override so it follows. Copies that can't be told apart change the component only.
+  const m = found && !found.error ? found.match : null, top = tops[0], wired = modifyNames(comp);
+  let own = m ? m.open : '', base = openOf(comp.html, top);
+  for (const [n, v] of Object.entries(p.set || {})) {
+    if (wired.has(n.toLowerCase()) || /^(x-|:|@|data-component$)/.test(n)) return { status: 'error', reason: `${n} can't be changed here.` };
+    base = setAttr(base, n, v);
+    if (m && attrOf(own, n) != null) own = setAttr(own, n, null);
+  }
+  if (p.classes) {
+    const mine = m ? (attrOf(own, 'class') || '').split(/\s+/).filter(Boolean) : [], theirs = (attrOf(base, 'class') || '').split(/\s+/).filter(Boolean);
+    const drop = p.classes.remove || [], add = (p.classes.add || []).filter((c, i, a) => a.indexOf(c) === i && !theirs.includes(c));
+    const missing = drop.filter(c => !mine.includes(c) && !theirs.includes(c));
+    if (missing.length) return { status: 'error', reason: m ? `The ${missing.join(', ')} style is added by the page's logic, not written on the element, so it can't be removed here.` : found.error };
+    const keepMine = mine.filter(c => !drop.includes(c) && !add.includes(c)), nextBase = theirs.filter(c => !drop.includes(c)).concat(add);
+    if (keepMine.length !== mine.length) own = setAttr(own, 'class', keepMine.length ? keepMine.join(' ') : null);
+    if (nextBase.length !== theirs.length || add.length) base = setAttr(base, 'class', nextBase.length ? nextBase.join(' ') : null);
+  }
+  const edits = new Map();
+  if (base !== openOf(comp.html, top)) edits.set(comp.file, comp.html.slice(0, top.tagStart) + base + comp.html.slice(top.openEnd + 1));
+  if (m && own !== m.open) edits.set(m.file, (edits.get(m.file) || m.html).slice(0, m.n.tagStart) + own + m.html.slice(m.n.openEnd + 1));
+  if (!edits.size) return { status: 'noop', file: relKey(relative(root, comp.file)) };
+  const undo = snapshot(edits);
+  commitFiles(edits);
+  const rel = relKey(relative(root, comp.file));
+  return { status: 'written', file: rel, files: [...edits.keys()].map(f => relKey(relative(root, f))), undo, component: componentName(rel, manifest) || p.instance.name };
+}
 // A component copy's own tag: its attributes and styles apply to that copy alone (the component appends them to its root).
 function writeInstanceAttr(p, manifest) {
   const found = findInstanceTag(p, manifest);
+  if (p.copies === 'every') return writeEveryCopy(p, manifest, found);
   if (!found) return { status: 'error', reason: 'This copy wasn\'t found in the page\'s files. Ask your AI to change it.' };
   if (found.error) return { status: 'error', reason: found.error };
   const m = found.match, wired = modifyNames(readComponent(p.instance.name, manifest));
@@ -2145,7 +2177,7 @@ function writeInstanceAttr(p, manifest) {
   if (p.classes) {
     const have = (attrOf(open, 'class') || '').split(/\s+/).filter(Boolean), drop = p.classes.remove || [];
     const missing = drop.filter(c => !have.includes(c));
-    if (missing.length) return { status: 'error', reason: `The ${missing.join(', ')} style comes from the component, so removing it would change every copy. Open the component file, or ask your AI.` };
+    if (missing.length) return { status: 'error', reason: `The ${missing.join(', ')} style comes from the component. Choose Every copy to remove it from all of them.` };
     const next = have.filter(c => !drop.includes(c)).concat((p.classes.add || []).filter((c, i, a) => !have.includes(c) && a.indexOf(c) === i));
     open = setAttr(open, 'class', next.length ? next.join(' ') : null);
   }

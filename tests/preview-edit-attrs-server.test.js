@@ -124,3 +124,32 @@ it('lists the folders that hold images, most first', async () => {
     expect(r.folders[0]).toEqual({ path: 'assets/images', images: 2 })
     expect(r.folders.map(f => f.path)).toContain('assets')
 })
+
+it('changes every copy through the component, and one copy on its own tag', async () => {
+    const card = { tag: 'article', match: { class: 'col' }, instance: { name: 'card', nth: 0, count: 1 } }
+    writeFileSync(path.join(dir, 'components/card.html'), '<article class="col border" data-x="1">\n  <img src="assets/card.png" alt="Card">\n</article>\n')
+    writeFileSync(path.join(dir, 'index.html'), PAGE.replace('<x-card></x-card>', '<x-card class="mine" title="Own"></x-card>'))
+    // This copy can't drop what the component sets.
+    const one = await attr({ ...card, set: {}, classes: { add: [], remove: ['border'] } })
+    expect(one).toMatchObject({ status: 'error' }); expect(one.reason).toMatch(/Every copy/)
+    // Every copy changes the component; this copy drops its own value so it follows.
+    const r = await attr({ ...card, copies: 'every', set: { title: 'Mine', 'data-x': '2' }, classes: { add: ['shadow'], remove: ['border', 'mine'] } })
+    expect(r).toMatchObject({ status: 'written', file: 'components/card.html', component: 'card' })
+    expect(r.files.sort()).toEqual(['components/card.html', 'index.html'])
+    expect(r.undo).toMatch(/^s/)
+    expect(src('components/card.html')).toContain('<article class="col shadow" data-x="2" title="Mine">')
+    expect(src('index.html')).toContain('<x-card></x-card>')
+    // The server's snapshot undoes both files at once.
+    const back = await call('restore')({ id: r.undo, back: true })
+    expect(back.status).toBe('written')
+    expect(src('components/card.html')).toContain('<article class="col border" data-x="1">')
+    expect(src('index.html')).toContain('<x-card class="mine" title="Own"></x-card>')
+    // Copies that can't be told apart still change the component.
+    writeFileSync(path.join(dir, 'index.html'), PAGE.replace('<x-card></x-card>', '<x-card></x-card><x-card></x-card>'))
+    const twin = await attr({ tag: 'article', match: { class: 'col border' }, instance: { name: 'card', nth: 0, count: 5 }, copies: 'every', set: {}, classes: { add: [], remove: ['border'] } })
+    expect(twin).toMatchObject({ status: 'written', files: ['components/card.html'] })
+    expect(src('components/card.html')).toContain('<article class="col" data-x="1">')
+    // A component with two top-level elements has no one element to change.
+    writeFileSync(path.join(dir, 'components/card.html'), '<article class="col"></article>\n<footer></footer>\n')
+    expect((await attr({ ...card, copies: 'every', set: {}, classes: { add: ['shadow'], remove: [] } })).reason).toMatch(/more than one top-level/)
+})
