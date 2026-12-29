@@ -144,7 +144,7 @@ it('adds media from files with the right markup, and lays out new selects', asyn
     const cases = [
         ['video', '/assets/videos/clip.mp4', '<video controls src="/assets/videos/clip.mp4"></video>'],
         ['audio', '/assets/audio/song.mp3', '<audio controls src="/assets/audio/song.mp3"></audio>'],
-        ['figure', '/assets/images/a.png', '<figure>\n    <img src="/assets/images/a.png" alt="">\n    <figcaption>Caption</figcaption>\n  </figure>'],
+        ['figure', '/assets/images/a.png', '<figure>\n    <img src="/assets/images/a.png" alt="" class="w-full">\n    <figcaption>Caption</figcaption>\n  </figure>'],
         ['svgs', '/assets/icons/star.svg', `<div class="size-10" x-svg="'/assets/icons/star.svg'"></div>`]
     ]
     for (const [element, file, markup] of cases) {
@@ -158,8 +158,8 @@ it('adds media from files with the right markup, and lays out new selects', asyn
     expect((await structure({ op: 'insert', ...lead, where: 'after', kind: 'media', element: 'svgs', src: '/assets/a.png' })).status).toBe('error')
     expect(src('index.html')).toBe(PAGE)
     const r = await structure({ op: 'insert', ...lead, where: 'after', element: 'selects' })
-    expect(r.markup).toBe('<select>\n  <option value="1">Option 1</option>\n  <option value="2">Option 2</option>\n  <option value="3">Option 3</option>\n</select>')
-    expect(src('index.html')).toContain('<p class="lead">Words</p>\n  <select>\n    <option value="1">Option 1</option>')
+    expect(r.markup).toBe('<label>\n  <span>Label</span>\n  <select>\n    <option>Option 1</option>\n    <option>Option 2</option>\n    <option>Option 3</option>\n  </select>\n</label>')
+    expect(src('index.html')).toContain('<p class="lead">Words</p>\n  <label>\n    <span>Label</span>\n    <select>\n      <option>Option 1</option>')
 })
 
 it('takes images, videos and audio as uploads, and nothing else', async () => {
