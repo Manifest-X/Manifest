@@ -457,10 +457,10 @@
     var l = Math.min(x, box.x), t = Math.min(y, box.y), r = Math.max(x, box.x), b = Math.max(y, box.y);
     boxEl.style.left = l + 'px'; boxEl.style.top = t + 'px'; boxEl.style.width = r - l + 'px'; boxEl.style.height = b - t + 'px'; boxEl.hidden = false;
     var pk = function (n) { if (!box.pick.has(n)) { var k = pickAt(n); box.pick.set(n, k === n && !isPage(k)); } return box.pick.get(n); };
-    var up = function (n) { for (var a = n.parentElement; a && a !== document.body; a = a.parentElement) if (pk(a)) return a; return null; };
-    var ctx = null;
-    box.cands.forEach(function (c) { if (c.r.left <= l && c.r.right >= r && c.r.top <= t && c.r.bottom >= b && pk(c.n) && (!ctx || ctx.contains(c.n))) ctx = c.n; });
-    var hits = box.cands.filter(function (c) { return c.n !== ctx && c.r.left < r && c.r.right > l && c.r.top < b && c.r.bottom > t && pk(c.n) && up(c.n) === ctx; }).map(function (c) { return c.n; });
+    // Everything it touches, at every level, except what holds the whole box.
+    var holds = function (c) { return c.r.left <= l && c.r.right >= r && c.r.top <= t && c.r.bottom >= b; }, ctx = null;
+    box.cands.forEach(function (c) { if (holds(c) && pk(c.n) && (!ctx || ctx.contains(c.n))) ctx = c.n; });
+    var hits = box.cands.filter(function (c) { return !holds(c) && c.r.left < r && c.r.right > l && c.r.top < b && c.r.bottom > t && pk(c.n); }).map(function (c) { return c.n; });
     if (!hits.length && ctx) hits = [ctx];
     mark(box.hits.filter(function (n) { return hits.indexOf(n) < 0 && box.base.indexOf(n) < 0; }), false);
     mark(hits, true); box.hits = hits;
@@ -1528,7 +1528,7 @@
     '.keys{margin:0 -8px}.keys .row{min-height:28px;padding:3px 8px}.keys kbd+kbd{margin-left:12px}.keys kbd,.lproj kbd{border:0;padding:0;color:var(--mute);font:12px system-ui,-apple-system,sans-serif}' +
     '.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}.links a,.links button{all:unset;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px;cursor:pointer}.links a:hover,.links button:hover{background:var(--on)}.links a.ol{background:none;box-shadow:inset 0 0 0 1px var(--line)}.links a.ol:hover{background:var(--hover)}.help hr{margin:14px 0;border:0;border-top:1px solid var(--line)}.links a:focus-visible,.links button:focus-visible{outline:2px solid var(--mute)}' +
     'kbd{font:11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;padding:3px 5px;border-radius:5px;border:1px solid var(--line);color:var(--fg);white-space:nowrap}' +
-    '.note{padding:6px 8px 4px;font-size:12px;color:var(--mute)}.dlg .note{margin:0;padding:18px 0 0}.fb .body{display:flex;flex-direction:column;gap:10px;padding-top:4px}.fb textarea,.fb input{all:unset;box-sizing:border-box;width:100%;padding:8px 10px;border-radius:8px;background:var(--field);color:var(--strong);font:inherit;line-height:1.45;cursor:text}.fb textarea{min-height:120px;white-space:pre-wrap}.fb .fine{margin:0;font-size:12px;color:var(--fg)}.fb .acts{display:flex;justify-content:flex-end;gap:6px}.fb .acts .ghost{background:var(--hover);color:var(--strong)}.fb .fberr{color:var(--err)}.toast button{white-space:nowrap}.note code{font:11px ui-monospace,Menlo,monospace}' +
+    '.note{padding:6px 8px 4px;font-size:12px;color:var(--mute)}.dlg .note{margin:0;padding:18px 0 0}.fb .body{display:flex;flex-direction:column;gap:10px;padding:18px 22px}.fb textarea,.fb input{all:unset;box-sizing:border-box;width:100%;padding:8px 10px;border-radius:8px;background:var(--field);color:var(--strong);font:inherit;line-height:1.45;cursor:text}.fb textarea{min-height:120px;white-space:pre-wrap}.fb .fine{margin:0;font-size:12px;color:var(--fg)}.fb .acts{flex:none;display:flex;justify-content:flex-end;gap:6px;padding:0 22px 22px}.fb .acts .ghost{background:var(--hover);color:var(--strong)}.fb .fberr{color:var(--err)}.toast button{white-space:nowrap}.note code{font:11px ui-monospace,Menlo,monospace}' +
     '.toast{position:absolute;z-index:4;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;width:max-content;max-width:min(90vw,460px);padding:6px 6px 6px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);color:var(--strong);transition:opacity .2s}' +
     '.toast:not(.act){padding:8px 12px;pointer-events:none}.toast button{width:auto;height:26px;padding:0 10px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px}.toast button:hover{background:var(--on)}' +
     '.toast.err{color:var(--err)}.toast[hidden]{display:none}' +
@@ -1973,12 +1973,12 @@
   // Feedback to the Manifest team, in the help dialog.
   function openFeedback() {
     openMenu(false); hideToast(); if (help.open) help.close();
-    help.innerHTML = '<div class="dlg fb"><div class="head">' + LOGO + '<strong id="help-title">Send feedback</strong><span class="grow"></span>' +
-      '<button data-act="close" aria-label="Close" title="Close (Esc)">' + svg('close', 15) + '</button></div><div class="body">' +
+    help.innerHTML = '<div class="dlg fb"><header class="head">' + LOGO + '<strong id="help-title">Send feedback</strong><span class="grow"></span>' +
+      '<button data-act="close" aria-label="Close" title="Close (Esc)">' + svg('close', 15) + '</button></header><main class="body">' +
       '<input name="fbemail" type="email" maxlength="200" aria-label="Email" placeholder="Your email, if you\'d like a reply">' +
       '<textarea name="fbmsg" maxlength="4000" aria-label="Feedback" placeholder="Insert message…"></textarea>' +
-      '<p class="fine fberr" role="alert" hidden></p>' +
-      '<div class="acts"><button class="ghost primary" data-act="close">Cancel</button><button class="primary" data-act="fbsend">Send</button></div></div></div>';
+      '<p class="fine fberr" role="alert" hidden></p></main>' +
+      '<footer class="acts"><button class="ghost primary" data-act="close">Cancel</button><button class="primary" data-act="fbsend">Send</button></footer></div>';
     help.showModal(); var t = help.querySelector('[name=fbemail]'); if (t) t.focus();
     track('ui.feedback');
   }
