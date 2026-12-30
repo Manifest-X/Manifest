@@ -2524,7 +2524,12 @@ function writeAttrSearch(p, manifest) {
     for (const file of files) {
       const text = edits.get(file) ?? readFileSync(file, 'utf8');
       const ext = extname(file).toLowerCase();
-      for (const f of valueForms(ext, oldV, v)) for (const m of text.matchAll(f.re)) if (wholeValue(ext, text, m.index, m.index + m[0].length)) hits.push({ file, text, index: m.index, len: m[0].length, to: f.to });
+      for (const f of valueForms(ext, oldV, v)) for (const m of text.matchAll(f.re)) {
+        const a = m.index, b = a + m[0].length;
+        if (!wholeValue(ext, text, a, b)) continue;
+        const at = f.styles ? yamlPlace(text, a, b, f.styles, oldV, v) : { index: a, len: b - a, to: f.to };
+        if (at && !hits.some(h => h.file === file && h.index < at.index + at.len && at.index < h.index + h.len)) hits.push({ file, text, ...at });
+      }
     }
     if (!hits.length) return { status: 'error', reason: 'This value wasn\'t found in the project\'s files, or the new value can\'t be written there. Ask your AI to change it.' };
     if (hits.length > 1) return { status: 'error', reason: `This value appears ${hits.length} times (${whereList(hits)}), so it can't be told apart. Ask your AI to change it.` };
