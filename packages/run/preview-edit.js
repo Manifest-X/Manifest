@@ -619,9 +619,13 @@
   function post(path, body) {
     var tk = USAGE_PATHS && USAGE_PATHS[path]; if (tk) track(typeof tk === 'function' ? tk(body || {}) : tk);
     return fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Manifest-Edit': token }, body: JSON.stringify(body) })
-      .then(function (r) { if (r.status === 403) throw new Error('stale'); return r.json(); }, function () { throw new Error('down'); });
+      .then(function (r) { if (r.status === 403) throw new Error('stale'); return r.json().catch(function () { throw new Error('reply'); }); }, function () { throw new Error('down'); })
+      .then(function (res) { if (res && res.status === 'written') savedNote(); return res; });
   }
-  function serverError(e) { return e && e.message === 'stale' ? 'Not saved: the dev server restarted. Reload the page and try again.' : e && e.message === 'down' ? 'Not saved: the dev server isn\'t running. Start it and reload the page.' : 'Not saved: ' + ((e && e.message) || 'unknown error') + '.'; }
+  // A quiet word by the bar after each write.
+  var savedEl, savedTimer = 0;
+  function savedNote() { if (!savedEl) return; savedEl.textContent = 'Saved'; clearTimeout(savedTimer); savedTimer = setTimeout(function () { savedEl.textContent = ''; }, 1800); }
+  function serverError(e) { return e && e.message === 'stale' ? 'Not saved: the dev server restarted. Reload the page and try again.' : e && e.message === 'down' ? 'Not saved: the dev server isn\'t running. Start it and reload the page.' : e && e.message === 'reply' ? 'Not saved: the dev server sent a reply the editor couldn\'t read. Restart it and reload the page.' : 'Not saved: ' + ((e && e.message) || 'unknown error') + '.'; }
   function openFile(file, line) {
     post('/__edit/open', { file: file, line: line }).then(function (r) { if (r.status !== 'ok') toast(r.reason || 'Couldn\'t open the file.', true); else toast('Opened ' + file.split('/').pop() + ' in ' + r.editor); }, function (e) { toast(serverError(e).replace('Not saved', 'Couldn\'t open the file'), true); });
   }
@@ -1465,7 +1469,7 @@
   // The catalog's icon for a page element: its tag, then the classes and attributes that mark it.
   function svg(name, size) { return '<svg viewBox="0 0 24 24" width="' + (size || 16) + '" height="' + (size || 16) + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON[name] + '</svg>'; }
   var STYLE = '.ui{font:13px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--strong);text-align:start;letter-spacing:normal;text-transform:none}' +
-    '.wrap{position:fixed;left:50%;bottom:16px;transform:translateX(-50%)}' +
+    '.wrap{position:fixed;z-index:5;left:50%;bottom:16px;transform:translateX(-50%)}' +
     ':host([data-pin=top]) .wrap{bottom:auto;top:16px}:host([data-pin=left]) .wrap,:host([data-pin=right]) .wrap{left:16px;bottom:auto;top:50%;transform:translateY(-50%)}:host([data-pin=right]) .wrap{left:auto;right:16px}' +
     ':host([data-pin=left]) .bar,:host([data-pin=right]) .bar{flex-direction:column}:host([data-pin=left]) .bar .sep,:host([data-pin=right]) .bar .sep{width:18px;height:1px;margin:3px 0}' +
     ':host([data-pin=top]) .layers,:host([data-pin=top]) .toast{bottom:auto;top:calc(100% + 8px)}' +
@@ -1532,6 +1536,8 @@
     '.toast{position:absolute;z-index:4;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;width:max-content;max-width:min(90vw,460px);padding:6px 6px 6px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);color:var(--strong);transition:opacity .2s}' +
     '.toast:not(.act){padding:8px 12px;pointer-events:none}.toast button{width:auto;height:26px;padding:0 10px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px}.toast button:hover{background:var(--on)}' +
     '.toast.err{color:var(--err)}.toast[hidden]{display:none}' +
+    '.saved{position:absolute;inset-inline-start:calc(100% + 8px);top:50%;transform:translateY(-50%);padding:4px 10px;border-radius:999px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);font-size:12px;color:var(--fg);white-space:nowrap;pointer-events:none}.saved:empty{visibility:hidden}' +
+    ':host([data-pin=left]) .saved,:host([data-pin=right]) .saved{inset-inline-start:auto;left:50%;top:calc(100% + 8px);transform:translateX(-50%)}' +
     '.chip{position:fixed;display:flex;align-items:center;gap:1px;height:28px;padding:0 2px;border-radius:8px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);font-size:12px;white-space:nowrap}' +
     '.chip[hidden],.panel[hidden],.fmenu[hidden]{display:none}.sfor{padding:8px 10px 0}.sfor .seg{display:inline-flex}.fmenu .mhint{margin-inline-start:auto;font-size:11px;color:var(--mute)}.fmenu .mhint+svg{margin-inline-start:-4px}.fmenu .msep{border-top:1px solid var(--line);margin:4px 0 2px;padding:6px 8px 2px;font-size:11px;color:var(--mute)}.fmenu .msep:empty{padding:0}.set hr.gap{border:0;border-top:1px solid var(--line);margin:4px 0}.chip .ename{display:flex;align-items:center;gap:3px;padding:0 6px;font-size:12px;color:var(--mute);white-space:nowrap;cursor:grab}.chip .ename.fixed{cursor:default}.chip button.lbl{width:auto;gap:3px;padding:0 5px 0 6px;font-weight:600;color:var(--strong)}.chip button.lbl svg:last-child{color:var(--mute)}' +
     '.fmenu{position:fixed;width:210px;padding:4px;border-radius:10px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}.fmenu hr{border:0;border-top:1px solid var(--line);margin:4px -4px}.ico{display:inline-flex;align-items:center;gap:8px}.ico svg{color:var(--mute)}' +
@@ -1683,7 +1689,7 @@
     root.innerHTML = '<style>' + STYLE + '</style>' +
       '<div class="pageframe" hidden></div><div class="ring hv" hidden></div><div class="ring sl" hidden></div><div class="into" hidden></div><div class="gframe" hidden></div><div class="mbox" hidden></div><div class="dropline" hidden></div><div class="gapline" hidden></div><div class="ui chip" hidden></div><button class="ui plus" data-act="plus" hidden></button><div class="ui fmenu" role="menu" hidden></div><div class="ui ins" role="dialog" aria-label="Emoji and icons" hidden></div><div class="ui panel" role="dialog" aria-label="Element" hidden></div>' +
       '<div class="ui tip" role="tooltip" popover="manual" hidden></div><div class="ui wrap">' +
-      '<div class="toast" role="status" hidden></div>' +
+      '<div class="toast" role="status" hidden></div><div class="saved" role="status"></div>' +
       '<div class="layers" role="dialog" aria-label="Project" hidden><div class="lhead"><span class="ltabs" role="tablist">' +
       HUB.map(function (t) { return '<button role="tab" data-lact="tab" data-v="' + t[0] + '" data-tip="' + t[2] + '" aria-label="' + t[2] + '">' + svg(t[1], 15) + '</button>'; }).join('') +
       '</span><span class="grow"></span><button data-lact="undo" aria-label="Undo" data-tip="Undo (' + MOD + 'Z)">' + svg('undo', 15) + '</button><button data-lact="redo" aria-label="Redo" data-tip="Redo (' + MOD + SHIFT + 'Z)">' + svg('redo', 15) + '</button><button data-lact="close" aria-label="Close" data-tip="Close">' + svg('close', 15) + '</button></div>' +
@@ -1696,7 +1702,7 @@
       '<span class="sep"></span>' +
       '<button data-act="menu" aria-label="Options" title="Options" aria-haspopup="menu" aria-expanded="false">' + svg('dots') + '</button>' +
       '</div></div>';
-    menu = root.querySelector('.lproj'); help = root.querySelector('.help'); toastEl = root.querySelector('.toast'); themeDlg = root.querySelector('.ltheme');
+    menu = root.querySelector('.lproj'); help = root.querySelector('.help'); toastEl = root.querySelector('.toast'); savedEl = root.querySelector('.saved'); themeDlg = root.querySelector('.ltheme');
     chip = root.querySelector('.chip'); fmenu = root.querySelector('.fmenu'); panel = root.querySelector('.panel'); dropLine = root.querySelector('.dropline');
     pageFrame = root.querySelector('.pageframe'); intoBox = root.querySelector('.into'); gFrame = root.querySelector('.gframe'); boxEl = root.querySelector('.mbox'); gapLine = root.querySelector('.gapline'); plusBtn = root.querySelector('.plus');
     plusBtn.innerHTML = svg('plus', 12);
@@ -2054,7 +2060,7 @@
     if (!menu.hidden) openMenu(false);
     toastEl.innerHTML = '<span>' + esc(msg) + '</span>' + (action ? '<button data-act="toast">' + esc(action.label) + '</button>' : '');
     toastEl._action = action ? action.fn : null;
-    toastEl.className = 'toast' + (isError ? ' err' : '') + (action ? ' act' : '');
+    toastEl.className = 'toast' + (isError ? ' err' : '') + (action ? ' act' : ''); toastEl.setAttribute('role', isError ? 'alert' : 'status');
     if (sticky) toastEl.dataset.sticky = '1'; else delete toastEl.dataset.sticky;
     toastEl.hidden = false; toastEl.style.opacity = '1';
     clearTimeout(toastTimer);
