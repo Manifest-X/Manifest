@@ -82,7 +82,6 @@
   "Click again to delete": "Κάντε ξανά κλικ για διαγραφή",
   "Click again to delete the {0} component. Its copies stay on their pages as ordinary elements.": "Κάντε ξανά κλικ για να διαγράψετε το component {0}. Τα αντίγραφά του μένουν στις σελίδες τους ως απλά στοιχεία.",
   "Click to add {0}": "Κάντε κλικ για να προσθέσετε: {0}",
-  "Click to replace {0}": "Κάντε κλικ για αντικατάσταση: {0}",
   "Clip overflow": "Περικοπή υπερχείλισης",
   "Close": "Κλείσιμο",
   "Close (Esc)": "Κλείσιμο (Esc)",
@@ -567,7 +566,6 @@
   "an audio file": "αρχείο ήχου",
   "an image": "εικόνα",
   "and everything on it?": "και όλο το περιεχόμενό του;",
-  "audio file": "αρχείο ήχου",
   "bold": "έντονα",
   "close": "κλείσιμο",
   "copy": "αντιγραφή",
@@ -1079,7 +1077,6 @@
   "Dark mode: {0}": "Σκοτεινή λειτουργία: {0}",
   "Dark mode: {0} (not set)": "Σκοτεινή λειτουργία: {0} (δεν έχει οριστεί)",
   "Dark mode: {0} (same as light)": "Σκοτεινή λειτουργία: {0} (ίδιο με τη φωτεινή)",
-  "Delete component everywhere": "Διαγραφή του component παντού",
   "Delete this copy": "Διαγραφή αυτού του αντιγράφου",
   "Delete {0} and everything on it?": "Διαγραφή του {0} και όλων όσων περιέχει;",
   "Delete {0} and everything on it? Links to it will lead nowhere.": "Διαγραφή του {0} και όλων όσων περιέχει; Οι σύνδεσμοι προς αυτό δεν θα οδηγούν πουθενά.",
@@ -1166,5 +1163,10 @@
   "{0} · variable": "{0} · μεταβλητή",
   "⇧ click": "⇧ κλικ",
   "⇧ drag": "⇧ σύρσιμο",
-  "⌘ click": "⌘ κλικ"
+  "⌘ click": "⌘ κλικ",
+  "Click to replace image": "Κάντε κλικ για αντικατάσταση της εικόνας",
+  "Click to replace video": "Κάντε κλικ για αντικατάσταση του βίντεο",
+  "Click to replace audio file": "Κάντε κλικ για αντικατάσταση του αρχείου ήχου",
+  "Fix text colour": "Διόρθωση χρώματος κειμένου",
+  "Text on this colour is now hard to read.": "Το κείμενο πάνω σε αυτό το χρώμα διαβάζεται πλέον δύσκολα."
 }

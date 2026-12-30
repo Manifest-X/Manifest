@@ -82,7 +82,6 @@
   "Click again to delete": "Щракнете отново за изтриване",
   "Click again to delete the {0} component. Its copies stay on their pages as ordinary elements.": "Щракнете отново, за да изтриете компонента {0}. Копията му остават на страниците като обикновени елементи.",
   "Click to add {0}": "Щракнете, за да добавите: {0}",
-  "Click to replace {0}": "Щракнете, за да замените: {0}",
   "Clip overflow": "Отрежи излишното",
   "Close": "Затвори",
   "Close (Esc)": "Затвори (Esc)",
@@ -567,7 +566,6 @@
   "an audio file": "аудиофайл",
   "an image": "изображение",
   "and everything on it?": "и всичко в него?",
-  "audio file": "аудиофайл",
   "bold": "удебелен",
   "close": "затваряне",
   "copy": "копиране",
@@ -1079,7 +1077,6 @@
   "Dark mode: {0}": "Тъмен режим: {0}",
   "Dark mode: {0} (not set)": "Тъмен режим: {0} (не е зададено)",
   "Dark mode: {0} (same as light)": "Тъмен режим: {0} (същото като в светлия)",
-  "Delete component everywhere": "Изтрий компонента навсякъде",
   "Delete this copy": "Изтрий това копие",
   "Delete {0} and everything on it?": "Да се изтрие ли {0} с всичко в нея?",
   "Delete {0} and everything on it? Links to it will lead nowhere.": "Да се изтрие ли {0} с всичко в нея? Връзките към нея няма да водят никъде.",
@@ -1166,5 +1163,10 @@
   "{0} · variable": "{0} · променлива",
   "⇧ click": "⇧ щракване",
   "⇧ drag": "⇧ плъзгане",
-  "⌘ click": "⌘ щракване"
+  "⌘ click": "⌘ щракване",
+  "Click to replace image": "Щракнете, за да замените изображението",
+  "Click to replace video": "Щракнете, за да замените видеото",
+  "Click to replace audio file": "Щракнете, за да замените аудиофайла",
+  "Fix text colour": "Поправяне на цвета на текста",
+  "Text on this colour is now hard to read.": "Текстът върху този цвят вече се чете трудно."
 }

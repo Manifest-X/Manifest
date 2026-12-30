@@ -473,7 +473,7 @@ function hostedPlan(info) {
   })();
   return { pending: true };
 }
-// Editor usage: per-day counts kept on this machine, sent at most once a day; on unless turned off.
+// Editor usage: per-day counts kept on this machine, each sent after its day ends; on unless turned off.
 const USAGE_API = (process.env.MANIFEST_API_URL || 'https://api.manifestx.dev').replace(/\/+$/, '');
 const USAGE_OFF = process.env.DO_NOT_TRACK === '1' || process.env.MANIFEST_TELEMETRY === '0' || !!process.env.CI;
 const USAGE_FILE = join(process.env.XDG_CONFIG_HOME || (process.platform === 'win32' ? process.env.APPDATA || join(homedir(), 'AppData', 'Roaming') : join(homedir(), '.config')), 'manifest', 'editor.json');

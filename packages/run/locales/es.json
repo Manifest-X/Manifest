@@ -81,7 +81,6 @@
   "Click again to delete": "Haz clic otra vez para eliminar",
   "Click again to delete the {0} component. Its copies stay on their pages as ordinary elements.": "Haz clic otra vez para eliminar el componente {0}. Sus copias quedan en sus páginas como elementos comunes.",
   "Click to add {0}": "Haz clic para añadir: {0}",
-  "Click to replace {0}": "Haz clic para reemplazar: {0}",
   "Clip overflow": "Recortar lo que sobra",
   "Close": "Cerrar",
   "Close (Esc)": "Cerrar (Esc)",
@@ -552,7 +551,6 @@
   "an audio file": "un archivo de audio",
   "an image": "una imagen",
   "and everything on it?": "y todo lo que contiene?",
-  "audio file": "archivo de audio",
   "bold": "negrita",
   "close": "cerrar",
   "copy": "copiar",
@@ -1079,7 +1077,6 @@
   "Dark mode: {0}": "Modo oscuro: {0}",
   "Dark mode: {0} (not set)": "Modo oscuro: {0} (sin definir)",
   "Dark mode: {0} (same as light)": "Modo oscuro: {0} (igual que el claro)",
-  "Delete component everywhere": "Eliminar el componente en todas partes",
   "Delete this copy": "Eliminar esta copia",
   "Delete {0} and everything on it?": "¿Eliminar {0} y todo lo que contiene?",
   "Delete {0} and everything on it? Links to it will lead nowhere.": "¿Eliminar {0} y todo lo que contiene? Los enlaces a esa página no llevarán a ningún sitio.",
@@ -1166,5 +1163,10 @@
   "{0} · variable": "{0} · variable",
   "⇧ click": "⇧ clic",
   "⇧ drag": "⇧ arrastrar",
-  "⌘ click": "⌘ clic"
+  "⌘ click": "⌘ clic",
+  "Click to replace image": "Haz clic para reemplazar la imagen",
+  "Click to replace video": "Haz clic para reemplazar el video",
+  "Click to replace audio file": "Haz clic para reemplazar el archivo de audio",
+  "Fix text colour": "Corregir el color del texto",
+  "Text on this colour is now hard to read.": "El texto sobre este color ahora es difícil de leer."
 }

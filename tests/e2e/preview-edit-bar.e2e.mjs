@@ -313,6 +313,46 @@ test('error note over an open panel', async (t) => {
 })
 
 // The Edit module (x-edit) and the bar on one page: a bar save must not leave the module's publish stale.
+test('link to a file with an anchor or a query', async (t) => {
+    await t.go(); await t.editOn()
+    const link = () => (t.src().match(/<a [^>]*>Go to the about page<\/a>/) || [])[0]
+    for (const [typed, i] of [['about.html#team', 0], ['index.php?id=3', 1]]) {
+        await t.click(await t.at('a', 0, 'Go to the about page'), { button: 'right' })
+        await t.clickUi('[role=tab][data-act=tab]', 'Settings')
+        await wait(300)
+        await t.clickUi('.panel input[name=href]')
+        await t.selectAll()
+        await t.type(typed)
+        await t.key('Enter')
+        check('link address: ' + typed + ' is saved as typed', await t.saved(s => s.includes('<a href="' + typed + '">Go to the about page</a>')), link())
+        await t.key('Escape'); await wait(300)
+    }
+})
+
+test('page click takes focus off the bar', async (t) => {
+    await t.go(); await t.editOn()
+    const focus = () => t.page.evaluate(() => { const a = document.querySelector('preview-edit-bar').shadowRoot.activeElement; return a ? a.getAttribute('data-act') || a.tagName : '' })
+    check('bar focus: the Edit button has it after its click', await focus() === 'edit', await focus())
+    await t.click(await t.at('#email'))
+    const sel = await t.page.evaluate(() => document.querySelector('#email').hasAttribute('data-preview-edit-selected'))
+    check('bar focus: a page click selects and leaves no bar button focused', sel && await focus() === '', [sel, await focus()])
+    await t.key('Delete')
+    check('bar focus: the next key goes to the selection', await t.saved(s => !s.includes('id="email"')), t.src().match(/<input[^>]*>/g))
+})
+
+test('arrow keys move between project panel tabs', async (t) => {
+    await t.go(); await t.editOn()
+    await t.chord('Alt', 'o')
+    const tab = () => t.page.evaluate(() => { const r = document.querySelector('preview-edit-bar').shadowRoot, a = r.activeElement, s = r.querySelector('.ltabs [aria-selected=true]'); return [s && s.getAttribute('data-v'), !!a && a === s, r.querySelectorAll('.ltabs [tabindex="0"]').length].join() })
+    const first = await tab()
+    await t.key('ArrowRight'); await wait(250)
+    const second = await tab()
+    await t.key('End'); await wait(400)
+    const last = await tab()
+    await t.key('ArrowRight'); await wait(250)
+    check('project tabs: arrows and End move the selection with focus, one tab stop', first === 'project,true,1' && second !== first && /,true,1$/.test(second) && last !== second && /,true,1$/.test(last) && await tab() === first, [first, second, last, await tab()])
+})
+
 test('edit module on the same page', async (t) => {
     await t.go()
     check('module: the Edit module is running', !!(await t.until(() => t.page.evaluate(() => !!(window.Alpine && Alpine.store('edit'))), 8000)))

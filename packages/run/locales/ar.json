@@ -82,7 +82,6 @@
   "Click again to delete": "انقر مرة أخرى للحذف",
   "Click again to delete the {0} component. Its copies stay on their pages as ordinary elements.": "انقر مرة أخرى لحذف المكوّن {0}. تبقى نسخه في صفحاتها كعناصر عادية.",
   "Click to add {0}": "انقر لإضافة {0}",
-  "Click to replace {0}": "انقر لاستبدال {0}",
   "Clip overflow": "قصّ المحتوى الزائد",
   "Close": "إغلاق",
   "Close (Esc)": "إغلاق (Esc)",
@@ -567,7 +566,6 @@
   "an audio file": "ملف صوتي",
   "an image": "صورة",
   "and everything on it?": "وكل ما فيه؟",
-  "audio file": "ملف صوتي",
   "bold": "غامق",
   "close": "إغلاق",
   "copy": "نسخ",
@@ -1079,7 +1077,6 @@
   "Dark mode: {0}": "الوضع الداكن: {0}",
   "Dark mode: {0} (not set)": "الوضع الداكن: {0} (غير معيّن)",
   "Dark mode: {0} (same as light)": "الوضع الداكن: {0} (مثل الفاتح)",
-  "Delete component everywhere": "حذف المكوّن من كل مكان",
   "Delete this copy": "حذف هذه النسخة",
   "Delete {0} and everything on it?": "هل تريد حذف {0} وكل ما فيها؟",
   "Delete {0} and everything on it? Links to it will lead nowhere.": "هل تريد حذف {0} وكل ما فيها؟ الروابط المؤدية إليها لن توصل إلى أي مكان.",
@@ -1166,5 +1163,10 @@
   "{0} · variable": "{0} · متغيّر",
   "⇧ click": "⇧ نقر",
   "⇧ drag": "⇧ سحب",
-  "⌘ click": "⌘ نقر"
+  "⌘ click": "⌘ نقر",
+  "Click to replace image": "انقر لاستبدال الصورة",
+  "Click to replace video": "انقر لاستبدال الفيديو",
+  "Click to replace audio file": "انقر لاستبدال الملف الصوتي",
+  "Fix text colour": "إصلاح لون النص",
+  "Text on this colour is now hard to read.": "أصبح النص على هذا اللون صعب القراءة."
 }

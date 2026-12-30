@@ -82,7 +82,6 @@
   "Click again to delete": "Klik sekali lagi untuk memadam",
   "Click again to delete the {0} component. Its copies stay on their pages as ordinary elements.": "Klik sekali lagi untuk memadam komponen {0}. Salinannya kekal pada halaman masing-masing sebagai elemen biasa.",
   "Click to add {0}": "Klik untuk menambah {0}",
-  "Click to replace {0}": "Klik untuk menggantikan {0}",
   "Clip overflow": "Potong limpahan",
   "Close": "Tutup",
   "Close (Esc)": "Tutup (Esc)",
@@ -567,7 +566,6 @@
   "an audio file": "fail audio",
   "an image": "imej",
   "and everything on it?": "dan semua yang ada padanya?",
-  "audio file": "fail audio",
   "bold": "tebal",
   "close": "tutup",
   "copy": "salin",
@@ -1079,7 +1077,6 @@
   "Dark mode: {0}": "Mod gelap: {0}",
   "Dark mode: {0} (not set)": "Mod gelap: {0} (belum ditetapkan)",
   "Dark mode: {0} (same as light)": "Mod gelap: {0} (sama seperti cerah)",
-  "Delete component everywhere": "Padam komponen di semua tempat",
   "Delete this copy": "Padam salinan ini",
   "Delete {0} and everything on it?": "Padam {0} dan semua kandungannya?",
   "Delete {0} and everything on it? Links to it will lead nowhere.": "Padam {0} dan semua kandungannya? Pautan ke halaman itu tidak akan menuju ke mana-mana.",
@@ -1166,5 +1163,10 @@
   "{0} · variable": "{0} · pemboleh ubah",
   "⇧ click": "⇧ klik",
   "⇧ drag": "⇧ seret",
-  "⌘ click": "⌘ klik"
+  "⌘ click": "⌘ klik",
+  "Click to replace image": "Klik untuk menggantikan imej",
+  "Click to replace video": "Klik untuk menggantikan video",
+  "Click to replace audio file": "Klik untuk menggantikan fail audio",
+  "Fix text colour": "Betulkan warna teks",
+  "Text on this colour is now hard to read.": "Teks pada warna ini kini sukar dibaca."
 }

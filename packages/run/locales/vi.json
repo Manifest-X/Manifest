@@ -82,7 +82,6 @@
   "Click again to delete": "Nhấp lần nữa để xóa",
   "Click again to delete the {0} component. Its copies stay on their pages as ordinary elements.": "Nhấp lần nữa để xóa thành phần {0}. Các bản sao vẫn ở trên trang dưới dạng phần tử thông thường.",
   "Click to add {0}": "Nhấp để thêm {0}",
-  "Click to replace {0}": "Nhấp để thay {0}",
   "Clip overflow": "Cắt phần tràn",
   "Close": "Đóng",
   "Close (Esc)": "Đóng (Esc)",
@@ -567,7 +566,6 @@
   "an audio file": "tệp âm thanh",
   "an image": "hình ảnh",
   "and everything on it?": "và mọi thứ trong đó?",
-  "audio file": "tệp âm thanh",
   "bold": "đậm",
   "close": "đóng",
   "copy": "sao chép",
@@ -1079,7 +1077,6 @@
   "Dark mode: {0}": "Chế độ tối: {0}",
   "Dark mode: {0} (not set)": "Chế độ tối: {0} (chưa đặt)",
   "Dark mode: {0} (same as light)": "Chế độ tối: {0} (giống chế độ sáng)",
-  "Delete component everywhere": "Xóa thành phần ở mọi nơi",
   "Delete this copy": "Xóa bản sao này",
   "Delete {0} and everything on it?": "Xóa {0} và mọi thứ trên đó?",
   "Delete {0} and everything on it? Links to it will lead nowhere.": "Xóa {0} và mọi thứ trên đó? Các liên kết đến trang này sẽ không dẫn tới đâu cả.",
@@ -1166,5 +1163,10 @@
   "{0} · variable": "{0} · biến",
   "⇧ click": "⇧ nhấp",
   "⇧ drag": "⇧ kéo",
-  "⌘ click": "⌘ nhấp"
+  "⌘ click": "⌘ nhấp",
+  "Click to replace image": "Nhấp để thay hình ảnh",
+  "Click to replace video": "Nhấp để thay video",
+  "Click to replace audio file": "Nhấp để thay tệp âm thanh",
+  "Fix text colour": "Sửa màu chữ",
+  "Text on this colour is now hard to read.": "Chữ trên màu này giờ khó đọc."
 }

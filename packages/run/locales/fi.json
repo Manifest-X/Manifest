@@ -82,7 +82,6 @@
   "Click again to delete": "Poista napsauttamalla uudelleen",
   "Click again to delete the {0} component. Its copies stay on their pages as ordinary elements.": "Poista komponentti {0} napsauttamalla uudelleen. Sen kopiot jäävät sivuilleen tavallisina elementteinä.",
   "Click to add {0}": "Lisää {0} napsauttamalla",
-  "Click to replace {0}": "Korvaa {0} napsauttamalla",
   "Clip overflow": "Rajaa ylivuoto",
   "Close": "Sulje",
   "Close (Esc)": "Sulje (Esc)",
@@ -567,7 +566,6 @@
   "an audio file": "äänitiedosto",
   "an image": "kuva",
   "and everything on it?": "ja kaikki sen sisältö?",
-  "audio file": "äänitiedosto",
   "bold": "lihavointi",
   "close": "sulje",
   "copy": "kopioi",
@@ -1079,7 +1077,6 @@
   "Dark mode: {0}": "Tumma tila: {0}",
   "Dark mode: {0} (not set)": "Tumma tila: {0} (ei asetettu)",
   "Dark mode: {0} (same as light)": "Tumma tila: {0} (sama kuin vaalea)",
-  "Delete component everywhere": "Poista komponentti kaikkialta",
   "Delete this copy": "Poista tämä kopio",
   "Delete {0} and everything on it?": "Poistetaanko {0} ja kaikki sen sisältö?",
   "Delete {0} and everything on it? Links to it will lead nowhere.": "Poistetaanko {0} ja kaikki sen sisältö? Siihen vievät linkit eivät johda mihinkään.",
@@ -1166,5 +1163,10 @@
   "{0} · variable": "{0} · muuttuja",
   "⇧ click": "⇧ napsautus",
   "⇧ drag": "⇧ veto",
-  "⌘ click": "⌘ napsautus"
+  "⌘ click": "⌘ napsautus",
+  "Click to replace image": "Korvaa kuva napsauttamalla",
+  "Click to replace video": "Korvaa video napsauttamalla",
+  "Click to replace audio file": "Korvaa äänitiedosto napsauttamalla",
+  "Fix text colour": "Korjaa tekstin väri",
+  "Text on this colour is now hard to read.": "Tämän värin päällä olevaa tekstiä on nyt vaikea lukea."
 }

@@ -82,7 +82,6 @@
   "Click again to delete": "Faceți clic din nou pentru a șterge",
   "Click again to delete the {0} component. Its copies stay on their pages as ordinary elements.": "Faceți clic din nou pentru a șterge componenta {0}. Copiile ei rămân pe pagini ca elemente obișnuite.",
   "Click to add {0}": "Faceți clic pentru a adăuga {0}",
-  "Click to replace {0}": "Faceți clic pentru a înlocui {0}",
   "Clip overflow": "Decupează depășirea",
   "Close": "Închide",
   "Close (Esc)": "Închide (Esc)",
@@ -567,7 +566,6 @@
   "an audio file": "un fișier audio",
   "an image": "o imagine",
   "and everything on it?": "și tot ce conține?",
-  "audio file": "fișier audio",
   "bold": "aldin",
   "close": "închide",
   "copy": "copia",
@@ -1079,7 +1077,6 @@
   "Dark mode: {0}": "Mod întunecat: {0}",
   "Dark mode: {0} (not set)": "Mod întunecat: {0} (nesetat)",
   "Dark mode: {0} (same as light)": "Mod întunecat: {0} (la fel ca în modul luminos)",
-  "Delete component everywhere": "Șterge componenta peste tot",
   "Delete this copy": "Șterge această copie",
   "Delete {0} and everything on it?": "Ștergeți {0} și tot ce conține?",
   "Delete {0} and everything on it? Links to it will lead nowhere.": "Ștergeți {0} și tot ce conține? Linkurile către ea nu vor mai duce nicăieri.",
@@ -1166,5 +1163,10 @@
   "{0} · variable": "{0} · variabilă",
   "⇧ click": "⇧ clic",
   "⇧ drag": "⇧ glisare",
-  "⌘ click": "⌘ clic"
+  "⌘ click": "⌘ clic",
+  "Click to replace image": "Faceți clic pentru a înlocui imaginea",
+  "Click to replace video": "Faceți clic pentru a înlocui videoclipul",
+  "Click to replace audio file": "Faceți clic pentru a înlocui fișierul audio",
+  "Fix text colour": "Corectați culoarea textului",
+  "Text on this colour is now hard to read.": "Textul de pe această culoare este acum greu de citit."
 }

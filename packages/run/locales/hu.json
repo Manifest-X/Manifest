@@ -82,7 +82,6 @@
   "Click again to delete": "A törléshez kattints újra",
   "Click again to delete the {0} component. Its copies stay on their pages as ordinary elements.": "A(z) {0} komponens törléséhez kattints újra. A másolatai közönséges elemként az oldalaikon maradnak.",
   "Click to add {0}": "Kattints a hozzáadáshoz: {0}",
-  "Click to replace {0}": "Kattints a cseréhez: {0}",
   "Clip overflow": "Túllógás levágása",
   "Close": "Bezárás",
   "Close (Esc)": "Bezárás (Esc)",
@@ -567,7 +566,6 @@
   "an audio file": "hangfájl",
   "an image": "kép",
   "and everything on it?": "és a teljes tartalma?",
-  "audio file": "hangfájl",
   "bold": "félkövér",
   "close": "bezárás",
   "copy": "másolás",
@@ -1079,7 +1077,6 @@
   "Dark mode: {0}": "Sötét mód: {0}",
   "Dark mode: {0} (not set)": "Sötét mód: {0} (nincs beállítva)",
   "Dark mode: {0} (same as light)": "Sötét mód: {0} (ugyanaz, mint a világos)",
-  "Delete component everywhere": "Komponens törlése mindenhol",
   "Delete this copy": "Ennek a másolatnak a törlése",
   "Delete {0} and everything on it?": "Törlöd ezt: {0}, mindennel együtt, ami rajta van?",
   "Delete {0} and everything on it? Links to it will lead nowhere.": "Törlöd ezt: {0}, mindennel együtt, ami rajta van? A rá mutató linkek sehová sem vezetnek majd.",
@@ -1166,5 +1163,10 @@
   "{0} · variable": "{0} · változó",
   "⇧ click": "⇧ kattintás",
   "⇧ drag": "⇧ húzás",
-  "⌘ click": "⌘ kattintás"
+  "⌘ click": "⌘ kattintás",
+  "Click to replace image": "Kattints a kép cseréjéhez",
+  "Click to replace video": "Kattints a videó cseréjéhez",
+  "Click to replace audio file": "Kattints a hangfájl cseréjéhez",
+  "Fix text colour": "Szövegszín javítása",
+  "Text on this colour is now hard to read.": "Ezen a színen a szöveg most nehezen olvasható."
 }

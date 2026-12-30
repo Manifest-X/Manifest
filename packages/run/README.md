@@ -22,7 +22,7 @@ Needs Node 18 or later. `npx mnfst-run --help` prints the full reference.
 | --- | --- |
 | `--port N`, `-p N` | Preferred port (default: `PORT`, then 5001). The next free port is used if it is taken. |
 | `--edit` | Turns on editing (see below). Off by default. |
-| `--open`, `--no-open` | Open a browser tab on start, or don't. Off by default under CI and AI coding clients. |
+| `--open`, `--no-open` | Open a browser tab on start, or don't. Off by default under CI and Claude Code. |
 | `--idle-shutdown N` | Exit N seconds after the last preview tab closes (default 30). |
 | `--no-idle-shutdown` | Keep running with no tabs open. |
 | `--attach` | For preview panels that assign a port: joins the server already running for this folder instead of starting a second one. |
@@ -45,7 +45,7 @@ Starting mnfst-run in a folder that already has a server reuses it. It prints th
 my-project already running at http://localhost:5001 (pid 12345, editing on, mnfst-run 1.0.43)
 ```
 
-If you asked for `--edit` and the running server has editing off, it says so and exits with code 1. Stop that server (the pid is in the message) and start again.
+If you asked for `--edit` and the running server has editing off, it says so and exits with code 1. Stop that server (the pid is in the message) and start again. With `--attach` it says so and joins the running server anyway, so the page has no edit bar.
 
 `GET /__mnfst_run__` answers `{ "name": "mnfst-run", "root", "pid", "edit", "version" }`.
 
@@ -57,11 +57,11 @@ If you asked for `--edit` and the running server has editing off, it says so and
 - The edit addresses (`/__edit/*`) only answer requests from the preview's own pages.
 - Use version control, so any change can be reviewed or undone.
 
-The bar reaches the network for three things: the Google Fonts list and font files when you add a font, the feedback form when you send it, and anonymous usage stats.
+The bar reaches the network for these things: Google Fonts (the list, samples, and font files) when you use the font menu, Iconify for icon search and icons, jsDelivr for the emoji list, the project's own staging or live address to read its plan when the project is hosted on Manifest, the feedback form when you send it, and anonymous usage stats.
 
 ### Usage stats
 
-With editing on, the bar counts how it is used: per-day totals of minutes, sessions, and action names, with the mnfst-run version, operating system, browser, language, the kind of client that started it, and a random id made on this computer. No project content, file names, or account details are included. Finished days are sent to `api.manifestx.dev`, at most once a day.
+With editing on, the bar counts how it is used: per-day totals of minutes, sessions, and action names, with the mnfst-run version, operating system, browser, language, the kind of client that started it, and a random id made on this computer. No project content, file names, or account details are included. One summary for each day you use it is sent to `api.manifestx.dev` after that day ends.
 
 Turn it off in the bar's options menu ("Share anonymous usage stats"), or with `DO_NOT_TRACK=1` or `MANIFEST_TELEMETRY=0`. It is always off under `CI`. Turning it off deletes the id and the counts.
 
