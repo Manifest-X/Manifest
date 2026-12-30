@@ -1168,5 +1168,8 @@
   "Click to replace video": "Faceți clic pentru a înlocui videoclipul",
   "Click to replace audio file": "Faceți clic pentru a înlocui fișierul audio",
   "Fix text colour": "Corectați culoarea textului",
-  "Text on this colour is now hard to read.": "Textul de pe această culoare este acum greu de citit."
+  "Text on this colour is now hard to read.": "Textul de pe această culoare este acum greu de citit.",
+  "Couldn't undo: a save is still in progress.": "Nu s-a putut anula: o salvare este încă în curs.",
+  "Couldn't redo: a save is still in progress.": "Nu s-a putut reface: o salvare este încă în curs.",
+  "This text colour is hard to read on its background.": "Această culoare a textului este greu de citit pe fundalul ei."
 }

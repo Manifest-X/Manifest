@@ -1168,5 +1168,8 @@
   "Click to replace video": "Nhấp để thay video",
   "Click to replace audio file": "Nhấp để thay tệp âm thanh",
   "Fix text colour": "Sửa màu chữ",
-  "Text on this colour is now hard to read.": "Chữ trên màu này giờ khó đọc."
+  "Text on this colour is now hard to read.": "Chữ trên màu này giờ khó đọc.",
+  "Couldn't undo: a save is still in progress.": "Không thể hoàn tác: một lượt lưu vẫn đang diễn ra.",
+  "Couldn't redo: a save is still in progress.": "Không thể làm lại: một lượt lưu vẫn đang diễn ra.",
+  "This text colour is hard to read on its background.": "Màu chữ này khó đọc trên nền của nó."
 }

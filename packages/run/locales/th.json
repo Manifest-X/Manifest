@@ -1168,5 +1168,8 @@
   "Click to replace video": "คลิกเพื่อแทนที่วิดีโอ",
   "Click to replace audio file": "คลิกเพื่อแทนที่ไฟล์เสียง",
   "Fix text colour": "แก้ไขสีข้อความ",
-  "Text on this colour is now hard to read.": "ตอนนี้ข้อความบนสีนี้อ่านยาก"
+  "Text on this colour is now hard to read.": "ตอนนี้ข้อความบนสีนี้อ่านยาก",
+  "Couldn't undo: a save is still in progress.": "เลิกทำไม่ได้: ยังบันทึกอยู่",
+  "Couldn't redo: a save is still in progress.": "ทำซ้ำไม่ได้: ยังบันทึกอยู่",
+  "This text colour is hard to read on its background.": "สีข้อความนี้อ่านยากบนพื้นหลังของมัน"
 }

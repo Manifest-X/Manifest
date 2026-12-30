@@ -635,15 +635,16 @@
     '/__edit/restore': function (b) { return b.back ? 'edit.undo' : 'edit.redo'; }, '/__edit/theme': 'edit.theme', '/__edit/font': 'edit.font', '/__edit/copy': 'edit.component-copy',
     '/__edit/open': 'ui.open-file', '/__edit/reveal': 'ui.open-folder'
   };
-  var posting = 0, leaving = false, wrote = {}, stepWait = 0;
+  var posting = 0, leaving = false, wrote = {}, stepWait = 0, saving = 0, saves = 0, WRITES = /^\/__edit\/(text|attr|structure|restore|pages|theme|copy|component)$/;
   // Own writes, carried over a reload.
   (function () { var own = session('own'); if (own && Date.now() - own.at < 4000) { quiet = own.quiet || {}; wrote = own.wrote || {}; } if (own) session('own', null); })();
   function post(path, body) {
     var tk = USAGE_PATHS && USAGE_PATHS[path]; if (tk) track(typeof tk === 'function' ? tk(body || {}) : tk);
+    var write = WRITES.test(path); if (write) { saving++; saves++; }
     posting++;
     return fetch(path, { method: 'POST', keepalive: leaving, headers: { 'Content-Type': 'application/json', 'X-Manifest-Edit': token }, body: JSON.stringify(body) })
       .then(function (r) { if (r.status === 403) throw new Error('stale'); return r.json().catch(function () { throw new Error('reply'); }); }, function () { throw new Error('down'); })
-      .then(function (res) { posting--; ownHashes(res); if (res && res.status === 'written') savedNote(); return res; }, function (e) { posting--; throw e; });
+      .then(function (res) { posting--; if (write) saving--; ownHashes(res); if (res && res.status === 'written') savedNote(); return res; }, function (e) { posting--; if (write) saving--; throw e; });
   }
   // What the bar's own writes left in each file.
   function ownHashes(res) {
@@ -1419,9 +1420,16 @@
     for (var i = list.length - 1; i >= 0; i--) if (JSON.stringify(list[i]) === j) { list.splice(i, 1); break; }
     session(k, list);
   }
-  function step(back) {
+  function step(back, since) {
     if (stepping) return;
-    if (posting > 0) { clearTimeout(stepWait); stepWait = setTimeout(function () { step(back); }, 50); return; }
+    // Saves under way when the key was pressed finish first; a newer save drops the step.
+    if (since && since.saves !== saves) return;
+    if (saving > 0) {
+      since = since || { at: Date.now(), saves: saves };
+      clearTimeout(stepWait);
+      if (Date.now() - since.at > 3000) { toast(back ? 'Couldn\'t undo: a save is still in progress.' : 'Couldn\'t redo: a save is still in progress.', true); return; }
+      stepWait = setTimeout(function () { step(back, since); }, 50); return;
+    }
     var from = back ? 'history' : 'redo', to = back ? 'redo' : 'history', entry = (session(from) || []).pop(), verb = back ? 'undo' : 'redo';
     if (!entry) { toast(back ? 'Nothing to undo.' : 'Nothing to redo.'); return; }
     stepping = true;
@@ -1553,7 +1561,7 @@
   // Typing still open when the page leaves is saved on the way out.
   function saveLeaving() {
     leaving = true; setTimeout(function () { leaving = false; }, 1000);
-    session('own', { at: Date.now(), quiet: quiet, wrote: wrote });
+    var last = {}; for (var f in wrote) last[f] = wrote[f].slice(-1); session('own', { at: Date.now(), quiet: quiet, wrote: last });
     try { if (active) commit(); if (coding) endCode(true); if (popState) savePop(); } catch (e) { }
   }
   addEventListener('beforeunload', saveLeaving);
@@ -1695,8 +1703,8 @@
     '.fmenu{position:fixed;width:210px;padding:4px;border-radius:10px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}.fmenu hr{border:0;border-top:1px solid var(--line);margin:4px -4px}.ico{display:inline-flex;align-items:center;gap:8px}.ico svg{color:var(--mute)}' +
     '.chip .lbl{display:inline-flex;align-items:center;gap:4px;padding:0 6px;font-weight:600;color:var(--strong)}' +
     '.chip button{width:24px;height:24px;border-radius:5px;color:var(--fg)}.chip .sep{height:16px;margin:0 2px}.chip input{width:220px;height:24px;margin:0 2px 0 4px;padding:0 6px;border:0;border-radius:5px;background:var(--field);color:var(--strong);font:12px system-ui,-apple-system,sans-serif;outline:none}' +
-    '.panel{position:fixed;display:flex;flex-direction:column;width:360px;border-radius:12px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);color:var(--fg)}' +
-    '.ptop{flex:none;display:flex;padding:6px;border-bottom:1px solid var(--line)}.ptop .tabs{flex:1;min-width:0}.tabs.even button{flex:0 0 auto;width:auto}.tabs.even button:first-child{flex:1 1 0;min-width:0}.tabs button.nm{gap:5px;padding:0 6px;font-size:12px;font-weight:600}.tabs button.nm span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+    '.panel{position:fixed;display:flex;flex-direction:column;width:360px;max-width:calc(100vw - 16px);border-radius:12px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);color:var(--fg)}' +
+    '.ptop{flex:none;display:flex;padding:6px;border-bottom:1px solid var(--line)}.ptop .tabs{flex:1;min-width:0}.tabs.even button{flex:0 1 auto;width:auto;min-width:0}.tabs.even button:first-child{flex:1 1 0;min-width:72px}.tabs button.nm{gap:5px;padding:0 6px;font-size:12px;font-weight:600}.tabs button.nm span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
     '.tabs{display:flex;gap:2px;padding:2px;border-radius:8px;background:var(--hover)}.tabs button{width:30px;height:24px;padding:0;border-radius:6px}' +
     '.tabs button[aria-selected=true]{background:var(--inv);color:var(--strong);box-shadow:0 1px 2px rgba(0,0,0,.15)}' +
     '.pbody{flex:1;min-height:0;overflow:auto;padding:4px}.pbody>hr{border:0;border-top:1px solid var(--line);margin:4px -4px}' +
@@ -1876,7 +1884,7 @@
     root.addEventListener('keydown', themeKey);
     themeDlg.addEventListener('focusout', function (e) { if (e.target.name === 'fontname') afterPress(fontBlur); });
     themeDlg.addEventListener('input', function (e) { if (e.target.name === 'fq') fillFonts(e.target.value); else if (e.target.name === 'fontname' && fontForm) fontForm.value = e.target.value; });
-    themeDlg.addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target.name === 'fontname') { e.preventDefault(); fontSubmit(); return; } if (e.key === 'Escape' && e.target.name === 'fontname') { e.preventDefault(); e.stopPropagation(); fontForm = null; fillTheme(); return; } if (e.key === 'Enter' && e.target.name === 'fq') { e.preventDefault(); var first = themeDlg.querySelector('.fpick [data-act=font]'); if (first) chooseFont(first); return; } if (e.key === 'Escape' && fontsFor) { e.preventDefault(); e.stopPropagation(); closeFonts(); return; } if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); themeDlg.close(); } });
+    themeDlg.addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target.name === 'fontname') { e.preventDefault(); fontSubmit(); return; } if (e.key === 'Escape' && e.target.name === 'fontname') { e.preventDefault(); e.stopPropagation(); fontForm = null; fillTheme(); return; } if (e.key === 'Enter' && e.target.name === 'fq') { e.preventDefault(); var first = themeDlg.querySelector('.fpick [data-act=font]'); if (first) chooseFont(first); return; } if (e.key === 'Escape' && fontsFor) { e.preventDefault(); e.stopPropagation(); closeFonts(); return; } if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); hub(null); } });
     themeDlg.addEventListener('mousedown', function (e) { if (fontsFor && !e.target.closest('.fpick,[data-act=fonts]')) closeFonts(); });
     root.addEventListener('dragover', function (e) { var d = e.target.closest && e.target.closest('.drop'); if (d && e.dataTransfer.types.indexOf('Files') >= 0) { e.preventDefault(); d.classList.add('over'); } });
     root.addEventListener('dragleave', function (e) { var d = e.target.closest && e.target.closest('.drop'); if (d) d.classList.remove('over'); });
@@ -2303,9 +2311,14 @@
     var r = el.getBoundingClientRect(), w = 360, h = panelHeight(), vw = innerWidth, vh = innerHeight - floor(), g = 10;
     if (isPage(el)) { panelSide = at && at.fixed ? { fixed: true, dx: at.x + 2, dy: at.y + 2 } : 'page'; pageH = {}; [['element', elementTab], ['settings', settingsTab]].forEach(function (t) { panel.innerHTML = panelTop(t[0]) + '<div class="pbody">' + t[1](el) + '</div>'; pageH[t[0]] = panel.offsetHeight; }); showTab(tab || 'element', focus); return; }
     if (vw < 520) {
-      panelSide = 'dock'; showTab(tab || 'element', focus);
-      var free = vh - panelHeight() - 16; r = el.getBoundingClientRect();
-      if (r.bottom > free || r.top < 8) scrollBy(0, r.top - Math.max(8, (free - r.height) / 2));
+      panelSide = 'dock'; dockTop = false; showTab(tab || 'element', focus);
+      var dh = panelHeight(), free = vh - dh - 16, se = document.scrollingElement || document.documentElement; r = el.getBoundingClientRect();
+      if (r.bottom > free || r.top < 8) {
+        // Near the page end the element can't rise clear, so the panel goes to the top.
+        var dy = r.top - Math.max(8, (free - r.height) / 2), can = Math.max(-scrollY, Math.min(dy, se.scrollHeight - innerHeight - scrollY));
+        if (r.bottom - can > free && r.top - can >= dh + 16) { dockTop = true; placePanel(); }
+        scrollBy(0, dy);
+      }
       return;
     }
     if (at && at.fixed) { panelSide = { fixed: true, dx: at.x + 2, dy: at.y + 2 }; showTab(tab || 'element', focus); return; }
@@ -2315,16 +2328,16 @@
     showTab(tab || 'element', focus);
   }
   // Reopen on a redrawn element where the panel already sat (a right-click spot stays put).
-  var closedSide = null;
+  var closedSide = null, dockTop = false;
   function reopen(n, tab, focus) { var side = !panel.hidden ? panelSide : closedSide && Date.now() - closedSide.at < 5000 ? closedSide.side : null; closedSide = null; openPanel(n, null, tab || 'settings', focus); if (side && typeof side === 'object') { panelSide = side; placePanel(); } }
   function panelHeight() { return Math.max(160, Math.min(panelH || 420, innerHeight - floor() - 16, panelSide === 'dock' ? Math.round((innerHeight - floor()) * 0.45) : Infinity)); }
   function placePanel() {
     if (!panelEl || panel.hidden) return;
     if (!panelEl.isConnected) { closePanel(); return; }
-    var r = panelEl.getBoundingClientRect(), w = 360, h = panelHeight(), vw = innerWidth, vh = innerHeight - floor(), g = 10, x, y;
+    var r = panelEl.getBoundingClientRect(), vw = innerWidth, w = Math.min(360, vw - 16), h = panelHeight(), vh = innerHeight - floor(), g = 10, x, y;
     panel.style.height = h + 'px';
     if (panelSide === 'page') { var c = chip.getBoundingClientRect(); x = c.left; y = c.bottom + 6; }
-    else if (panelSide === 'dock') { x = (vw - w) / 2; y = vh - h - 8; }
+    else if (panelSide === 'dock') { x = (vw - w) / 2; y = dockTop ? 8 : vh - h - 8; }
     else if (panelSide === 'right' || panelSide === 'left') { x = panelSide === 'right' ? r.right + g : r.left - g - w; y = r.top; }
     else if (panelSide === 'below' || panelSide === 'above') { x = r.left; y = panelSide === 'below' ? r.bottom + g : r.top - g - h; }
     else if (panelSide.fixed) { x = panelSide.dx; y = panelSide.dy; }
@@ -4661,23 +4674,51 @@
     });
   }
   // Text on a colour that changed, checked for contrast.
-  function lightness(c) {
-    var p = c && pixel(cssColor(c)); if (!p || p[3] < 255) return null;
+  function lightness(c, scope) {
+    if (!c || /gradient\(/i.test(c)) return null;
+    var w = document.createElement('i'), i = document.createElement('i');
+    w.style.cssText = 'position:absolute;visibility:hidden;color:rgb(1,2,3);color-scheme:' + (scope === 'dark' ? 'dark' : 'light');
+    i.style.color = c; w.appendChild(i); document.documentElement.appendChild(w);
+    var got = getComputedStyle(i).color, p = i.style.color && got !== 'rgb(1, 2, 3)' ? pixel(got) : null; w.remove();
+    if (!p || p[3] < 255) return null;
     var f = function (x) { x /= 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); };
     return 0.2126 * f(p[0]) + 0.7152 * f(p[1]) + 0.0722 * f(p[2]);
   }
-  function readable(name, scope) {
-    var m = name.match(/^(--color-.+)-(surface|inverse)$/), bg = m && themeVar(m[1] + '-surface'), fg = m && themeVar(m[1] + '-inverse'); if (!bg || !fg) return;
-    var of = function (v) { var raw = scope === 'dark' && v.dark != null ? v.dark : v.light; return raw == null ? null : lightness(resolved(raw, scope)); };
-    var a = of(bg), b = of(fg); if (a == null || b == null || (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 4.5) return;
-    var to = a > 0.179 ? 'black' : 'white';
-    toast('Text on this colour is now hard to read.', false, { label: 'Fix text colour', fn: function () {
-      setTheme(fg.name, scope, to).then(function (r) {
-        if (r.status !== 'written') return;
-        paletteRgb = null; remember({ kind: 'theme', name: fg.name, scope: scope, from: r.from, to: to, label: r.file });
-        var row = themeDlg && themeDlg.querySelector('.trow.c[data-n="' + fg.name + '"]'); if (row) row.outerHTML = colorRow(fg, scope, false);
-      }, function () { });
-    } });
+  // A colour pair's contrast in a scope; over swaps in another value for one of the two.
+  function contrast(base, scope, over) {
+    var bg = themeVar(base + '-surface'), fg = themeVar(base + '-inverse'); if (!bg || !fg) return null;
+    var of = function (v) { var raw = over && over.name === v.name ? over.raw : scope === 'dark' && v.dark != null ? v.dark : v.light; return raw == null ? null : lightness(resolved(raw, scope), scope); };
+    var a = of(bg), b = of(fg);
+    return a == null || b == null ? null : { r: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05), bg: a };
+  }
+  var contrastFix = null;
+  function readable(name, scope, old) {
+    var m = name.match(/^(--color-.+)-(surface|inverse)$/), v = m && themeVar(name); if (!v) return;
+    var base = m[1], was = { name: name, raw: old != null ? old : scope === 'dark' ? v.light : null };
+    var low = (scope === 'light' && v.dark == null ? ['light', 'dark'] : [scope]).filter(function (s) { var c = contrast(base, s); return c && c.r < 4.5; });
+    var bad = low.filter(function (s) { var before = was.raw == null ? null : contrast(base, s, was); return !before || before.r >= 4.5 || contrast(base, s).r <= before.r - 0.5; });
+    if (!low.length && contrastFix && !toastEl.hidden && toastEl._action === contrastFix) hideToast();
+    if (!bad.length) return;
+    if (m[2] === 'inverse') { toast('This text colour is hard to read on its background.'); return; }
+    contrastFix = function () {
+      var fg = themeVar(base + '-inverse'), jobs = []; if (!fg) return;
+      bad.forEach(function (s) { var c = contrast(base, s); if (c && c.r < 4.5) jobs.push([s, c.bg > 0.179 ? 'black' : 'white']); });
+      // Dark mode sharing light's text colour keeps one it can read.
+      if (jobs.length === 1 && jobs[0][0] === 'light' && fg.dark == null) {
+        var keep = contrast(base, 'dark'), d = contrast(base, 'dark', { name: fg.name, raw: jobs[0][1] });
+        if (d && d.r < 4.5) jobs.unshift(['dark', keep && keep.r >= 4.5 ? fg.light : d.bg > 0.179 ? 'black' : 'white']);
+      }
+      var redraw = function () { var row = themeDlg && themeDlg.querySelector('.trow.c[data-n="' + fg.name + '"]'); if (row) row.outerHTML = colorRow(fg, scope, false); };
+      var run = function (i) {
+        if (i >= jobs.length) return redraw();
+        setTheme(fg.name, jobs[i][0], jobs[i][1]).then(function (r) {
+          if (r.status === 'written') { paletteRgb = null; remember({ kind: 'theme', name: fg.name, scope: jobs[i][0], from: r.from, to: jobs[i][1], label: r.file }); }
+          if (r.status === 'written' || r.status === 'noop') run(i + 1); else redraw();
+        }, function () { });
+      };
+      run(0);
+    };
+    toast('Text on this colour is now hard to read.', false, { label: 'Fix text colour', fn: contrastFix });
   }
   function themeNote(msg) { var n = themeDlg.querySelector('.tstat'); if (n) { n.textContent = msg; n.hidden = !msg; n.style.color = 'var(--err)'; } }
   function saveTheme(name, value, input, font) {
@@ -4693,7 +4734,7 @@
         if (osw) { osw.style.background = swBg(resolved(value, scope)); osw.classList.remove('same'); }
         else if (row && row.classList.contains('c')) row.outerHTML = colorRow(themeVar(name), scope, scope === 'dark');
         else if (input) { var sw = swatchOf(input); if (sw.classList.contains('sw')) sw.outerHTML = preview(name, resolved(value, scope), scope); }
-        themeNote(''); readable(name, scope);
+        themeNote(''); readable(name, scope, old);
       } else if (r.status !== 'noop') { if (input) input.value = old != null ? old : v.light; themeNote(r.reason || 'Not saved.'); }
     }, function (e) { if (input) input.value = old != null ? old : v.light; themeNote(serverError(e)); });
   }

@@ -1168,5 +1168,8 @@
   "Click to replace video": "انقر لاستبدال الفيديو",
   "Click to replace audio file": "انقر لاستبدال الملف الصوتي",
   "Fix text colour": "إصلاح لون النص",
-  "Text on this colour is now hard to read.": "أصبح النص على هذا اللون صعب القراءة."
+  "Text on this colour is now hard to read.": "أصبح النص على هذا اللون صعب القراءة.",
+  "Couldn't undo: a save is still in progress.": "تعذّر التراجع: ما زالت عملية حفظ جارية.",
+  "Couldn't redo: a save is still in progress.": "تعذّرت الإعادة: ما زالت عملية حفظ جارية.",
+  "This text colour is hard to read on its background.": "لون النص هذا صعب القراءة على خلفيته."
 }

@@ -1168,5 +1168,8 @@
   "Click to replace video": "点击替换视频",
   "Click to replace audio file": "点击替换音频文件",
   "Fix text colour": "修正文字颜色",
-  "Text on this colour is now hard to read.": "此颜色上的文字现在不易阅读。"
+  "Text on this colour is now hard to read.": "此颜色上的文字现在不易阅读。",
+  "Couldn't undo: a save is still in progress.": "无法撤销：仍有保存正在进行。",
+  "Couldn't redo: a save is still in progress.": "无法重做：仍有保存正在进行。",
+  "This text colour is hard to read on its background.": "此文字颜色在其背景上不易阅读。"
 }

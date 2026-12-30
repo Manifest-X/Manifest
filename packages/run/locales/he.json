@@ -1168,5 +1168,8 @@
   "Click to replace video": "לחצו כדי להחליף את הסרטון",
   "Click to replace audio file": "לחצו כדי להחליף את קובץ השמע",
   "Fix text colour": "תיקון צבע הטקסט",
-  "Text on this colour is now hard to read.": "הטקסט על הצבע הזה קשה כעת לקריאה."
+  "Text on this colour is now hard to read.": "הטקסט על הצבע הזה קשה כעת לקריאה.",
+  "Couldn't undo: a save is still in progress.": "לא ניתן היה לבטל: שמירה עדיין מתבצעת.",
+  "Couldn't redo: a save is still in progress.": "לא ניתן היה לבצע מחדש: שמירה עדיין מתבצעת.",
+  "This text colour is hard to read on its background.": "צבע הטקסט הזה קשה לקריאה על הרקע שלו."
 }

@@ -73,10 +73,11 @@ async function boot(dir) {
     const ctx = await browser.createBrowserContext()
     const page = await ctx.newPage()
     await page.setViewport({ width: 1280, height: 900 })
-    const st = { loads: 0, errors: [], refuse: null }
+    const st = { loads: 0, errors: [], refuse: null, hold: null }
     await page.setRequestInterception(true)
     page.on('request', (r) => {
         const u = r.url()
+        if (st.hold && u.endsWith(st.hold)) return
         if (st.refuse && u.endsWith(st.refuse.path)) return r.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'error', reason: st.refuse.reason }) })
         const own = u.startsWith(url + '/lib/') ? u.slice(url.length + 5).split('?')[0] : (u.match(OWN) || [])[1]
         if (own && /^[\w.-]+$/.test(own) && fs.existsSync(LIB(own))) return r.respond({ status: 200, contentType: MIME[path.extname(own)] || 'text/plain', headers: { 'access-control-allow-origin': '*' }, body: fs.readFileSync(LIB(own)) })
@@ -312,7 +313,6 @@ test('error note over an open panel', async (t) => {
     check('error: the refused change is not in the file', t.src() === t.orig)
 })
 
-// The Edit module (x-edit) and the bar on one page: a bar save must not leave the module's publish stale.
 test('link to a file with an anchor or a query', async (t) => {
     await t.go(); await t.editOn()
     const link = () => (t.src().match(/<a [^>]*>Go to the about page<\/a>/) || [])[0]
@@ -353,6 +353,98 @@ test('arrow keys move between project panel tabs', async (t) => {
     check('project tabs: arrows and End move the selection with focus, one tab stop', first === 'project,true,1' && second !== first && /,true,1$/.test(second) && last !== second && /,true,1$/.test(last) && await tab() === first, [first, second, last, await tab()])
 })
 
+test('undo while another request hangs', async (t) => {
+    await t.go(); await t.editOn()
+    await t.caretEnd('h1'); await t.type(' one'); await t.leave()
+    check('hang: the typed word is saved', await t.saved(s => s.includes('read one</h1>')), t.src().match(/<h1>.*<\/h1>/))
+    t.st.hold = '/__edit/project'
+    await t.chord('Alt', 'o'); await wait(400)
+    await t.undo()
+    check('hang: undo goes ahead while the project panel is still loading', await t.saved(s => s === t.orig, undefined, 3000), t.src().match(/<h1>.*<\/h1>/))
+    t.st.hold = '/__edit/text'
+    await t.key('Escape'); await wait(300)
+    await t.caretEnd('h1'); await t.type(' two'); await t.leave()
+    await t.undo()
+    const said = await t.until(async () => /still in progress/.test(await t.toast()) && await t.toast(), 5000)
+    check('hang: undo gives up on a save that never answers, and says so', !!said && t.src() === t.orig, [said, await t.toast()])
+    t.st.hold = null
+})
+
+test('an outside change back to an earlier saved state reloads the page', async (t) => {
+    await t.go(); await t.editOn()
+    await t.caretEnd('h1'); await t.type(' A'); await t.leave()
+    check('revert: the first save is in the file', await t.saved(s => s.includes('read A</h1>')))
+    const first = t.src()
+    await t.caretEnd('h1'); await t.type('B'); await t.leave()
+    check('revert: the second save is in the file', await t.saved(s => s.includes('read AB</h1>')))
+    await t.page.reload({ waitUntil: 'load' }); await wait(500)
+    t.write(first)
+    const shown = await t.until(() => t.page.evaluate(() => document.querySelector('h1') && document.querySelector('h1').textContent === 'Edit anything you can read A'), 5000)
+    check('revert: the page shows the file again', !!shown, await t.page.evaluate(() => document.querySelector('h1') && document.querySelector('h1').textContent))
+})
+
+test('theme contrast note', async (t) => {
+    await t.go(); await t.editOn()
+    for (let i = 0; i < 4 && !(await t.ui('[data-lact=tab][data-v=theme]')); i++) { await t.chord('Alt', 'o'); await wait(400) }
+    await t.clickUi('[data-lact=tab][data-v=theme]'); await wait(600)
+    const theme = () => t.src('manifest.theme.css'), light = () => theme().split('.dark {')[0], dark = () => theme().split('.dark {')[1].split('}')[0]
+    const set = async (name, value) => {
+        await t.page.evaluate((n) => document.querySelector('preview-edit-bar').shadowRoot.querySelector('.ltheme input[name="t:' + n + '"]').scrollIntoView({ block: 'center', behavior: 'instant' }), name)
+        await t.clickUi('.ltheme input[name="t:' + name + '"]')
+        await t.selectAll()
+        await t.page.keyboard.type(value, { delay: 15 })
+        await t.key('Enter')
+        return t.saved(s => s.split('.dark {')[0].includes(name + ': ' + value + ';'), 'manifest.theme.css')
+    }
+    const fixShown = () => t.ui('.toast button[data-act=toast]')
+    check('contrast: a clearer brand colour is saved', await set('--color-brand-surface', 'var(--color-yellow-200)'), light().match(/--color-brand-surface:.*/))
+    check('contrast: no note when the text did not get harder to read', !(await t.toast()), await t.toast())
+    check('contrast: a gradient is saved', await set('--color-brand-surface', 'linear-gradient(white, white)'), light().match(/--color-brand-surface:.*/))
+    check('contrast: no note for a value that is not one colour', !(await t.toast()), await t.toast())
+    check('contrast: a mid grey field is saved', await set('--color-field-surface', '#777'))
+    check('contrast: the note offers a fix', /hard to read/.test(await t.toast()) && !!(await fixShown()), await t.toast())
+    await t.clickUi('.toast button[data-act=toast]')
+    check('contrast: the fix writes readable text for light', await t.saved(() => /--color-field-inverse: black;/.test(light()), 'manifest.theme.css'), light().match(/--color-field-inverse:.*/))
+    check('contrast: dark mode keeps the text it had', await t.saved(() => /--color-field-inverse: var\(--color-content-stark\);/.test(dark()), 'manifest.theme.css'), dark().match(/--color-field-inverse:.*/))
+    await wait(4500)
+    check('contrast: a grey accent is saved', await set('--color-accent-surface', '#888'))
+    check('contrast: the note shows for the accent', !!(await fixShown()), await t.toast())
+    await set('--color-accent-surface', 'var(--color-neutral-900)')
+    check('contrast: the note goes once the colour is readable again', !(await fixShown()), await t.toast())
+    check('contrast: a pale text colour is saved', await set('--color-positive-inverse', 'var(--color-green-400)'))
+    check('contrast: a text colour gets its own words and no fix that would replace it', /This text colour is hard to read/.test(await t.toast()) && !(await fixShown()), await t.toast())
+    await t.clickUi('.ltheme input[name="t:--color-positive-inverse"]')
+    await t.key('Escape'); await wait(300)
+    check('contrast: Escape in a theme field closes the theme', !(await t.ui('.ltheme')), await t.ui('.ltheme'))
+})
+
+test('element panel on a phone', async (t) => {
+    const rects = () => t.page.evaluate(() => {
+        const r = document.querySelector('preview-edit-bar').shadowRoot.querySelector('.panel').getBoundingClientRect(), e = document.querySelector('[data-preview-edit-selected]').getBoundingClientRect()
+        return { panel: [r.left, r.top, r.right, r.bottom].map(Math.round), el: [e.left, e.top, e.right, e.bottom].map(Math.round), vw: innerWidth }
+    })
+    await t.page.setViewport({ width: 375, height: 700 })
+    await t.go(); await t.editOn()
+    await t.click(await t.at('h2', 0, 'Welcome'), { button: 'right' }); await wait(400)
+    let r = await rects()
+    check('phone: the panel leaves the last element on the page in view', r.el[3] <= r.panel[1] || r.el[1] >= r.panel[3], r)
+    await t.key('Escape')
+    await t.page.setViewport({ width: 320, height: 700 }); await wait(400)
+    await t.click(await t.at('h1'), { button: 'right' }); await wait(400)
+    r = await rects()
+    check('phone: the panel fits a 320px screen', r.panel[0] >= 0 && r.panel[2] <= r.vw, r)
+})
+
+test('element name tab in a long-worded language', async (t) => {
+    await t.go()
+    await t.page.evaluate(() => localStorage.setItem('preview-edit:uiLang', '"tl"'))
+    await t.go(); await t.editOn()
+    await t.click(await t.at('h1'), { button: 'right' }); await wait(600)
+    const tabs = await t.page.evaluate(() => { const r = document.querySelector('preview-edit-bar').shadowRoot, row = r.querySelector('.panel .tabs').getBoundingClientRect(); return { lang: r.host.getAttribute('lang'), widths: [...r.querySelectorAll('.panel .tabs button')].map(b => Math.round(b.getBoundingClientRect().width)), inside: [...r.querySelectorAll('.panel .tabs button')].every(b => b.getBoundingClientRect().right <= row.right + 1) } })
+    check('name tab: keeps room for its name, and every tab stays inside the row', tabs.lang === 'tl' && tabs.widths[0] >= 72 && tabs.inside, tabs)
+})
+
+// The Edit module (x-edit) and the bar on one page: a bar save must not leave the module's publish stale.
 test('edit module on the same page', async (t) => {
     await t.go()
     check('module: the Edit module is running', !!(await t.until(() => t.page.evaluate(() => !!(window.Alpine && Alpine.store('edit'))), 8000)))

@@ -1168,5 +1168,8 @@
   "Click to replace video": "Kliknutím nahradíte video",
   "Click to replace audio file": "Kliknutím nahradíte zvukový soubor",
   "Fix text colour": "Opravit barvu textu",
-  "Text on this colour is now hard to read.": "Text na této barvě je teď špatně čitelný."
+  "Text on this colour is now hard to read.": "Text na této barvě je teď špatně čitelný.",
+  "Couldn't undo: a save is still in progress.": "Nelze vrátit zpět: ukládání stále probíhá.",
+  "Couldn't redo: a save is still in progress.": "Nelze provést znovu: ukládání stále probíhá.",
+  "This text colour is hard to read on its background.": "Tato barva textu je na svém pozadí špatně čitelná."
 }

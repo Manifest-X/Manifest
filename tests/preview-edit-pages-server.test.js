@@ -163,3 +163,12 @@ it('renames a link held in an unquoted CSV cell as well as a quoted one', async 
     expect(src('data/nav.csv')).toBe('id,url,label\n1,/company,About\n2,"/company",Team\n3,/company/,Us\n4,/about-us,Other\n')
     rmSync(path.join(dir, 'data'), { recursive: true })
 })
+
+it('leaves a CSV header cell alone when it equals the renamed route', async () => {
+    mkdirSync(path.join(dir, 'data'), { recursive: true })
+    writeFileSync(path.join(dir, 'data/nav.csv'), '/about,/pricing,title\n1,/about,x\n')
+    const r = await pages({ op: 'rename', ...ref(await find('/about')), to: 'company', links: true })
+    expect(r.status).toBe('written')
+    expect(src('data/nav.csv')).toBe('/about,/pricing,title\n1,/company,x\n')
+    rmSync(path.join(dir, 'data'), { recursive: true })
+})

@@ -1168,5 +1168,8 @@
   "Click to replace video": "I-click para palitan ang video",
   "Click to replace audio file": "I-click para palitan ang audio file",
   "Fix text colour": "Ayusin ang kulay ng text",
-  "Text on this colour is now hard to read.": "Mahirap nang basahin ang text sa kulay na ito."
+  "Text on this colour is now hard to read.": "Mahirap nang basahin ang text sa kulay na ito.",
+  "Couldn't undo: a save is still in progress.": "Hindi ma-undo: may sine-save pa.",
+  "Couldn't redo: a save is still in progress.": "Hindi ma-redo: may sine-save pa.",
+  "This text colour is hard to read on its background.": "Mahirap basahin ang kulay ng text na ito sa background nito."
 }

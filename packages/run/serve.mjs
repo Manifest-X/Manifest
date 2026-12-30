@@ -857,18 +857,22 @@ function makeDir(dir) {
   mkdirSync(dir, { recursive: true });
 }
 // Served files, checked on a timer for changes the watcher missed.
-const served = new Map(), doubted = new Map();   // root-relative path → mtime and size
+const served = new Map(), doubted = new Map(), told = new Map();   // root-relative path → mtime and size; real path → what was last reported
 const stampOf = (rel) => { try { const st = statSync(join(root, rel)); return st.mtimeMs + ':' + st.size; } catch { return null; } };
 const seen = (rel) => { if (served.has(rel)) { served.set(rel, stampOf(rel)); doubted.delete(rel); } };
 function noteServed(file) {
   const rel = relKey(relative(root, file));
-  if (outside(rel) || IGNORE.test(rel) || served.has(rel)) return;
-  if (served.size >= 3000) served.delete(served.keys().next().value);
+  if (outside(rel) || IGNORE.test(rel) || (served.has(rel) && clients.length)) return;
+  if (!served.has(rel) && served.size >= 3000) served.delete(served.keys().next().value);
   served.set(rel, stampOf(rel));
 }
+let sweepFrom = 0;
 function sweepServed() {
-  for (const [rel, was] of served) {
-    const now = stampOf(rel);
+  if (!clients.length) return;
+  const all = [...served.keys()];
+  if (sweepFrom >= all.length) sweepFrom = 0;
+  for (const rel of all.slice(sweepFrom, sweepFrom += 500)) {
+    const was = served.get(rel), now = stampOf(rel);
     if (now === was) { doubted.delete(rel); continue; }
     if (doubted.get(rel) === now) onFsChange(rel, true); else doubted.set(rel, now);
   }
@@ -887,6 +891,12 @@ function onFsChange(filename, swept) {
       seen(rel);
       const ext = extname(rel).toLowerCase();
       let hash = null; try { hash = fileHash(join(root, rel)); } catch { }
+      // One report per change, whichever names reach it.
+      let real = join(root, rel); try { real = realpathSync.native(real); } catch { }
+      const mark = stampOf(rel) + ':' + hash;
+      if (told.get(real) === mark) continue;
+      if (told.size >= 5000) told.delete(told.keys().next().value);
+      told.delete(real); told.set(real, mark);
       if (ext === '.css') broadcast({ type: 'css', file: '/' + rel, rel, hash });
       else if (['.csv', '.json', '.yaml', '.yml', '.md'].includes(ext)) broadcast({ type: 'data', rel, hash });
       else reload.push({ rel, hash });
@@ -1170,9 +1180,9 @@ function writeDataValue(p, manifest) {
     if (idIdx < 0 || fIdx < 0) return { kind: 'data-val', source: p.source, status: 'error', reason: `column not found (id/${p.field})` };
     const row = rows.slice(1).find(r => r[idIdx] && value(r[idIdx]).trim() === String(p.id));
     if (!row) return { kind: 'data-val', source: p.source, status: 'error', reason: `id ${p.id} not found` };
-    const cell = row[fIdx] || row[row.length - 1], q = quoted(cell) ? 1 : 0;
-    if (!row[fIdx]) vwrite(file, text.slice(0, cell.e + q) + ','.repeat(fIdx - row.length + 1) + csvCell(p.value) + text.slice(cell.e + q));
-    else vwrite(file, text.slice(0, cell.from) + csvCell(p.value) + text.slice(cell.e + q));
+    const cell = row[fIdx] || row[row.length - 1];
+    if (!row[fIdx]) vwrite(file, text.slice(0, cell.to) + ','.repeat(fIdx - row.length + 1) + csvCell(p.value) + text.slice(cell.to));
+    else vwrite(file, text.slice(0, cell.from) + csvCell(p.value) + text.slice(cell.to));
     return { kind: 'data-val', source: p.source, id: p.id, field: p.field, status: 'written', file: basename(file) };
   }
   return { kind: 'data-val', source: p.source, status: 'error', reason: `unsupported ext ${ext}` };
@@ -2184,9 +2194,10 @@ function patchRun(src, before, after, crlf) {
   const dec = toks.map(t => t === '\r\n' ? '\n' : t.length > 1 && t[0] === '&' ? decodeEntities(t) : t);
   if (dec.join('') !== before) return esc(after);
   let i = 0, a = 0, j = toks.length, b = after.length;
-  while (i < j && toks[i] !== '&' && after.startsWith(dec[i], a)) a += dec[i++].length;
-  while (j > i && toks[j - 1] !== '&' && b - dec[j - 1].length >= a && after.endsWith(dec[j - 1], b)) b -= dec[--j].length;
-  return toks.slice(0, i).join('') + esc(after.slice(a, b)) + toks.slice(j).join('');
+  while (i < j && after.startsWith(dec[i], a)) a += dec[i++].length;
+  while (j > i && b - dec[j - 1].length >= a && after.endsWith(dec[j - 1], b)) b -= dec[--j].length;
+  const keep = (list) => list.map(t => t === '&' ? '&amp;' : t).join('');
+  return keep(toks.slice(0, i)) + esc(after.slice(a, b)) + keep(toks.slice(j));
 }
 const NOT_UTF8 = 'This file uses an older text encoding, so saving here could damage its accented letters. Ask your AI to convert it to UTF-8.';
 const utf8Ok = (file) => { try { const b = readFileSync(file); return Buffer.from(b.toString('utf8')).equals(b); } catch { return true; } };
@@ -2239,21 +2250,22 @@ const RICH = /[<*_`\[#\n]|\\n/;
 const partOk = (text, a, b, va, vb, esc) => a >= va && b <= vb && ((!text.slice(va, a).trim() && !text.slice(b, vb).trim()) || (RICH.test(text.slice(va, vb)) && !wordCut(text, a, b, esc)));
 const yamlPlain = (s) => !!s && s === s.trim() && !/[\n\r\t]|: | #|:$|^[-?:](\s|$)|^[,\[\]{}#&*!|>'"%@`]/.test(s)
   && !/^(true|false|yes|no|on|off|null|~|[-+]?(\d[\d_]*)?\.?\d+(e[-+]?\d+)?|0x[\da-f]+|0o[0-7]+|[-+]?\.(inf|nan))$/i.test(s);
-const yamlKind = (s) => yamlPlain(s) ? 'text' : /^(true|false|yes|no|on|off)$/i.test(s) ? 'flag' : /^(null|~)$/i.test(s) ? 'null' : /^([-+]?(\d[\d_]*)?\.?\d+(e[-+]?\d+)?|0x[\da-f]+|0o[0-7]+)$/i.test(s) ? 'number' : 'other';
+// exact: a number only when it reads back as written.
+const yamlKind = (s, exact) => yamlPlain(s) ? 'text' : /^(true|True|TRUE|false|False|FALSE)$/.test(s) ? 'flag' : /^(null|~)$/i.test(s) ? 'null'
+  : (exact ? Number.isFinite(Number(s)) && String(Number(s)) === s : /^([-+]?(\d[\d_]*)?\.?\d+(e[-+]?\d+)?|0x[\da-f]+|0o[0-7]+)$/i.test(s)) ? 'number' : 'other';
 const jsonEnc = (t) => JSON.stringify(t).slice(1, -1);
 function csvCells(text) {
   const out = []; let i = 0, row = 0;
   while (i < text.length) {
-    let s = i, e, q = i; const from = i;
-    while (text[q] === ' ' || text[q] === '\t') q++;
-    if (text[q] === '"') {
-      i = q + 1; s = i;
+    let s = i, e; const from = i;
+    if (text[i] === '"') {
+      i++; s = i;
       while (i < text.length && (text[i] !== '"' || text[i + 1] === '"')) i += text[i] === '"' ? 2 : 1;
       e = i;
       while (i < text.length && !/[,\r\n]/.test(text[i])) i++;
     } else { while (i < text.length && !/[,\r\n]/.test(text[i])) i++; e = i; }
-    out.push({ s, e, row, from });
-    if (text[i] === ',') { if (++i === text.length) out.push({ s: i, e: i, row, from: i }); } else { if (text[i] === '\r' && text[i + 1] === '\n') i++; i++; row++; }
+    out.push({ s, e, row, from, to: i });
+    if (text[i] === ',') { if (++i === text.length) out.push({ s: i, e: i, row, from: i, to: i }); } else { if (text[i] === '\r' && text[i + 1] === '\n') i++; i++; row++; }
   }
   return out;
 }
@@ -2299,7 +2311,7 @@ function yamlPlace(text, a, b, styles, oldT, newT, from = 0) {
   const next = (text.slice(le).match(/^(?:\r?\n[ \t]*)*\r?\n( *)\S/) || [])[1];
   if (!km[0].trim() || (next != null && next.length > km[1].length)) return loose();
   const whole = text.slice(vs, a) + newT + text.slice(b, ve);
-  const kind = yamlKind(whole);
+  const kind = yamlKind(whole, true);
   if (same || kind === 'text' || (kind !== 'other' && kind === yamlKind(text.slice(vs, ve)))) return raw;
   return { index: vs, len: ve - vs, to: JSON.stringify(whole) };
 }
@@ -3050,7 +3062,7 @@ function relink(texts, from, to) {
   const line = new RegExp('^([ \\t]*(?:-[ \\t]*)?(?:[\\w-]+:[ \\t]*)?)' + r + '(?=/?[ \\t]*\\r?$)', 'gm'), put = (m, a) => { count++; return a + to; };
   for (const [f, t] of texts) {
     let u = t.replace(quoted, put);
-    if (/\.csv$/i.test(f)) { for (const c of csvCells(u).reverse()) { const v = u.slice(c.s, c.e); if (u[c.s - 1] !== '"' && (v === from || v === from + '/')) { count++; u = u.slice(0, c.s) + to + u.slice(c.s + from.length); } } }
+    if (/\.csv$/i.test(f)) { for (const c of csvCells(u).reverse()) { const v = u.slice(c.s, c.e); if (c.row > 0 && u[c.s - 1] !== '"' && (v === from || v === from + '/')) { count++; u = u.slice(0, c.s) + to + u.slice(c.s + from.length); } } }
     else if (!/\.html?$/i.test(f)) u = u.replace(line, put);
     if (u !== t) out.set(f, u);
   }
@@ -3177,20 +3189,26 @@ const NEW_COMPONENT = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const indentUnit = (html) => [...html.matchAll(/\n([ \t]+)\S/g)].map(m => m[1]).sort((a, b) => a.length - b.length)[0] || '  ';
 // Where and how markup goes before, after or inside (at the end of) an element.
 // flat: the same markup on one line, for when it goes inside a line of other markup.
-function placement(html, t, where, markup, fromIndent, flat = markup) {
-  const at = placeAt(html, t, where, markup, fromIndent, flat);
+function placement(html, t, where, markup, fromIndent, flat = markup, moving) {
+  const at = placeAt(html, t, where, markup, fromIndent, flat, moving);
   return at && { ...at, text: eolOf(html, at.text) };
 }
-function placeAt(html, t, where, markup, fromIndent, flat) {
+function placeAt(html, t, where, markup, fromIndent, flat, moving) {
   const tl = lineOf(html, t);
   if (where === 'after') return { start: t.closeEnd, end: t.closeEnd, text: tl.alone ? '\n' + tl.indent + reindent(markup, fromIndent, tl.indent) : ' ' + flat };
-  if (where === 'before') { const ts = tl.alone ? titleLine(html, t) : 0; return tl.alone ? { start: ts, end: ts, text: tl.indent + reindent(markup, fromIndent, tl.indent) + '\n' } : { start: t.tagStart, end: t.tagStart, text: flat + ' ' }; }
+  if (where === 'before') {
+    if (!tl.alone) return { start: t.tagStart, end: t.tagStart, text: flat + ' ' };
+    // Above the target's title; a blank line keeps the title of the element above that.
+    const ts = titleLine(html, t), sibs = t.parent ? t.parent.children.filter(k => !k.implied) : [], prev = sibs[sibs.indexOf(t) - 1];
+    const gap = ts !== tl.start && prev && !(moving && prev.tagStart === moving.tagStart) && titleStart(html, prev) !== prev.tagStart && lineOf(html, prev).end + 1 === ts;
+    return { start: ts, end: ts, text: (gap ? '\n' : '') + tl.indent + reindent(markup, fromIndent, tl.indent) + '\n' };
+  }
   if (where !== 'inside' || t.void) return null;
   // Added at the end, but ahead of the scripts a page ends with.
   const own = t.children.filter(k => !k.implied);
   let tail = own.length;
   while (tail > 0 && own[tail - 1].name === 'script') tail--;
-  if (tail < own.length) return placeAt(html, own[tail], 'before', markup, fromIndent, flat);
+  if (tail < own.length) return placeAt(html, own[tail], 'before', markup, fromIndent, flat, moving);
   const inner = html.slice(t.innerStart, t.innerEnd), base = tl.alone ? tl.indent : '', step = indentUnit(html);
   if (!inner.trim()) return { start: t.innerStart, end: t.innerEnd, text: tl.alone ? '\n' + base + step + reindent(markup, fromIndent, base + step) + '\n' + base : flat };
   const last = t.children.filter(k => !k.implied).pop(), ll = last && lineOf(html, last);
@@ -3723,7 +3741,7 @@ function structureEdit(p, manifest) {
     if (p.op === 'move') {
       if (t.tagStart >= n.tagStart && t.closeEnd <= n.closeEnd) return { status: 'error', reason: 'It can\'t go inside itself.' };
       const why = placeRefusal(where === 'inside' ? t : t.parent, n.name); if (why) return { status: 'error', reason: why };
-      const ins = placement(html, t, where, html.slice(titleStart(html, n), n.closeEnd), at.indent, markup), out = ins && moveText(html, removal(html, n), ins);
+      const ins = placement(html, t, where, html.slice(titleStart(html, n), n.closeEnd), at.indent, markup, n), out = ins && moveText(html, removal(html, n), ins);
       if (out == null) return { status: 'error', reason: 'It can\'t go there.' };
       if (out === html) return { status: 'noop', file: rel };
       return write(new Map([[file, out]]));

@@ -6,7 +6,7 @@ import { it, expect, beforeAll, afterAll } from 'vitest'
 import { spawn } from 'node:child_process'
 import { connect } from 'node:net'
 import { get } from 'node:http'
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, symlinkSync, appendFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'path'
 import { fileURLToPath } from 'url'
@@ -220,4 +220,20 @@ it('reports a served file\'s change when the watcher misses it', async () => {
     await new Promise(r => setTimeout(r, 200))
     writeFileSync(path.join(at, 'index.html'), PAGE.replace('Title', 'Changed'))
     expect((await got).files.map(f => f.rel)).toEqual(['index.html'])
+}, 15000)
+
+it('reports one change for a file served through a linked folder', async () => {
+    const at = project()
+    mkdirSync(path.join(at, 'real')); writeFileSync(path.join(at, 'real/a.css'), 'h1 { color: red }\n'); symlinkSync('real', path.join(at, 'link'))
+    const plain = await run(at, [])
+    expect((await fetch(`http://localhost:${plain.port}/link/a.css`)).status).toBe(200)
+    const events = []
+    const req = get(`http://localhost:${plain.port}/__mnfst_sse__?tabId=once`, (res) => { res.on('data', c => { for (const m of String(c).matchAll(/data: (\{"type":"css".*\})/g)) events.push(JSON.parse(m[1]).rel) }) })
+    req.on('error', () => { })
+    await new Promise(r => setTimeout(r, 3000))
+    events.length = 0
+    appendFileSync(path.join(at, 'real/a.css'), 'h2 { color: blue }\n')
+    await new Promise(r => setTimeout(r, 4500))
+    req.destroy()
+    expect(events.length).toBe(1)
 }, 15000)

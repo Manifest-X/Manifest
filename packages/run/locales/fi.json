@@ -1168,5 +1168,8 @@
   "Click to replace video": "Korvaa video napsauttamalla",
   "Click to replace audio file": "Korvaa äänitiedosto napsauttamalla",
   "Fix text colour": "Korjaa tekstin väri",
-  "Text on this colour is now hard to read.": "Tämän värin päällä olevaa tekstiä on nyt vaikea lukea."
+  "Text on this colour is now hard to read.": "Tämän värin päällä olevaa tekstiä on nyt vaikea lukea.",
+  "Couldn't undo: a save is still in progress.": "Kumoaminen epäonnistui: tallennus on vielä kesken.",
+  "Couldn't redo: a save is still in progress.": "Uudelleen tekeminen epäonnistui: tallennus on vielä kesken.",
+  "This text colour is hard to read on its background.": "Tätä tekstin väriä on vaikea lukea taustaansa vasten."
 }

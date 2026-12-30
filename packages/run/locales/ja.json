@@ -1168,5 +1168,8 @@
   "Click to replace video": "クリックして動画を置き換え",
   "Click to replace audio file": "クリックして音声ファイルを置き換え",
   "Fix text colour": "文字色を修正",
-  "Text on this colour is now hard to read.": "この色の上の文字が読みにくくなりました。"
+  "Text on this colour is now hard to read.": "この色の上の文字が読みにくくなりました。",
+  "Couldn't undo: a save is still in progress.": "取り消せませんでした: 保存がまだ進行中です。",
+  "Couldn't redo: a save is still in progress.": "やり直せませんでした: 保存がまだ進行中です。",
+  "This text colour is hard to read on its background.": "この文字色は背景の上で読みにくくなっています。"
 }

@@ -64,10 +64,12 @@ it('keeps a JSON file\'s indent, and refuses when a number in it would change', 
     expect(src('data/people.json')).toBe(big)
 })
 
-it('rewrites a quoted CSV cell that follows a space, and fills an empty or missing last cell', async () => {
-    put('data/items.csv', 'id,name,note\n1, "Mug, big",x\n2,Cup\n3,Pot,')
+it('replaces a whole CSV cell, and fills an empty or missing last cell', async () => {
+    put('data/items.csv', 'id,name,note\n1,"Mug, big" ,x\n2,Cup\n3,Pot,\n4,"Jar" \n5, "quoted" word,x\n')
     expect((await set('items', '1', 'name', 'New')).status).toBe('written')
     expect((await set('items', '2', 'note', 'short row')).status).toBe('written')
     expect((await set('items', '3', 'note', 'last')).status).toBe('written')
-    expect(src('data/items.csv')).toBe('id,name,note\n1,New,x\n2,Cup,short row\n3,Pot,last')
+    expect((await set('items', '4', 'note', 'N')).status).toBe('written')
+    expect((await set('items', '5', 'name', 'N')).status).toBe('written')
+    expect(src('data/items.csv')).toBe('id,name,note\n1,New,x\n2,Cup,short row\n3,Pot,last\n4,"Jar" ,N\n5,N,x\n')
 })

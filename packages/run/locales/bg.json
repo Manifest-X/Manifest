@@ -1168,5 +1168,8 @@
   "Click to replace video": "Щракнете, за да замените видеото",
   "Click to replace audio file": "Щракнете, за да замените аудиофайла",
   "Fix text colour": "Поправяне на цвета на текста",
-  "Text on this colour is now hard to read.": "Текстът върху този цвят вече се чете трудно."
+  "Text on this colour is now hard to read.": "Текстът върху този цвят вече се чете трудно.",
+  "Couldn't undo: a save is still in progress.": "Отмяната не е възможна: все още тече запазване.",
+  "Couldn't redo: a save is still in progress.": "Повторението не е възможно: все още тече запазване.",
+  "This text colour is hard to read on its background.": "Този цвят на текста се чете трудно върху фона си."
 }

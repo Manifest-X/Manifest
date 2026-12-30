@@ -1168,5 +1168,8 @@
   "Click to replace video": "वीडियो बदलने के लिए क्लिक करें",
   "Click to replace audio file": "ऑडियो फ़ाइल बदलने के लिए क्लिक करें",
   "Fix text colour": "टेक्स्ट का रंग ठीक करें",
-  "Text on this colour is now hard to read.": "इस रंग पर टेक्स्ट अब पढ़ना मुश्किल है।"
+  "Text on this colour is now hard to read.": "इस रंग पर टेक्स्ट अब पढ़ना मुश्किल है।",
+  "Couldn't undo: a save is still in progress.": "पूर्ववत नहीं हो सका: एक सेव अभी भी चल रहा है।",
+  "Couldn't redo: a save is still in progress.": "फिर से नहीं हो सका: एक सेव अभी भी चल रहा है।",
+  "This text colour is hard to read on its background.": "यह टेक्स्ट रंग अपनी पृष्ठभूमि पर पढ़ना मुश्किल है।"
 }

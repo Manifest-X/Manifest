@@ -1168,5 +1168,8 @@
   "Click to replace video": "Kliknite za zamjenu videa",
   "Click to replace audio file": "Kliknite za zamjenu audiodatoteke",
   "Fix text colour": "Popravi boju teksta",
-  "Text on this colour is now hard to read.": "Tekst na ovoj boji sada je teško čitljiv."
+  "Text on this colour is now hard to read.": "Tekst na ovoj boji sada je teško čitljiv.",
+  "Couldn't undo: a save is still in progress.": "Poništavanje nije uspjelo: spremanje je još u tijeku.",
+  "Couldn't redo: a save is still in progress.": "Ponavljanje nije uspjelo: spremanje je još u tijeku.",
+  "This text colour is hard to read on its background.": "Ova boja teksta teško je čitljiva na svojoj pozadini."
 }

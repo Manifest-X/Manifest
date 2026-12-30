@@ -1168,5 +1168,8 @@
   "Click to replace video": "Klik untuk mengganti video",
   "Click to replace audio file": "Klik untuk mengganti file audio",
   "Fix text colour": "Perbaiki warna teks",
-  "Text on this colour is now hard to read.": "Teks di atas warna ini sekarang sulit dibaca."
+  "Text on this colour is now hard to read.": "Teks di atas warna ini sekarang sulit dibaca.",
+  "Couldn't undo: a save is still in progress.": "Tidak dapat mengurungkan: penyimpanan masih berlangsung.",
+  "Couldn't redo: a save is still in progress.": "Tidak dapat mengulangi: penyimpanan masih berlangsung.",
+  "This text colour is hard to read on its background.": "Warna teks ini sulit dibaca di atas latarnya."
 }

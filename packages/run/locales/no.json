@@ -1168,5 +1168,8 @@
   "Click to replace video": "Klikk for å erstatte videoen",
   "Click to replace audio file": "Klikk for å erstatte lydfilen",
   "Fix text colour": "Rett tekstfargen",
-  "Text on this colour is now hard to read.": "Teksten på denne fargen er nå vanskelig å lese."
+  "Text on this colour is now hard to read.": "Teksten på denne fargen er nå vanskelig å lese.",
+  "Couldn't undo: a save is still in progress.": "Kunne ikke angre: en lagring pågår fortsatt.",
+  "Couldn't redo: a save is still in progress.": "Kunne ikke gjøre om: en lagring pågår fortsatt.",
+  "This text colour is hard to read on its background.": "Denne tekstfargen er vanskelig å lese på bakgrunnen sin."
 }

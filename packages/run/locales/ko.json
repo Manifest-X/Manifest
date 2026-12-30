@@ -1168,5 +1168,8 @@
   "Click to replace video": "클릭하여 동영상 교체",
   "Click to replace audio file": "클릭하여 오디오 파일 교체",
   "Fix text colour": "글자 색 고치기",
-  "Text on this colour is now hard to read.": "이 색 위의 글자가 이제 읽기 어렵습니다."
+  "Text on this colour is now hard to read.": "이 색 위의 글자가 이제 읽기 어렵습니다.",
+  "Couldn't undo: a save is still in progress.": "실행 취소할 수 없습니다: 저장이 아직 진행 중입니다.",
+  "Couldn't redo: a save is still in progress.": "다시 실행할 수 없습니다: 저장이 아직 진행 중입니다.",
+  "This text colour is hard to read on its background.": "이 글자 색은 배경 위에서 읽기 어렵습니다."
 }

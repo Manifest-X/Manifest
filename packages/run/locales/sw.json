@@ -1168,5 +1168,8 @@
   "Click to replace video": "Bofya ili kubadilisha video",
   "Click to replace audio file": "Bofya ili kubadilisha faili ya sauti",
   "Fix text colour": "Rekebisha rangi ya maandishi",
-  "Text on this colour is now hard to read.": "Maandishi juu ya rangi hii sasa ni magumu kusoma."
+  "Text on this colour is now hard to read.": "Maandishi juu ya rangi hii sasa ni magumu kusoma.",
+  "Couldn't undo: a save is still in progress.": "Imeshindikana kutendua: uhifadhi bado unaendelea.",
+  "Couldn't redo: a save is still in progress.": "Imeshindikana kurudia: uhifadhi bado unaendelea.",
+  "This text colour is hard to read on its background.": "Rangi hii ya maandishi ni ngumu kusoma juu ya mandharinyuma yake."
 }

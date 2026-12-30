@@ -1168,5 +1168,8 @@
   "Click to replace video": "Kattints a videó cseréjéhez",
   "Click to replace audio file": "Kattints a hangfájl cseréjéhez",
   "Fix text colour": "Szövegszín javítása",
-  "Text on this colour is now hard to read.": "Ezen a színen a szöveg most nehezen olvasható."
+  "Text on this colour is now hard to read.": "Ezen a színen a szöveg most nehezen olvasható.",
+  "Couldn't undo: a save is still in progress.": "Nem sikerült visszavonni: egy mentés még folyamatban van.",
+  "Couldn't redo: a save is still in progress.": "Nem sikerült újra végrehajtani: egy mentés még folyamatban van.",
+  "This text colour is hard to read on its background.": "Ez a szövegszín nehezen olvasható a hátterén."
 }

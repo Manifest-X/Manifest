@@ -1168,5 +1168,8 @@
   "Click to replace video": "Κάντε κλικ για αντικατάσταση του βίντεο",
   "Click to replace audio file": "Κάντε κλικ για αντικατάσταση του αρχείου ήχου",
   "Fix text colour": "Διόρθωση χρώματος κειμένου",
-  "Text on this colour is now hard to read.": "Το κείμενο πάνω σε αυτό το χρώμα διαβάζεται πλέον δύσκολα."
+  "Text on this colour is now hard to read.": "Το κείμενο πάνω σε αυτό το χρώμα διαβάζεται πλέον δύσκολα.",
+  "Couldn't undo: a save is still in progress.": "Δεν ήταν δυνατή η αναίρεση: μια αποθήκευση βρίσκεται ακόμη σε εξέλιξη.",
+  "Couldn't redo: a save is still in progress.": "Δεν ήταν δυνατή η επανάληψη: μια αποθήκευση βρίσκεται ακόμη σε εξέλιξη.",
+  "This text colour is hard to read on its background.": "Αυτό το χρώμα κειμένου διαβάζεται δύσκολα πάνω στο φόντο του."
 }

@@ -1168,5 +1168,8 @@
   "Click to replace video": "Klicka för att ersätta videon",
   "Click to replace audio file": "Klicka för att ersätta ljudfilen",
   "Fix text colour": "Rätta textfärgen",
-  "Text on this colour is now hard to read.": "Texten på den här färgen är nu svår att läsa."
+  "Text on this colour is now hard to read.": "Texten på den här färgen är nu svår att läsa.",
+  "Couldn't undo: a save is still in progress.": "Det gick inte att ångra: en sparning pågår fortfarande.",
+  "Couldn't redo: a save is still in progress.": "Det gick inte att göra om: en sparning pågår fortfarande.",
+  "This text colour is hard to read on its background.": "Den här textfärgen är svår att läsa mot sin bakgrund."
 }

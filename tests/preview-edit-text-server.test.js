@@ -184,3 +184,22 @@ it('changes text that follows a \\n escape in JSON and double-quoted YAML', asyn
     expect((await change('econd', 'ixth')).status).toBe('error')
     rmSync(path.join(dir, 'data'), { recursive: true })
 })
+
+it('quotes a YAML number or flag that would not read back as typed', async () => {
+    const file = 'data/site.yaml'
+    put(file, 'zip: 90210\nprice: 9.5\nphone: 5551234\nref: 123\nlive: true\nrate: 10.50\n')
+    for (const [was, now] of [['90210', '02134'], ['9.5', '10.50'], ['5551234', '+5551234'], ['123', '99999999999999999999'], ['true', 'no']]) expect((await change(was, now)).status).toBe('written')
+    expect(src(file)).toBe('zip: "02134"\nprice: "10.50"\nphone: "+5551234"\nref: "99999999999999999999"\nlive: "no"\nrate: 10.50\n')
+    expect(yaml.load(src(file))).toMatchObject({ zip: '02134', price: '10.50', phone: '+5551234', ref: '99999999999999999999', live: 'no' })
+    put(file, 'rate: 10.50\nhex: 16\n')
+    expect((await change('16', '0x10')).status).toBe('written')
+    expect((await change('10.50', '12')).status).toBe('written')
+    expect(src(file)).toBe('rate: 12\nhex: "0x10"\n')
+    rmSync(path.join(dir, 'data'), { recursive: true })
+})
+
+it('keeps the entities of unchanged text around a bare &', async () => {
+    put('index.html', '<html><body><p>a & b &copy; c</p></body></html>')
+    expect((await change('a & b © c', 'a & b © d', 'p')).status).toBe('written')
+    expect(src('index.html')).toBe('<html><body><p>a &amp; b &copy; d</p></body></html>')
+})

@@ -1168,5 +1168,8 @@
   "Click to replace video": "Videoyu değiştirmek için tıklayın",
   "Click to replace audio file": "Ses dosyasını değiştirmek için tıklayın",
   "Fix text colour": "Metin rengini düzelt",
-  "Text on this colour is now hard to read.": "Bu rengin üzerindeki metin artık zor okunuyor."
+  "Text on this colour is now hard to read.": "Bu rengin üzerindeki metin artık zor okunuyor.",
+  "Couldn't undo: a save is still in progress.": "Geri alınamadı: bir kaydetme işlemi hâlâ sürüyor.",
+  "Couldn't redo: a save is still in progress.": "Yinelenemedi: bir kaydetme işlemi hâlâ sürüyor.",
+  "This text colour is hard to read on its background.": "Bu metin rengi arka planının üzerinde zor okunuyor."
 }

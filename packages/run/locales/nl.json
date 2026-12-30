@@ -1168,5 +1168,8 @@
   "Click to replace video": "Klik om de video te vervangen",
   "Click to replace audio file": "Klik om het audiobestand te vervangen",
   "Fix text colour": "Tekstkleur herstellen",
-  "Text on this colour is now hard to read.": "Tekst op deze kleur is nu moeilijk leesbaar."
+  "Text on this colour is now hard to read.": "Tekst op deze kleur is nu moeilijk leesbaar.",
+  "Couldn't undo: a save is still in progress.": "Ongedaan maken lukt niet: er wordt nog opgeslagen.",
+  "Couldn't redo: a save is still in progress.": "Opnieuw doen lukt niet: er wordt nog opgeslagen.",
+  "This text colour is hard to read on its background.": "Deze tekstkleur is moeilijk leesbaar op zijn achtergrond."
 }

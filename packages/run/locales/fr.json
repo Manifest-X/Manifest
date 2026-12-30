@@ -1168,5 +1168,8 @@
   "Click to replace video": "Cliquez pour remplacer la vidéo",
   "Click to replace audio file": "Cliquez pour remplacer le fichier audio",
   "Fix text colour": "Corriger la couleur du texte",
-  "Text on this colour is now hard to read.": "Le texte sur cette couleur est maintenant difficile à lire."
+  "Text on this colour is now hard to read.": "Le texte sur cette couleur est maintenant difficile à lire.",
+  "Couldn't undo: a save is still in progress.": "Impossible d’annuler : un enregistrement est encore en cours.",
+  "Couldn't redo: a save is still in progress.": "Impossible de rétablir : un enregistrement est encore en cours.",
+  "This text colour is hard to read on its background.": "Cette couleur de texte est difficile à lire sur son arrière-plan."
 }

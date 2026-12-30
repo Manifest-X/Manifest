@@ -168,6 +168,16 @@ it('moves an element above its target\'s title comment, and deletes only the one
     r = await structure({ op: 'delete', ...footer })
     expect(src('index.html')).toBe(html.replace('  <!-- Footer -->\n  <footer id="f"><p>Foot</p></footer>\n', ''))
 })
+it('keeps the title of the element above when another lands under it', async () => {
+    const html = page('  <!-- Hero -->\n  <section id="hero"><h1>Hero</h1></section>\n  <!-- Pricing -->\n  <section id="pricing"><h2>Pricing</h2></section>\n\n  <aside id="cta"><p>Call</p></aside>')
+    put({ 'index.html': html })
+    const hero = { tag: 'section', match: { id: 'hero' }, before: ['Hero'] }, pricing = { tag: 'section', match: { id: 'pricing' }, before: ['Pricing'] }, cta = { tag: 'aside', match: { id: 'cta' }, before: ['Call'] }
+    expect((await structure({ op: 'move', ...hero, where: 'before', target: { page: '/', ...pricing } })).status).toBe('noop')
+    expect((await structure({ op: 'move', ...cta, where: 'before', target: { page: '/', ...pricing } })).status).toBe('written')
+    expect(src('index.html')).toContain('  <!-- Hero -->\n  <section id="hero"><h1>Hero</h1></section>\n\n  <aside id="cta"><p>Call</p></aside>\n  <!-- Pricing -->\n  <section id="pricing">')
+    expect((await structure({ op: 'delete', ...hero })).status).toBe('written')
+    expect(src('index.html')).not.toContain('Hero')
+})
 it('keeps a file\'s CRLF line endings in what it adds', async () => {
     put({ 'index.html': page('  <section>\n    <p class="lead">One</p>\n  </section>').replace(/\n/g, '\r\n') })
     expect((await structure({ op: 'duplicate', tag: 'p', match: { class: 'lead' }, before: ['One'] })).status).toBe('written')
