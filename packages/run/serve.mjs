@@ -1004,6 +1004,18 @@ function baseHashes() {
 }
 const vwrite = (file, content) => { if (!VFS) throw new Error('source writes happen only inside a save batch'); VFS.set(file, String(content)); };
 const vexists = (file) => (VFS && VFS.has(file)) || isFile(file);
+// Reordering goes by id, so every record needs one of its own.
+function ownIds(ids) { if (ids.some(id => id === '') || new Set(ids).size !== ids.length) throw new Error('Some records here have no id or share one, so they can\'t be reordered. Ask your AI to give each record its own id.'); }
+// CSV records: a quoted cell can hold line breaks.
+function csvRecords(text) {
+  const out = []; let from = 0, q = false;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '"') q = !q;
+    else if (text[i] === '\n' && !q) { out.push(text.slice(from, text[i - 1] === '\r' ? i - 1 : i)); from = i + 1; }
+  }
+  out.push(text.slice(from));
+  return out;
+}
 function reorderDataFile(file, order) {
   const why = writeRefusal(file, 'data'); if (why) throw new Error(`refused: ${why}`);
   const ext = extname(file).toLowerCase();
@@ -1012,6 +1024,7 @@ function reorderDataFile(file, order) {
   if (ext === '.json') {
     const data = JSON.parse(text);
     if (!Array.isArray(data)) return false;
+    ownIds(data.map(it => it && it.id != null ? String(it.id) : ''));
     const byId = new Map(data.map(it => [String(it.id), it]));
     const next = ord.map(id => byId.get(id)).filter(Boolean);
     data.forEach(it => { if (!ord.includes(String(it.id))) next.push(it); });
@@ -1020,15 +1033,16 @@ function reorderDataFile(file, order) {
   }
   if (ext === '.csv') {
     const eol = text.includes('\r\n') ? '\r\n' : '\n';
-    const lines = text.split(/\r?\n/);
+    const lines = csvRecords(text);
     const trailing = lines.length && lines[lines.length - 1] === '';
     if (trailing) lines.pop();
     if (lines.length < 2) return false;
     const header = lines[0];
-    const idIdx = header.split(',').map(s => s.trim().toLowerCase()).indexOf('id');
+    const idIdx = parseCsvLine(header).map(s => s.trim().toLowerCase()).indexOf('id');
     if (idIdx < 0) return false;
     const rows = lines.slice(1);
-    const idOf = (r) => (r.split(',')[idIdx] || '').trim();   // id col is simple (unquoted); full row line preserved
+    const idOf = (r) => (parseCsvLine(r)[idIdx] || '').trim();
+    ownIds(rows.map(idOf));
     const byId = new Map(rows.map(r => [idOf(r), r]));
     const next = ord.map(id => byId.get(id)).filter(Boolean);
     rows.forEach(r => { if (!ord.includes(idOf(r))) next.push(r); });
@@ -2238,6 +2252,13 @@ function plainTree(html, n) {
   const t = scanTag(openOf(html, n)); if (!t || t.attrs.some(a => /^(x-|:|@)/.test(a.lower))) return false;
   return n.children.every(k => plainTree(html, k));
 }
+// The words an element writes that show as written: none that a directive, component or template fills in.
+const KEEPS_TEXT = (a) => a.startsWith('@') || a.startsWith('x-on:') || /^(x-route|x-data|x-show|x-cloak|x-ref|x-init|x-transition)([.:]|$)/.test(a) || /^(:|x-bind:)(class|style|id|href|src|alt|title)$/.test(a);
+function writtenWords(html, n) {
+  const filled = allElements(n).filter(k => !k.implied && (/-/.test(k.name) || /^(template|slot|noscript|iframe|object|math)$/.test(k.name) || hasAttrNamed(openOf(html, k), a => DIRECTIVE(a) && !KEEPS_TEXT(a))));
+  return textRuns(html, n).filter(r => !filled.some(k => r.start >= k.tagStart && r.end <= k.closeEnd))
+    .map(r => decodeEntities(html.slice(r.start, r.end)).replace(/\s+/g, ' ').trim()).filter(Boolean);
+}
 function findElement(p, manifest) {
   const pass = (loose) => {
     const out = [];
@@ -2267,6 +2288,12 @@ function findElement(p, manifest) {
     const same = found.filter(m => runKey(textRuns(m.html, m.n).map(r => decodeEntities(m.html.slice(r.start, r.end).replace(/\r\n?/g, '\n')))) === want);
     if (same.length) found = same;
   }
+  // Of look-alikes partly filled in by logic, the only one whose written words all show, in order.
+  if (found.length > 1 && Array.isArray(p.before) && strs(p.before)) {
+    const shown = wordsKey(p.before);
+    const fits = found.filter(m => { let at = 0; return writtenWords(m.html, m.n).every(w => { const i = shown.indexOf(w, at); at = i + w.length; return i >= 0; }); });
+    if (fits.length === 1 && writtenWords(fits[0].html, fits[0].n).length) found = fits;
+  }
   if (!found.length) return null;
   if (found.length === 1) return { match: found[0] };
   const scoped = pickScoped(found, p); if (scoped) return { match: scoped };
@@ -2281,6 +2308,16 @@ function valueForms(ext, oldV, newV) {
   if (ext === '.html') return [{ re: new RegExp(escapeReg(escAttr(oldV)), 'g'), to: escAttr(newV) }];
   return textForms(ext, oldV, newV);
 }
+// The hit is a whole value where it's written, not part of a longer one.
+function wholeValue(ext, text, from, to) {
+  const a = text[from - 1] || '\n', b = text[to] || '\n';
+  if (ext === '.json') return a === '"' && b === '"';
+  if (ext === '.csv') return /[,"\n]/.test(a) && /[,"\r\n]/.test(b);
+  if (ext === '.html') { if (/["']/.test(a)) return a === b; return />\s*$/.test(text.slice(Math.max(0, from - 200), from)) && /^\s*</.test(text.slice(to, to + 200)); }
+  if (ext === '.md') return !/[\p{L}\p{N}]/u.test(a) && !/[\p{L}\p{N}]/u.test(b);
+  if (/["']/.test(a)) return a === b;
+  return /(^|[:-][ \t]+)$/.test(text.slice(text.lastIndexOf('\n', from - 1) + 1, from).trimStart()) && /^[ \t]*\r?(\n|$)/.test(text.slice(to, to + 200));
+}
 function writeAttrSearch(p, manifest) {
   if (p.classes) return { status: 'error', reason: 'Styles can\'t be changed on content from markdown or data. Ask your AI to change it.' };
   const files = textSearchFiles(manifest), edits = new Map();
@@ -2292,7 +2329,8 @@ function writeAttrSearch(p, manifest) {
     const hits = [];
     for (const file of files) {
       const text = edits.get(file) ?? readFileSync(file, 'utf8');
-      for (const f of valueForms(extname(file).toLowerCase(), oldV, v)) for (const m of text.matchAll(f.re)) hits.push({ file, text, index: m.index, len: m[0].length, to: f.to });
+      const ext = extname(file).toLowerCase();
+      for (const f of valueForms(ext, oldV, v)) for (const m of text.matchAll(f.re)) if (wholeValue(ext, text, m.index, m.index + m[0].length)) hits.push({ file, text, index: m.index, len: m[0].length, to: f.to });
     }
     if (!hits.length) return { status: 'error', reason: 'This value wasn\'t found in the project\'s files, or the new value can\'t be written there. Ask your AI to change it.' };
     if (hits.length > 1) return { status: 'error', reason: `This value appears ${hits.length} times (${whereList(hits)}), so it can't be told apart. Ask your AI to change it.` };

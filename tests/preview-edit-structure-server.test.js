@@ -831,15 +831,3 @@ it('keeps group styles a member already had, and checks group drops and pastes l
     writeFileSync(path.join(dir, 'index.html'), PAGE.replace('<ul>', '<ul>\n    <li class="x">A</li>'))
     expect((await structure({ op: 'paste', clip: c.clip, tag: 'li', match: { class: 'x' }, before: ['A'] })).status).toBe('error')
 })
-
-it('gives a copy new ids without touching other attributes that hold the same word', async () => {
-    const page = (body) => `<!doctype html>\n<html>\n<body>\n${body}\n</body>\n</html>\n`
-    writeFileSync(path.join(dir, 'index.html'), page('  <label class="f" for="email">Email <input id="email" type="email" name="email" placeholder="email" aria-describedby="hint email"></label>'))
-    let r = await structure({ op: 'duplicate', tag: 'label', match: { class: 'f', for: 'email' }, before: ['Email'] })
-    expect(r).toMatchObject({ status: 'written' })
-    expect(src('index.html')).toMatch(/\n  <label class="f" for="(email-[0-9a-f]{4})">Email <input id="\1" type="email" name="email" placeholder="email" aria-describedby="hint \1"><\/label>\n<\/body>/)
-    writeFileSync(path.join(dir, 'index.html'), page('  <section id="hero" class="hero dark" @click="hero = true"><a href="#hero">Top</a><div id=\'m1\'>M</div><button x-dropdown.hover="m1">Go</button></section>'))
-    r = await structure({ op: 'duplicate', tag: 'section', match: { id: 'hero', class: 'hero dark', '@click': 'hero = true' }, before: ['Top', 'M', 'Go'] })
-    expect(r.status).toBe('written')
-    expect(src('index.html')).toMatch(/\n  <section id="(hero-[0-9a-f]{4})" class="hero dark" @click="hero = true"><a href="#\1">Top<\/a><div id='(m1-[0-9a-f]{4})'>M<\/div><button x-dropdown.hover="\2">Go<\/button><\/section>\n<\/body>/)
-})

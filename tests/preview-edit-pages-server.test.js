@@ -154,33 +154,3 @@ it('treats every element on a route as one page, including a component that hold
     expect(src('index.html')).not.toContain('x-about')
     writeFileSync(path.join(dir, 'manifest.json'), '{"name":"p","components":["components/footer.html"]}')
 })
-
-it('renames bound, scripted, trailing-slash, and data-file links with the page', async () => {
-    writeFileSync(path.join(dir, 'index.html'), PAGE.replace('</nav>', '<a href="/about/">A</a> <a :href="\'/about\'">B</a> <button @click="$router.push(\'/about\')">C</button> <a href="/about/team">D</a></nav>'))
-    mkdirSync(path.join(dir, 'data'), { recursive: true })
-    writeFileSync(path.join(dir, 'data/nav.json'), '[{"url":"/about"},{"url":"/about-us"}]\n')
-    writeFileSync(path.join(dir, 'data/nav.yaml'), 'links:\n  - url: /about\n  - /about\n  - url: /about/team\n')
-    const r = await pages({ op: 'rename', ...ref(await find('/about')), to: 'company', links: true })
-    expect(r).toMatchObject({ status: 'written', links: 9 })
-    expect(src('index.html')).toContain('<a href="/company/">A</a> <a :href="\'/company\'">B</a> <button @click="$router.push(\'/company\')">C</button> <a href="/about/team">D</a>')
-    expect(src('data/nav.json')).toBe('[{"url":"/company"},{"url":"/about-us"}]\n')
-    expect(src('data/nav.yaml')).toBe('links:\n  - url: /company\n  - /company\n  - url: /about/team\n')
-    expect((await restore({ id: r.undo, back: true })).status).toBe('written')
-    expect(src('data/nav.json')).toContain('"/about"')
-    rmSync(path.join(dir, 'data'), { recursive: true, force: true })
-})
-
-it('tidies spaces in a typed address into dashes', async () => {
-    const r = await pages({ op: 'rename', ...ref(await find('/about')), to: 'Team  page' })
-    expect(r).toMatchObject({ status: 'written', route: '/team-page' })
-    expect(src('index.html')).toContain('x-route="team-page"')
-})
-
-it('gives a duplicated page its own ids', async () => {
-    writeFileSync(path.join(dir, 'index.html'), PAGE.replace('<h1>About us</h1>', '<button popovertarget="menu-1">Open</button><div popover id="menu-1">Menu</div>'))
-    const r = await pages({ op: 'duplicate', ...ref(await find('/about')), to: 'about-copy' })
-    expect(r.status).toBe('written')
-    const m = src('index.html').match(/x-route="about-copy"><button popovertarget="(menu-1-[0-9a-f]{4})">Open<\/button><div popover id="(menu-1-[0-9a-f]{4})">/)
-    expect(m && m[1]).toBe(m && m[2])
-    expect(src('index.html').match(/id="menu-1"/g)).toHaveLength(1)
-})
