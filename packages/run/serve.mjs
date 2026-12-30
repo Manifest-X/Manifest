@@ -858,20 +858,30 @@ function makeDir(dir) {
 }
 // Served files, checked on a timer for changes the watcher missed.
 const served = new Map(), doubted = new Map(), told = new Map();   // root-relative path → mtime and size; real path → what was last reported
+const fresh = new Set();   // served to the page now loading, while no tab is connected
 const stampOf = (rel) => { try { const st = statSync(join(root, rel)); return st.mtimeMs + ':' + st.size; } catch { return null; } };
 const seen = (rel) => { if (served.has(rel)) { served.set(rel, stampOf(rel)); doubted.delete(rel); } };
-function noteServed(file) {
+function noteServed(file, page) {
   const rel = relKey(relative(root, file));
-  if (outside(rel) || IGNORE.test(rel) || served.has(rel)) return;
-  if (served.size >= 3000) served.delete(served.keys().next().value);
+  if (outside(rel) || IGNORE.test(rel)) return;
+  if (!clients.length) { if (page) fresh.clear(); fresh.add(rel); doubted.delete(rel); }
+  else if (served.has(rel)) return;
+  if (!served.has(rel) && served.size >= 3000) { const old = served.keys().next().value; served.delete(old); fresh.delete(old); doubted.delete(old); }
   served.set(rel, stampOf(rel));
+}
+// What the last report of a file is kept under.
+function toldKey(rel) {
+  const file = join(root, rel);
+  if (extname(rel).toLowerCase() === '.css') return file;
+  try { return realpathSync.native(file); } catch { try { return join(realpathSync.native(dirname(file)), basename(file)); } catch { return null; } }
 }
 let sweepFrom = 0;
 function sweepServed() {
   if (!clients.length) return;
   const all = [...served.keys()];
   if (sweepFrom >= all.length) sweepFrom = 0;
-  for (const rel of all.slice(sweepFrom, sweepFrom += 500)) {
+  for (const rel of new Set([...doubted.keys(), ...all.slice(sweepFrom, sweepFrom += 500)])) {
+    if (!served.has(rel)) { doubted.delete(rel); continue; }
     const was = served.get(rel), now = stampOf(rel);
     if (now === was) { doubted.delete(rel); continue; }
     if (doubted.get(rel) === now) onFsChange(rel, true); else doubted.set(rel, now);
@@ -880,7 +890,7 @@ function sweepServed() {
 function onFsChange(filename, swept) {
   if (!filename || IGNORE.test(filename)) return;
   const until = quietPaths.get(relKey(filename));
-  if (until && until > Date.now()) return void (until === Infinity || seen(relKey(filename)));
+  if (until && until > Date.now()) { told.delete(toldKey(relKey(filename))); return void (until === Infinity || seen(relKey(filename))); }
   if (swept === true) seen(relKey(filename));
   pendingChanges.add(relKey(filename));
   clearTimeout(debounce);
@@ -893,12 +903,10 @@ function onFsChange(filename, swept) {
       hashCache.delete(join(root, rel));
       let hash = null; try { hash = fileHash(join(root, rel)); } catch { }
       // One report per change, whichever names reach it; a stylesheet is told under each name.
-      let real = join(root, rel), known = true;
-      if (ext !== '.css') try { real = realpathSync.native(real); } catch { try { real = join(realpathSync.native(dirname(real)), basename(real)); } catch { known = false; } }
-      const mark = stampOf(rel) + ':' + hash;
-      if (known && told.get(real) === mark) continue;
+      const real = toldKey(rel), mark = stampOf(rel) + ':' + hash;
+      if (real && told.get(real) === mark) continue;
       if (told.size >= 5000) told.delete(told.keys().next().value);
-      told.delete(real); if (known) told.set(real, mark);
+      told.delete(real); if (real) told.set(real, mark);
       if (ext === '.css') broadcast({ type: 'css', file: '/' + rel, rel, hash });
       else if (['.csv', '.json', '.yaml', '.yml', '.md'].includes(ext)) broadcast({ type: 'data', rel, hash });
       else reload.push({ rel, hash });
@@ -4739,6 +4747,7 @@ function serveFile(res, filePath) {
     // Only inject into full HTML documents — not component fragments
     const isFullDoc = /<!doctype\s/i.test(html) || /<html[\s>]/i.test(html);
     if (isFullDoc) {
+      noteServed(filePath, true);
       // 1) Inject window.env into <head> (when public env vars exist) so the
       //    framework's manifest.json env-var substitution can resolve
       //    `${VAR}` placeholders before any plugin reads the manifest.
@@ -4911,9 +4920,14 @@ const handleRequest = (req, res) => {
       'Connection':    'keep-alive',
     });
     res.write(':\n\n'); // initial keep-alive comment
+    // Changes made while no tab was open are already in what this tab loads; a page back from the cache learns of them.
+    if (!clients.length) {
+      let moved = false;
+      for (const rel of served.keys()) if (!fresh.has(rel)) { if (stampOf(rel) !== served.get(rel)) moved = true; seen(rel); }
+      fresh.clear();
+      if (moved) changeSeq++;
+    }
     res.write(`event: seq\ndata: ${changeSeq}\n\n`);
-    // Changes made while no tab was open are already in what this tab loads.
-    if (!clients.length) for (const rel of served.keys()) seen(rel);
     clients.push({ res, tabId });
     if (tabId) {
       openTabs.add(tabId);

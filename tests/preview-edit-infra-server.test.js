@@ -286,3 +286,64 @@ it('sends a new tab nothing for a change made while no tab was open', async () =
     tab.stop()
     expect(tab.events).toEqual([])
 }, 15000)
+
+// A server with the watcher off, so only the timed check sees changes.
+const unwatched = (at) => new Promise((resolve, reject) => {
+    const proc = spawn(process.execPath, [SERVE, at, '--no-open', '--no-idle-shutdown', '--port', String(44000 + Math.floor(Math.random() * 900))], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...env(at), MNFST_WATCH: '0' } })
+    procs.push(proc)
+    let out = ''
+    const scan = c => { out += c; const m = out.match(/running at http:\/\/localhost:(\d+)/); if (m) resolve(+m[1]) }
+    proc.stdout.on('data', scan); proc.stderr.on('data', scan); proc.on('exit', () => reject(new Error(out)))
+})
+// The change count a tab is given when it connects.
+const seqOf = (p, tab) => new Promise((resolve) => {
+    const req = get(`http://localhost:${p}/__mnfst_sse__?tabId=${tab}`, (res) => {
+        let all = ''
+        res.on('data', c => { all += c; const m = all.match(/event: seq\ndata: (\d+)/); if (m) resolve({ seq: +m[1], stop: () => req.destroy() }) })
+    })
+    req.on('error', () => { })
+})
+
+it('reports a change made between a page\'s load and its connection', async () => {
+    const at = project(), p = await unwatched(at)
+    await fetch(`http://localhost:${p}/`)
+    appendFileSync(path.join(at, 'index.html'), '<!-- changed -->\n')
+    await pause(300)
+    const tab = listen(p, 'early')
+    await pause(4000)
+    tab.stop()
+    expect(tab.events).toEqual(['reload:index.html'])
+}, 15000)
+
+it('moves the change count for a change made while its only tab was away', async () => {
+    const at = project(), p = await unwatched(at)
+    writeFileSync(path.join(at, 'app.js'), '// one\n')
+    await fetch(`http://localhost:${p}/`); await fetch(`http://localhost:${p}/app.js`)
+    const first = await seqOf(p, 'back')
+    await pause(300); first.stop(); await pause(300)
+    appendFileSync(path.join(at, 'app.js'), '// two\n')
+    await pause(2000)
+    const again = await seqOf(p, 'back')
+    again.stop()
+    expect(again.seq).toBe(first.seq + 1)
+}, 15000)
+
+it('reports a deletion after the bar put the file back', async () => {
+    const at = project(), png = path.join(at, 'assets/pic.png')
+    writeFileSync(png, Buffer.from([1, 2, 3]))
+    const edit = await run(at, ['--edit']), base = `http://localhost:${edit.port}`
+    const key = (await fetch(base + '/').then(r => r.text())).match(/data-token="([0-9a-f]+)"/)[1]
+    await fetch(base + '/assets/pic.png')
+    const tab = listen(edit.port, 'pic')
+    await pause(2500)
+    tab.events.length = 0
+    rmSync(png); await pause(2500)
+    expect(tab.events).toEqual(['reload:assets/pic.png'])
+    const up = await fetch(base + '/__edit/upload', { method: 'POST', body: Buffer.from([1, 2, 3]), headers: { Origin: base, 'X-Manifest-Edit': key, 'X-File-Name': 'pic.png', 'X-Folder': 'assets' } }).then(r => r.json())
+    expect(up.status).toBe('ok')
+    await pause(4500)
+    tab.events.length = 0
+    rmSync(png); await pause(2500)
+    tab.stop()
+    expect(tab.events).toEqual(['reload:assets/pic.png'])
+}, 20000)
