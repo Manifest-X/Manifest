@@ -493,8 +493,8 @@
             color: var(--color-content-subtle, oklch(55.6% 0 0))
         }
 
-        /* An icon child is the fallback until there are initials */
-        &:has(> span:not([x-icon]):not(:empty))>[x-icon] {
+        /* An icon child is the fallback until there are initials (a plain span) */
+        &:has(> span:not([x-icon], [class], [hidden], [x-show], [x-text]):not(:empty))>[x-icon] {
             display: none
         }
 
