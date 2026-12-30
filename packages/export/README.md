@@ -4,15 +4,17 @@ Batch and CI exports for Manifest projects — same six formats as the runtime `
 
 ## Usage
 
+Each command takes an exact version in place of `<version>`, so the same code runs every time. `npm view mnfst-export version` prints the current one.
+
 ```bash
 # One-off
-npx mnfst-export --pdf --path /reports/q3 --target "#report"
+npx mnfst-export@<version> --pdf --path /reports/q3 --target "#report"
 
 # Whole project (reads manifest.export.routes from manifest.json)
-npx mnfst-export
+npx mnfst-export@<version>
 
 # Data source as CSV
-npx mnfst-export --csv --path /admin/customers --source customers
+npx mnfst-export@<version> --csv --path /admin/customers --source customers
 ```
 
 ## manifest.json
@@ -30,7 +32,7 @@ npx mnfst-export --csv --path /admin/customers --source customers
 }
 ```
 
-See `npx mnfst-export --help` for all flags.
+See `npx mnfst-export@<version> --help` for all flags.
 
 ## Requirements
 

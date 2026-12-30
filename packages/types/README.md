@@ -4,10 +4,12 @@ Generate a `manifest.d.ts` file for a Manifest project so editors and AI coding 
 
 ## Usage
 
+Each command takes an exact version in place of `<version>`, so the same code runs every time. `npm view mnfst-types version` prints the current one.
+
 From the root of a Manifest project (next to `manifest.json`):
 
 ```bash
-npx mnfst-types
+npx mnfst-types@<version>
 ```
 
 This writes `manifest.d.ts` in the current directory. Re-run it whenever you add or change a data source in `manifest.json`.
@@ -27,7 +29,7 @@ This writes `manifest.d.ts` in the current directory. Re-run it whenever you add
 ## Type checks without a build
 
 ```bash
-npx mnfst-types --tsc
+npx mnfst-types@<version> --tsc
 ```
 
 Type-checks the scripts `index.html` and the manifest's component files load

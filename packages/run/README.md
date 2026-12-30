@@ -4,8 +4,10 @@ Zero-dependency dev server for Manifest projects, with live reload and an option
 
 ## Usage
 
+Each command takes an exact version in place of `<version>`, so the same code runs every time. `npm view mnfst-run version` prints the current one.
+
 ```bash
-npx mnfst-run [dir] [--port 5001] [--edit]
+npx mnfst-run@<version> [dir] [--port 5001] [--edit]
 ```
 
 It serves `dir` (default: the current folder) on `127.0.0.1` only, and prints one line when ready:
@@ -14,7 +16,7 @@ It serves `dir` (default: the current folder) on `127.0.0.1` only, and prints on
 my-project running at http://localhost:5001
 ```
 
-Needs Node 18 or later. `npx mnfst-run --help` prints the full reference.
+Needs Node 18 or later. `npx mnfst-run@<version> --help` prints the full reference.
 
 ## Flags
 

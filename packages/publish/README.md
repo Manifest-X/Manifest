@@ -2,10 +2,12 @@
 
 One command to put a Manifest project online (managed hosting):
 
+Each command takes an exact version in place of `<version>`, so the same code runs every time. `npm view mnfst-publish version` prints the current one.
+
 ```bash
-npx mnfst-publish              # build + publish to production, print the live URL
-npx mnfst-publish --staging    # publish to a staging preview URL
-npx mnfst-publish --promote    # promote the current staging build to production
+npx mnfst-publish@<version>              # build + publish to production, print the live URL
+npx mnfst-publish@<version> --staging    # publish to a staging preview URL
+npx mnfst-publish@<version> --promote    # promote the current staging build to production
 ```
 
 It reads your project's API key from `.env` (`MANIFEST_API_KEY`) and the MCP
@@ -23,11 +25,11 @@ Review a build at its own address before it reaches production, then ship
 exactly that build:
 
 ```bash
-npx mnfst-publish --list --json
+npx mnfst-publish@<version> --list --json
 # {"ok":true,"env":"production","live_deployment_id":"dep_…","deployments":[{"deployment_id":"dep_…","status":"ready","is_live":true,"held":false,"label":null,"preview_url":null,"published_at":"…","source":"render"},…]}
-npx mnfst-publish --no-live --label "v2.4.0" --json
+npx mnfst-publish@<version> --no-live --label "v2.4.0" --json
 # {"ok":true,"env":"staging","deployment_id":"dep_…","live":false,"preview_url":"https://preview--….manifestx.ai",…}
-npx mnfst-publish --promote --deployment dep_… --expect-live dep_… --json
+npx mnfst-publish@<version> --promote --deployment dep_… --expect-live dep_… --json
 ```
 
 - `--no-live`: staging only. Stores the deployment without changing what
