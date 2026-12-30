@@ -2040,7 +2040,7 @@ function structuralMatch(p, manifest) {
   const want = runKey(p.before), matches = [];
   for (const file of textEditFiles(p.page, manifest)) {
     const html = readFileSync(file, 'utf8');
-    for (const n of allElements(parseHTML(html))) {
+    for (const n of allElements(htmlTree(file, html))) {
       if (n.implied || n.name !== p.tag) continue;
       if (hasAttrNamed(openOf(html, n), (a) => BOUND_TEXT.test(a))) continue;
       const runs = textRuns(html, n);
@@ -2074,9 +2074,25 @@ function writeDataText(p, manifest) {
   if (!hits.length) return { status: 'error', reason: searchHits(files, oldT, oldT).length ? 'Those words can\'t be written in that data file as typed. Ask your AI to change it.' : 'This comes from data that isn\'t in a file here. Ask your AI to change it.' };
   if (hits.length > 1) return { status: 'error', reason: `This text appears ${hits.length} times (${whereList(hits)}), so it can't be told apart. Ask your AI to change it.` };
   const h = hits[0], rel = relKey(relative(root, h.file));
+  if (h.code) return { status: 'error', reason: 'Those words can\'t be written in that data file as typed. Ask your AI to change it.' };
+  if (!utf8Ok(h.file)) return { status: 'error', reason: NOT_UTF8 };
   commitFiles(new Map([[h.file, h.text.slice(0, h.index) + h.to + h.text.slice(h.index + h.len)]]));
   return { status: 'written', file: rel, files: [rel] };
 }
+// A run's new source: unchanged ends keep their entities, and line endings follow the file.
+function patchRun(src, before, after, crlf) {
+  const esc = (t) => { const e = escText(t, /&nbsp;|\u00a0/.test(src)); return crlf ? e.replace(/\r?\n/g, '\r\n') : e; };
+  const toks = src.match(/&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);|\r\n|[\s\S]/giu) || [];
+  const dec = toks.map(t => t === '\r\n' ? '\n' : t.length > 1 && t[0] === '&' ? decodeEntities(t) : t);
+  if (dec.join('') !== before) return esc(after);
+  let i = 0, a = 0, j = toks.length, b = after.length;
+  while (i < j && after.startsWith(dec[i], a)) a += dec[i++].length;
+  while (j > i && b - dec[j - 1].length >= a && after.endsWith(dec[j - 1], b)) b -= dec[--j].length;
+  return toks.slice(0, i).join('') + esc(after.slice(a, b)) + toks.slice(j).join('');
+}
+const NOT_UTF8 = 'This file uses an older text encoding, so saving here could damage its accented letters. Ask your AI to convert it to UTF-8.';
+const utf8Ok = (file) => { try { const b = readFileSync(file); return Buffer.from(b.toString('utf8')).equals(b); } catch { return true; } };
+const IN_CODE = 'This text is set in code, so it can\'t be changed here. Ask your AI to change it.';
 function writeTextEdit(p, manifest) {
   const bad = malformedText(p, true); if (bad) return { status: 'error', reason: bad };
   if (p.data === true) return writeDataText(p, manifest);
@@ -2090,10 +2106,11 @@ function writeTextEdit(p, manifest) {
     if (p.after[i] === p.before[i]) continue;
     first = i;
     const r = m.runs[i], src = out.slice(r.start, r.end);
-    out = out.slice(0, r.start) + escText(p.after[i], /&nbsp;| /.test(src)) + out.slice(r.end);
+    out = out.slice(0, r.start) + patchRun(src, p.before[i], p.after[i], /\r\n/.test(m.html)) + out.slice(r.end);
   }
   const rel = relKey(relative(root, m.file));
   if (out === m.html) return { status: 'noop', file: rel };
+  if (!utf8Ok(m.file)) return { status: 'error', reason: NOT_UTF8 };
   commitFiles(new Map([[m.file, out]]));
   return { status: 'written', file: rel, line: lineAt(m.html, m.runs[first].start), component: componentName(rel, manifest), hash: createHash('sha1').update(out).digest('hex') };
 }
@@ -2107,23 +2124,148 @@ function textSearchFiles(manifest) {
     .map(rel => join(root, rel)).filter(f => { try { return statSync(f).size < 2e6 && !inRenderOutput(f, manifest) && !writeRefusal(f, 'any'); } catch { return false; } });
 }
 const flexible = (t) => new RegExp(escapeReg(t).replace(/\s+/g, '\\s+'), 'g');
-// Forms the text can take in a file, each with how to write the replacement there.
+// Parsed HTML, kept while the file's text is unchanged.
+const treeCache = new Map();
+function htmlTree(file, html) {
+  const c = treeCache.get(file); if (c && c.html === html) return c.tree;
+  if (treeCache.size > 300) treeCache.clear();
+  const tree = parseHTML(html); treeCache.set(file, { html, tree });
+  return tree;
+}
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+const wordCut = (text, a, b) => (a > 0 && WORD_CHAR.test(text[a]) && WORD_CHAR.test(text[a - 1])) || (b < text.length && WORD_CHAR.test(text[b - 1]) && WORD_CHAR.test(text[b]));
+// A hit must be a whole value, or whole words of a value holding markup.
+const RICH = /[<*_`\[#\n]|\\n/;
+const partOk = (text, a, b, va, vb) => a >= va && b <= vb && ((!text.slice(va, a).trim() && !text.slice(b, vb).trim()) || (RICH.test(text.slice(va, vb)) && !wordCut(text, a, b)));
+const yamlPlain = (s) => !!s && s === s.trim() && !/[\n\r\t]|: | #|:$|^[-?:](\s|$)|^[,\[\]{}#&*!|>'"%@`]/.test(s)
+  && !/^(true|false|yes|no|on|off|null|~|[-+]?(\d[\d_]*)?\.?\d+(e[-+]?\d+)?|0x[\da-f]+|0o[0-7]+|[-+]?\.(inf|nan))$/i.test(s);
+const jsonEnc = (t) => JSON.stringify(t).slice(1, -1);
+function csvCells(text) {
+  const out = []; let i = 0, row = 0;
+  while (i < text.length) {
+    let s = i, e;
+    if (text[i] === '"') {
+      i++; s = i;
+      while (i < text.length && (text[i] !== '"' || text[i + 1] === '"')) i += text[i] === '"' ? 2 : 1;
+      e = i;
+      while (i < text.length && !/[,\r\n]/.test(text[i])) i++;
+    } else { while (i < text.length && !/[,\r\n]/.test(text[i])) i++; e = i; }
+    out.push({ s, e, row });
+    if (text[i] === ',') i++; else { if (text[i] === '\r' && text[i + 1] === '\n') i++; i++; row++; }
+  }
+  return out;
+}
+// Where a YAML hit sits: null for no value there, false for one that can't take the new text.
+function yamlPlace(text, a, b, styles, oldT, newT, from = 0) {
+  const same = newT === oldT, raw = { index: a, len: b - a, to: same ? text.slice(a, b) : newT };
+  const added = (re) => re.test(newT) && !re.test(oldT);
+  const loose = () => same || (styles.includes('plain') && yamlPlain(newT) && !added(/["'\\]/)) ? raw : false;
+  const ls = text.lastIndexOf('\n', a - 1) + 1; let le = text.indexOf('\n', ls); if (le < 0) le = text.length;
+  if (b > le) return wordCut(text, a, b) ? null : loose();
+  if (text[le - 1] === '\r') le--;
+  const line = text.slice(ls, le), ind = line.match(/^ */)[0].length;
+  if (/^\s*#/.test(line)) return null;
+  for (let p = ls, cur = ind; p > from && cur > 0;) {
+    const ps = text.lastIndexOf('\n', p - 2) + 1, pl = text.slice(ps, p - 1).replace(/\r$/, ''); p = ps;
+    if (!pl.trim()) continue;
+    const pi = pl.match(/^ */)[0].length; if (pi >= cur) continue;
+    if (/(^|[:\-]\s+)[|>][+-]?\d*[+-]?\s*(#.*)?$/.test(pl.trim())) return wordCut(text, a, b) ? null : added(/[\r\n]/) ? false : styles.includes('plain') ? raw : null;
+    cur = pi;
+  }
+  const km = line.match(/^(\s*(?:-\s+)*)(?:(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'#\[{][^#]*?)\s*:(?:\s+|$))?/);
+  const vs = ls + km[0].length, value = text.slice(vs, le);
+  if (a < vs) return null;
+  if (value[0] === '"') {
+    const m = value.match(/^"((?:[^"\\]|\\.)*)"/);
+    if (!m) return loose();
+    if (!styles.includes('dq') || !partOk(text, a, b, vs + 1, vs + 1 + m[1].length)) return null;
+    return same ? raw : { index: a, len: b - a, to: jsonEnc(newT) };
+  }
+  if (value[0] === "'") {
+    const m = value.match(/^'((?:[^']|'')*)'/);
+    if (!m) return loose();
+    if (!styles.includes('sq') || !partOk(text, a, b, vs + 1, vs + 1 + m[1].length)) return null;
+    return same ? raw : added(/[\r\n]/) ? false : { index: a, len: b - a, to: newT.replace(/'/g, "''") };
+  }
+  if (!styles.includes('plain')) return null;
+  if (/^[|>]/.test(value)) return null;
+  if (/^[&*!]/.test(value)) return same ? raw : false;
+  if (/^[\[{]/.test(value)) return wordCut(text, a, b) ? null : same || (yamlPlain(newT) && !added(/[,\[\]{}"'\\]/)) ? raw : false;
+  const cm = value.search(/\s+#/), ve = vs + (cm < 0 ? value.trimEnd().length : cm);
+  if (!partOk(text, a, b, vs, ve)) return null;
+  // A scalar wrapped over several lines.
+  const next = (text.slice(le).match(/^(?:\r?\n[ \t]*)*\r?\n( *)\S/) || [])[1];
+  if (!km[0].trim() || (next != null && next.length > km[1].length)) return loose();
+  const whole = text.slice(vs, a) + newT + text.slice(b, ve);
+  if (same || yamlPlain(whole)) return raw;
+  return { index: vs, len: ve - vs, to: JSON.stringify(whole) };
+}
+const mdEsc = (oldT, newT) => newT.replace(/([*_`\\[\]<])/g, (m, c) => oldT.includes(c) ? c : '\\' + c);
+function mdPlace(text, a, b, styles, oldT, newT) {
+  const fm = text.match(/^\uFEFF?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/), body = fm ? fm[0].length : 0;
+  if (a < body) return b > body ? null : yamlPlace(text, a, b, styles, oldT, newT, text.indexOf('\n') + 1);
+  if (!styles.includes('plain') || wordCut(text, a, b)) return null;
+  const raw = { index: a, len: b - a, to: newT };
+  let fence = null;
+  for (const l of text.slice(body, a).split('\n').slice(0, -1)) {
+    const m = l.match(/^ {0,3}(`{3,}|~{3,})(.*)$/); if (!m) continue;
+    if (!fence) fence = m[1]; else if (m[1][0] === fence[0] && m[1].length >= fence.length && !m[2].trim()) fence = null;
+  }
+  if (fence) return raw;
+  const ls = text.lastIndexOf('\n', a - 1) + 1;
+  if ((text.slice(ls, a).match(/`+/g) || []).length % 2) return newT.includes('`') && !oldT.includes('`') ? false : raw;
+  const lead = /^(#{1,6}\s|[-+>]\s|\d+[.)]\s)/, to = text.slice(ls, a).trim() || lead.test(oldT) ? mdEsc(oldT, newT) : mdEsc(oldT, newT).replace(/^(#|[-+>](?=\s))/, '\\$1').replace(/^(\d+)(?=[.)]\s)/, '$1\\');
+  const up = text.lastIndexOf('\n\n', a), down = text.indexOf('\n\n', b), block = text.slice(up < 0 ? 0 : up, down < 0 ? text.length : down).replace(/\r/g, '');
+  const table = /^\s*\|/.test(text.slice(ls, a)) || block.split('\n').some(l => l.includes('|') && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(l));
+  return { index: a, len: b - a, to: table ? to.replace(/\|/g, '\\|') : to };
+}
+// Forms the text can take in a file; each hit is then placed by what surrounds it.
 function textForms(ext, oldT, newT) {
   const unsafe = (re) => re.test(newT) && !re.test(oldT);
-  if (ext === '.json') { const enc = (t) => JSON.stringify(t).slice(1, -1); return [{ re: new RegExp(escapeReg(enc(oldT)), 'g'), to: enc(newT) }]; }
+  if (ext === '.json') return [{ re: new RegExp(escapeReg(jsonEnc(oldT)), 'g'), to: jsonEnc(newT) }];
   if (ext === '.csv') { if (unsafe(/[,"\r\n]/)) return []; const enc = (t) => t.replace(/"/g, '""'); return [{ re: new RegExp(escapeReg(enc(oldT)), 'g'), to: enc(newT) }]; }
-  if (ext === '.yaml' || ext === '.yml') { if (unsafe(/: | #|^[-?:,\[\]{}#&*!|>'"%@`]/)) return []; return [{ re: flexible(oldT), to: newT }]; }
   if (ext === '.html') { const forms = [{ re: flexible(escText(oldT)), to: escText(newT) }]; if (escText(oldT) !== oldT) forms.push({ re: flexible(oldT), to: escText(newT) }); return forms; }
-  return [{ re: flexible(oldT), to: newT.replace(/([*_`\\[\]<])/g, (m, c, i) => oldT.includes(c) ? c : '\\' + c) }];
+  const forms = [];
+  for (const [style, t] of [['plain', oldT], ['dq', jsonEnc(oldT)], ['sq', oldT.replace(/'/g, "''")]]) {
+    const had = forms.find(f => f.t === t);
+    if (had) had.styles.push(style); else forms.push({ re: flexible(t), t, styles: [style] });
+  }
+  return forms;
 }
+function hitPlacer(file, ext, text, oldT, newT) {
+  if (ext === '.json') {
+    const strs = [...text.matchAll(/"(?:[^"\\]|\\.)*"/g)].map(m => ({ s: m.index + 1, e: m.index + m[0].length - 1 }));
+    return (a, b, f) => { const v = strs.find(x => a >= x.s && b <= x.e); return v && !/^\s*:/.test(text.slice(v.e + 1, v.e + 40)) && partOk(text, a, b, v.s, v.e) ? { index: a, len: b - a, to: f.to } : null; };
+  }
+  if (ext === '.csv') {
+    const cells = csvCells(text);
+    return (a, b, f) => { const c = cells.find(x => a >= x.s && b <= x.e); return c && c.row > 0 && partOk(text, a, b, c.s, c.e) ? { index: a, len: b - a, to: f.to } : null; };
+  }
+  if (ext === '.html') {
+    const tree = htmlTree(file, text), els = allElements(tree).filter(n => !n.implied), runs = textRuns(text, tree);
+    // Text inside x-text/x-html elements is a placeholder the page replaces.
+    const bound = els.filter(n => hasAttrNamed(openOf(text, n), (x) => BOUND_TEXT.test(x))), code = els.filter(n => NOT_COPY.test(n.name));
+    const inside = (list, a) => list.some(n => a >= n.innerStart && a < n.innerEnd);
+    return (a, b, f) => {
+      if (inside(bound, a)) return null;
+      if (inside(code, a) || !runs.some(r => a >= r.start && b <= r.end)) return false;
+      return wordCut(text, a, b) ? null : { index: a, len: b - a, to: f.to };
+    };
+  }
+  if (ext === '.md') return (a, b, f) => mdPlace(text, a, b, f.styles, oldT, newT);
+  return (a, b, f) => yamlPlace(text, a, b, f.styles, oldT, newT);
+}
+// Each hit: where it is and what to write there; code marks one in an attribute, script or comment.
 function searchHits(files, oldT, newT, edits) {
   const hits = [];
   for (const file of files) {
     const text = (edits && edits.get(file)) ?? readFileSync(file, 'utf8'), ext = extname(file).toLowerCase();
-    // In HTML, text inside x-text/x-html elements is a placeholder the page replaces.
-    const boundRanges = ext !== '.html' ? [] : allElements(parseHTML(text)).filter(n => !n.implied && hasAttrNamed(openOf(text, n), (a) => BOUND_TEXT.test(a))).map(n => [n.innerStart, n.innerEnd]);
+    let place = null;
     for (const f of textForms(ext, oldT, newT)) for (const m of text.matchAll(f.re)) {
-      if (!boundRanges.some(([a, b]) => m.index >= a && m.index < b)) hits.push({ file, text, index: m.index, len: m[0].length, to: f.to });
+      place = place || hitPlacer(file, ext, text, oldT, newT);
+      const at = place(m.index, m.index + m[0].length, f);
+      if (at === false) hits.push({ file, text, index: m.index, len: m[0].length, code: true });
+      else if (at && !hits.some(h => h.file === file && h.index < at.index + at.len && at.index < h.index + h.len)) hits.push({ file, text, ...at });
     }
   }
   return hits;
@@ -2141,6 +2283,8 @@ function writeTextSearch(p, manifest) {
     if (!hits.length) return { status: 'error', reason: NOT_FOUND };
     if (hits.length > 1) return { status: 'error', reason: `This text appears ${hits.length} times (${whereList(hits)}), so it can't be told apart. Ask your AI to change it.` };
     const h = hits[0];
+    if (h.code) return { status: 'error', reason: IN_CODE };
+    if (!edits.has(h.file) && !utf8Ok(h.file)) return { status: 'error', reason: NOT_UTF8 };
     if (!firstHit) firstHit = h;
     edits.set(h.file, h.text.slice(0, h.index) + h.to + h.text.slice(h.index + h.len));
   }
@@ -2160,7 +2304,7 @@ function locateText(p, manifest) {
   // The run holding the caret, if it's found on its own.
   if (Number.isInteger(p.run) && typeof p.before[p.run] === 'string' && p.before[p.run].trim()) {
     const t = p.before[p.run].trim().replace(/\u00a0/g, ' '), hits = searchHits(files, t, t);
-    if (hits.length === 1) return { status: 'ok', files: [relKey(relative(root, hits[0].file))], line: lineAt(hits[0].text, hits[0].index) };
+    if (hits.length === 1 && !hits[0].code) return { status: 'ok', files: [relKey(relative(root, hits[0].file))], line: lineAt(hits[0].text, hits[0].index) };
   }
   for (const t of p.before) {
     const oldT = t.trim().replace(/ /g, ' ');
@@ -2168,10 +2312,10 @@ function locateText(p, manifest) {
     const hits = searchHits(files, oldT, oldT);
     if (hits.length) any = true;
     if (hits.length > 1) { dup = dup || hits; continue; }
-    if (hits.length === 1) { const rel = relKey(relative(root, hits[0].file)); if (!out.includes(rel)) out.push(rel); if (line == null) line = lineAt(hits[0].text, hits[0].index); }
+    if (hits.length === 1 && !hits[0].code) { const rel = relKey(relative(root, hits[0].file)); if (!out.includes(rel)) out.push(rel); if (line == null) line = lineAt(hits[0].text, hits[0].index); }
   }
   if (!any) return { status: 'error', reason: NOT_FOUND };
-  if (!out.length) return { status: 'error', reason: `This text appears ${dup.length} times (${whereList(dup)}), so it can't be told apart. Ask your AI to change it.` };
+  if (!out.length) return { status: 'error', reason: !dup ? IN_CODE : `This text appears ${dup.length} times (${whereList(dup)}), so it can't be told apart. Ask your AI to change it.` };
   return { status: 'ok', files: out, line };
 }
 // Preview edits to attributes. The page sends the element's tag, its attributes and text as
