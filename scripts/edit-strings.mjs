@@ -123,8 +123,13 @@ export function editStrings() {
     // The add menu's groups and element names.
     const cat = JSON.parse(readFileSync(RUN + 'preview-edit-elements.json', 'utf8'))
     cat.groups.forEach(add); cat.items.forEach(m => add(m.name))
-    // Server replies the bar shows: reason strings.
-    scan('serve.mjs', (anc) => anc.some(a => a.type === 'Property' && a.key && (a.key.name === 'reason' || a.key.name === 'error')))
+    // Server replies the bar shows: reason strings, and the named sentences they reuse.
+    const sentence = (a) => a.type === 'VariableDeclarator' && /^[A-Z][A-Z0-9_]+$/.test(a.id.name || '') && a.init && a.init.type === 'Literal' && /^[A-Z].* .*\.$/.test(a.init.value)
+    const client = new Set(out)
+    const thrown = (a) => a.type === 'NewExpression' && a.callee.name === 'Error' && a.arguments[0] && a.arguments[0].type === 'Literal' && /^[A-Z].* .*\.$/.test(a.arguments[0].value)
+    scan('serve.mjs', (anc) => anc.some(a => sentence(a) || thrown(a) || (a.type === 'Property' && a.key && (a.key.name === 'reason' || a.key.name === 'error'))))
+    // The Edit module's own results (refused: …, file not found: …) are for developers and stay in English.
+    for (const v of out) if (!client.has(v) && !/\.$/.test(v) && /^([a-z]|\{\d\} )/.test(v)) out.delete(v)
     return [...out].sort()
 }
 
