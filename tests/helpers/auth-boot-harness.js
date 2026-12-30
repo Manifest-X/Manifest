@@ -87,8 +87,9 @@ function storage(initial = {}) {
 // alpineInitAfter: page still loading, Alpine loads after this script; DOMContentLoaded fires first and
 // alpine:init that many ms later (the early entry into auth main)
 // data: also load the Appwrite data module (its auth pre-flight shares the fake's account.get)
-export function boot({ cfg, responder, persisted = null, search = '', realtime = false, alpineInitAfter = null, data = false, local = {}, onAlpineInit = null, sess = {} }) {
+export function boot({ cfg, responder, persisted = null, search = '', realtime = false, alpineInitAfter = null, data = false, local = {}, onAlpineInit = null, sess = {}, wiringGap = null }) {
     // local / sess: extra localStorage / sessionStorage entries; onAlpineInit(store): runs in alpine:init right after the store registers
+    // wiringGap { after, ms }: hold back every module registration past the first `after` for ms (Infinity: never)
     const fake = fakeAppwrite(responder)
     if (realtime) fake.enableRealtime()
     const target = new EventTarget()
@@ -103,7 +104,12 @@ export function boot({ cfg, responder, persisted = null, search = '', realtime =
         if (ms !== 100) return setTimeout(fn, ms, ...args)
         if (!wiring) {
             const jobs = wiring = []
-            setTimeout(() => { wiring = null; jobs.forEach(job => job()) }, ms)
+            setTimeout(() => {
+                wiring = null
+                const split = wiringGap ? wiringGap.after : jobs.length
+                jobs.slice(0, split).forEach(job => job())
+                if (split < jobs.length && wiringGap.ms !== Infinity) setTimeout(() => jobs.slice(split).forEach(job => job()), wiringGap.ms)
+            }, ms)
         }
         wiring.push(() => fn(...args))
     }

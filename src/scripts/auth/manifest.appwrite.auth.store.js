@@ -15,6 +15,11 @@ function initializeAuthStore() {
     const STORAGE_KEY = 'manifest:auth:state';
     // Cap on holding scoped data for a guest/callback sign-in that may fail
     const SIGN_IN_PENDING_MS = 5000;
+    // Teams modules a team load relies on: script export -> a method it attaches
+    const TEAM_MODULES = {
+        TeamsDefaults: 'isTeamImmutable', TeamsRolesDefaults: 'isRolePermanent', TeamsRoles: 'normalizeRolesForDisplay',
+        TeamsUserRoles: 'isUserGeneratedRole', TeamsMembers: 'listMemberships', TeamsConvenience: 'refreshPermissionCache'
+    };
     ['manifest:auth:login', 'manifest:auth:anonymous', 'manifest:auth:logout', 'manifest:auth:session-cleared'].forEach(type =>
         window.addEventListener(type, () => { const store = Alpine.store('auth'); if (store) { store._signInPendingUntil = 0; store._authEpoch++; markVerified(store); } }));
     // An app-chosen starting team belongs to the user it was first used for: dropped on sign-out or a different user
@@ -911,18 +916,22 @@ function initializeAuthStore() {
             if (!cfg?.teams) {
                 return;
             }
-            // Startup race: we can arrive before teams.core/defaults wire listTeams +
-            // ensureDefaultTeams onto the store. Wait briefly rather than skip.
+            // Startup race: the teams modules attach in separate timer turns; wait briefly for those loaded
             const needsSeed = seed && !!(cfg.permanentTeams || cfg.templateTeams);
-            const ready = () => typeof this.listTeams === 'function'
-                && (!needsSeed || typeof window.ManifestAppwriteAuthTeamsDefaults?.ensureDefaultTeams === 'function');
-            for (let i = 0; i < 40 && !ready(); i++) {
+            const needed = ['listTeams', ...Object.keys(TEAM_MODULES).filter(name => window[`ManifestAppwriteAuth${name}`]).map(name => TEAM_MODULES[name])];
+            const missing = () => needed.filter(name => typeof this[name] !== 'function');
+            const owner = this.user?.$id;
+            const generation = this._teamsEpoch;
+            for (let i = 0; i < 40 && missing().length; i++) {
                 await new Promise(r => setTimeout(r, 50));
+                // Signed out or switched meanwhile: that identity loads its own teams
+                if (!this.isAuthenticated || this.user?.$id !== owner || this._teamsEpoch !== generation) return;
             }
             if (typeof this.listTeams !== 'function') {
                 console.warn('[Manifest Appwrite Auth] Teams module never became ready; skipping team load/seed.');
                 return;
             }
+            if (missing().length) console.warn('[Manifest Appwrite Auth] Teams modules not ready, loading teams without:', missing().join(', '));
             // Always load the user's real teams. Capture the result — never seed defaults
             // off an unconfirmed team list: a failed/incomplete load must not read as
             // "teamless" and mint a duplicate tenant (the settle-window mis-provision).
