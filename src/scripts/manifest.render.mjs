@@ -606,14 +606,35 @@ function projectCliDeclaresTailwind(rootDir) {
   }
 }
 
-/** Project Tailwind runs via `npx @tailwindcss/cli@4`; a global v4 runs its own CLI with NODE_PATH set. */
+/** The exact @tailwindcss/cli that npx downloads when no installed CLI is found. */
+const TAILWIND_CLI_VERSION = '4.3.5';
+
+/** Bin file of the package at a resolved package.json path. */
+function cliBinFrom(pkgPath) {
+  try {
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+    const bin = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.tailwindcss || Object.values(pkg.bin || {})[0];
+    return bin ? join(dirname(pkgPath), bin) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The project's own Tailwind CLI, or the bare project scope when it has none. */
+function projectTailwind(rootDir) {
+  const cliPkg = resolveDependency('@tailwindcss/cli/package.json', rootDir, []);
+  const cliBin = cliPkg ? cliBinFrom(cliPkg.path) : null;
+  return cliBin ? { scope: 'project', cliBin } : { scope: 'project' };
+}
+
+/** An installed CLI runs as is; otherwise npx runs the pinned @tailwindcss/cli. A global v4 gets NODE_PATH set. */
 function locateTailwind(rootDir, roots = globalModuleRoots) {
   const tw = resolveDependency('tailwindcss', rootDir, roots);
   if (!tw || tw.scope !== 'project') {
-    if (projectCliDeclaresTailwind(rootDir)) return { scope: 'project' };
+    if (projectCliDeclaresTailwind(rootDir)) return projectTailwind(rootDir);
     if (!tw) return null;
   }
-  if (tw.scope === 'project') return { scope: 'project' };
+  if (tw.scope === 'project') return projectTailwind(rootDir);
   const twPkg = resolveDependency('tailwindcss/package.json', rootDir, roots);
   // The v4 CLI can't compile against a global v3.
   try {
@@ -623,28 +644,21 @@ function locateTailwind(rootDir, roots = globalModuleRoots) {
   }
   const modulesDir = twPkg ? dirname(dirname(twPkg.path)) : null;
   const cliPkg = resolveDependency('@tailwindcss/cli/package.json', rootDir, roots);
-  let cliBin = null;
-  if (cliPkg) {
-    try {
-      const pkg = JSON.parse(readFileSync(cliPkg.path, 'utf8'));
-      const bin = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.tailwindcss || Object.values(pkg.bin || {})[0];
-      if (bin) cliBin = join(dirname(cliPkg.path), bin);
-    } catch {
-      // fall back to npx
-    }
-  }
+  const cliBin = cliPkg ? cliBinFrom(cliPkg.path) : null;
   return { scope: 'global', modulesDir, cliBin };
 }
 
 /** Command, args and env for the Tailwind CLI. */
 function tailwindCliCommand(location, cliArgs, env = process.env) {
+  const pinned = ['--yes', `@tailwindcss/cli@${TAILWIND_CLI_VERSION}`, ...cliArgs];
   if (location?.scope !== 'global') {
-    return { cmd: 'npx', args: ['--yes', '@tailwindcss/cli@4', ...cliArgs], env };
+    if (location?.cliBin) return { cmd: process.execPath, args: [location.cliBin, ...cliArgs], env };
+    return { cmd: 'npx', args: pinned, env };
   }
   const nodePath = [location.modulesDir, env.NODE_PATH].filter(Boolean).join(delimiter);
   const runEnv = nodePath ? { ...env, NODE_PATH: nodePath } : env;
   if (location.cliBin) return { cmd: process.execPath, args: [location.cliBin, ...cliArgs], env: runEnv };
-  return { cmd: 'npx', args: ['--yes', '@tailwindcss/cli@4', ...cliArgs], env: runEnv };
+  return { cmd: 'npx', args: pinned, env: runEnv };
 }
 
 /** True when the project's package.json declares tailwindcss or @tailwindcss/cli. */
@@ -3774,6 +3788,7 @@ export {
   swapIntoPlace,
   locateTailwind,
   tailwindCliCommand,
+  TAILWIND_CLI_VERSION,
   main,
   discoverRoutes,
   groupLlmsSections,
