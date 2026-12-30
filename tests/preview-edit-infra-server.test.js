@@ -138,9 +138,10 @@ it('tells each live-reload connection how many changes have gone out', async () 
     const [start] = await stream(1)
     const from = +start.match(/^event: seq\ndata: (\d+)$/)[1]
     const two = stream(2)
-    await new Promise(r => setTimeout(r, 300))
-    writeFileSync(path.join(dir, 'assets/app.css'), 'h1 { color: blue }\n')
-    const ev = await two
+    // The watcher can take a moment to start reporting; the write repeats until it does.
+    let n = 0
+    const again = setInterval(() => writeFileSync(path.join(dir, 'assets/app.css'), `h1 { color: blue; order: ${++n} }\n`), 400)
+    const ev = await two.finally(() => clearInterval(again))
     expect(ev[1]).toMatch(/^data: \{"type"/)
     const [after] = await stream(1)
     expect(+after.match(/data: (\d+)$/)[1]).toBeGreaterThan(from)

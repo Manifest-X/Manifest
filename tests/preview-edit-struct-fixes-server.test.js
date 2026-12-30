@@ -232,3 +232,12 @@ it('keeps a theme\'s own italic faces when the same font is added from Google Fo
         expect(css).toContain('inter.woff2')
     } finally { proc.kill(); rmSync(at, { recursive: true, force: true }) }
 }, 20000)
+
+it('says why an element with an event handler can\'t be swapped, in plain words', async () => {
+    const html = page('  <hr class="my-4" @click="open = true">')
+    put({ 'index.html': html })
+    const r = await structure({ op: 'outer', tag: 'hr', match: { class: 'my-4', '@click': 'open = true' }, before: [], markup: '<hr class="my-4" @click="open = true">' })
+    expect(r.status).toBe('error')
+    expect(r.reason).toMatch(/comes from data or a script/)
+    expect(src('index.html')).toBe(html)
+})

@@ -3757,15 +3757,16 @@ function structureEdit(p, manifest) {
   if (p.op === 'outer') {
     const no = { status: 'error', reason: 'This can\'t be changed here. Ask your AI to change it.' };
     if (p.instance || /^x-/.test(n.name) || inTemplate(n) || (n.name === 'svg' ? n.parent && inForeign(n.parent) : inForeign(n))) return no;
-    const clean = cleanOuter(p.markup); if (clean.why) return { status: 'error', reason: clean.why };
-    const from = n.name, to = clean.root, svgFile = attrOf(found.match.open, 'x-svg') != null;
-    if (!(to === from || (FIELD_ROOTS.has(to) && FIELD_ROOTS.has(from)) || (to === 'svg' && svgFile))) return no;
+    const from = n.name, svgFile = attrOf(found.match.open, 'x-svg') != null;
     if (from !== 'svg' && NOT_COPY.test(from)) return no;
     // What's written in the source must be what the page shows, or the swap would lose it.
     // Settings the bar writes on an empty element (an avatar's or divider's x-icon) are fine: the page fills them, not the source.
     const own = (k, a) => { const v = a.value == null ? '' : decodeEntities(a.value, true); return TIP_NAME.test(a.lower) ? plainTip(v) : barDirective(a.lower, v, k.name) === null && !k.children.length; };
     const bound = (k) => k.implied || /-/.test(k.name) || /^(template|slot|script|style|textarea|noscript)$/.test(k.name) || scanTag(openOf(html, k)).attrs.some(a => /^(x-|:|@)/.test(a.lower) && !own(k, a)) || k.children.some(bound);
     if (svgFile ? n.children.some(bound) : bound(n)) return { status: 'error', reason: 'Part of this comes from data or a script, so it can\'t be changed here. Ask your AI to change it.' };
+    const clean = cleanOuter(p.markup); if (clean.why) return { status: 'error', reason: clean.why };
+    const to = clean.root;
+    if (!(to === from || (FIELD_ROOTS.has(to) && FIELD_ROOTS.has(from)) || (to === 'svg' && svgFile))) return no;
     let made = clean.markup;
     if (svgFile) {
       const was = scanTag(found.match.open), have = scanTag(made.slice(0, made.indexOf('>') + 1));
