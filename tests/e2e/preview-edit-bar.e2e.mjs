@@ -471,7 +471,8 @@ test('edit module on the same page', async (t) => {
 })
 
 try {
-    browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling'] })
+    // Linux headless reports no mouse; name one so hover styles match a desktop.
+    browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling', '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4'] })
     const only = process.env.ONLY, todo = cases.filter(([name]) => !only || name.includes(only))
     // Every project is copied before any server starts, so no watcher sees its own project being made.
     const dirs = todo.map(([name, , prep]) => { const dir = project(name.replace(/\W+/g, '-')); if (prep) prep(dir); return dir })
