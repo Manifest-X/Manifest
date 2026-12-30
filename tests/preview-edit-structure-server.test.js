@@ -794,6 +794,19 @@ it('moves, copies and cuts several elements together', async () => {
     expect(src('index.html')).not.toMatch(/data-pe-/)
 })
 
+it('styles and locks an element and one inside it together', async () => {
+    let r = await group('classes', [hero, title], { classes: { add: ['text-brand'], remove: [] } })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<section class="hero p-4 text-brand">')
+    expect(src('index.html')).toContain('<h1 class="text-brand">Title</h1>')
+    await restore({ id: r.undo, back: true })
+    r = await group('lock', [hero, title], { locked: true })
+    expect(src('index.html')).toMatch(/<section class="hero p-4" data-locked>[\s\S]*<h1 data-locked>Title<\/h1>/)
+    await restore({ id: r.undo, back: true })
+    expect(src('index.html')).toBe(PAGE)
+    expect((await group('lock', [title, title], { locked: true })).reason).toMatch(/picked twice/)
+})
+
 it('refuses group changes it can\'t make safely', async () => {
     expect((await group('delete', [hero, title])).reason).toMatch(/inside one another/)
     expect((await group('move', [first, second], { target: { page: '/', ...first }, where: 'inside' })).reason).toMatch(/inside themselves/)

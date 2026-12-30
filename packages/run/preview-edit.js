@@ -397,13 +397,17 @@
   }
   // Several elements selected together: shift-click adds or takes one out, shift-drag draws a box around some.
   var multi = null, panelGroup = false, box = null, gFrame = null, boxEl = null;
-  function memberOf(n) { if (!multi || !n) return null; for (var i = 0; i < multi.length; i++) if (multi[i].contains(n)) return multi[i]; return null; }
+  function memberOf(n) { if (!multi || !n) return null; var m = null; for (var i = 0; i < multi.length; i++) if (multi[i].contains(n) && (!m || m.contains(multi[i]))) m = multi[i]; return m; }
+  // Moving, copying or removing takes the outermost ones; what's inside goes with them.
+  // Locked by an element around it that isn't selected too.
+  function heldLock(m) { var l = lockedRoot(m); return !!l && l !== m && multi.indexOf(l) < 0; }
+  function outer(list) { return list.filter(function (m) { return !list.some(function (o) { return o !== m && o.contains(m); }); }); }
   function docOrder(a, b) { return a === b ? 0 : a.compareDocumentPosition(b) & 4 ? -1 : 1; }
   function mark(list, on) { (list || []).forEach(function (m) { if (on) m.setAttribute('data-preview-edit-member', ''); else m.removeAttribute('data-preview-edit-member'); }); }
   function endGroup() { var was = multi; multi = null; mark(was, false); if (gFrame) gFrame.hidden = true; if (panelGroup) closePanel(); hideChip(); }
   function setMulti(list) {
     list = (list || []).filter(function (m, i, a) { return m && m.isConnected && !isPage(m) && a.indexOf(m) === i; });
-    list = list.filter(function (m) { return !list.some(function (o) { return o !== m && o.contains(m); }); }).sort(docOrder);
+    list.sort(docOrder);
     if (list.length < 2) { select(list[0] || null); return; }
     select(null);
     multi = list; mark(list, true); setRing('sl', null);
@@ -415,7 +419,7 @@
     track('select.shift');
     var base = groupBase();
     if (base.indexOf(el) >= 0) base.splice(base.indexOf(el), 1);
-    else { base = base.filter(function (b) { return !b.contains(el) && !el.contains(b); }); base.push(el); }
+    else base.push(el);
     setMulti(base);
   }
   function groupChip() {
@@ -465,14 +469,15 @@
     var b = box; box = null; boxEl.hidden = true; if (!b) return;
     mark(b.hits.filter(function (n) { return b.base.indexOf(n) < 0; }), false);
     if (!keep) { if (multi) groupChip(); else if (sel) { mark([sel], false); var was = sel; sel = null; select(was); } return; }
-    var hits = b.hits, base = b.base.filter(function (m) { return !hits.some(function (h) { return m.contains(h) || h.contains(m); }); });
+    var hits = b.hits, base = b.base;
     mark(b.base, false); multi = null; if (sel) { mark([sel], false); sel = null; } setMulti(base.concat(hits)); track('select.box');
   }
   function groupItems(list) { return list.map(function (m) { var b = identity(m), inst = instanceOf(m); if (inst) b.instance = inst; return b; }); }
   function groupOp(op, extra) {
     if (!multi) return;
-    var list = multi.slice();
-    if (op !== 'copy' && list.some(function (m) { var l = lockedRoot(m); return l && (op !== 'lock' || l !== m); })) { toast(op === 'lock' ? 'Something around one of these is locked. Select it to unlock.' : 'One of these is locked. Unlock it to change it.'); return; }
+    if (op !== 'copy' && multi.some(function (m) { return op === 'lock' ? heldLock(m) : lockedRoot(m); })) { toast(op === 'lock' ? 'Something around one of these is locked. Select it to unlock.' : 'One of these is locked. Unlock it to change it.'); return; }
+    var list = op === 'lock' ? multi.slice() : outer(multi);
+    if (list.length < 2) { var one = list[0]; select(one); return structure(op, one); }
     if (active) commit();
     if (popState) savePop();
     var body = Object.assign({ op: op, group: true, items: groupItems(list) }, extra || {}); delete body.at;
@@ -543,7 +548,7 @@
   function commonClasses() { var lists = multi.map(ownClasses); return lists[0].filter(function (c) { return lists.every(function (l) { return l.indexOf(c) >= 0; }); }); }
   function anyClasses() { var out = []; multi.forEach(function (m) { ownClasses(m).forEach(function (c) { if (out.indexOf(c) < 0) out.push(c); }); }); return out; }
   function groupTab() {
-    var locks = multi.filter(function (m) { return lockedRoot(m) === m; }).length, held = multi.some(function (m) { var l = lockedRoot(m); return l && l !== m; }), anyLock = multi.some(function (m) { return lockedRoot(m); });
+    var locks = multi.filter(function (m) { return lockedRoot(m) === m; }).length, held = multi.some(heldLock), anyLock = multi.some(function (m) { return lockedRoot(m); });
     return item('gunselect', 'Unselect', 'Esc') + '<hr>' +
       item('gduplicate', 'Duplicate', MOD + 'D', anyLock) + item('gcopy', 'Copy', MOD + 'C') + item('gcut', 'Cut', MOD + 'X', anyLock) +
       item('gpaste', 'Paste after', MOD + 'V', anyLock || !session('clip')) + '<hr>' +
@@ -558,7 +563,7 @@
     else if (act === 'gdelete') groupOp('delete');
     else if (act === 'gunlock') groupOp('lock', { locked: false });
     else if (act === 'glock') groupOp('lock', { locked: !multi.every(function (m) { return lockedRoot(m) === m; }) });
-    else if (act === 'gpaste') { var last = multi[multi.length - 1]; select(last); structure('paste', last); }
+    else if (act === 'gpaste') { var gout = outer(multi), last = gout[gout.length - 1]; select(last); structure('paste', last); }
   }
   function openGroupPanel(at, tab) {
     if (!multi) return;
@@ -1523,7 +1528,7 @@
     '.keys{margin:0 -8px}.keys .row{min-height:28px;padding:3px 8px}.keys kbd+kbd{margin-left:12px}.keys kbd,.lproj kbd{border:0;padding:0;color:var(--mute);font:12px system-ui,-apple-system,sans-serif}' +
     '.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}.links a,.links button{all:unset;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px;cursor:pointer}.links a:hover,.links button:hover{background:var(--on)}.links a.ol{background:none;box-shadow:inset 0 0 0 1px var(--line)}.links a.ol:hover{background:var(--hover)}.help hr{margin:14px 0;border:0;border-top:1px solid var(--line)}.links a:focus-visible,.links button:focus-visible{outline:2px solid var(--mute)}' +
     'kbd{font:11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;padding:3px 5px;border-radius:5px;border:1px solid var(--line);color:var(--fg);white-space:nowrap}' +
-    '.note{padding:6px 8px 4px;font-size:12px;color:var(--mute)}.dlg .note{margin:0;padding:18px 0 0}.fb .body{display:flex;flex-direction:column;gap:10px;padding-top:4px}.fb .seg{align-self:flex-start}.fb textarea,.fb input{all:unset;box-sizing:border-box;width:100%;padding:8px 10px;border-radius:8px;background:var(--field);box-shadow:inset 0 0 0 1px var(--mute);color:var(--strong);font:inherit;line-height:1.45;cursor:text}.fb textarea{min-height:120px;white-space:pre-wrap}.fb .fine{margin:0;font-size:12px;color:var(--fg)}.fb .acts{display:flex;justify-content:flex-end;gap:6px}.fb .acts .ghost{background:var(--hover);color:var(--strong)}.fb .fberr{color:var(--err)}.toast button{white-space:nowrap}.note code{font:11px ui-monospace,Menlo,monospace}' +
+    '.note{padding:6px 8px 4px;font-size:12px;color:var(--mute)}.dlg .note{margin:0;padding:18px 0 0}.fb .body{display:flex;flex-direction:column;gap:10px;padding-top:4px}.fb textarea,.fb input{all:unset;box-sizing:border-box;width:100%;padding:8px 10px;border-radius:8px;background:var(--field);color:var(--strong);font:inherit;line-height:1.45;cursor:text}.fb textarea{min-height:120px;white-space:pre-wrap}.fb .fine{margin:0;font-size:12px;color:var(--fg)}.fb .acts{display:flex;justify-content:flex-end;gap:6px}.fb .acts .ghost{background:var(--hover);color:var(--strong)}.fb .fberr{color:var(--err)}.toast button{white-space:nowrap}.note code{font:11px ui-monospace,Menlo,monospace}' +
     '.toast{position:absolute;z-index:4;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;width:max-content;max-width:min(90vw,460px);padding:6px 6px 6px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);color:var(--strong);transition:opacity .2s}' +
     '.toast:not(.act){padding:8px 12px;pointer-events:none}.toast button{width:auto;height:26px;padding:0 10px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px}.toast button:hover{background:var(--on)}' +
     '.toast.err{color:var(--err)}.toast[hidden]{display:none}' +
@@ -1782,9 +1787,7 @@
       else if (act === 'uischeme') { store('uiScheme', b.getAttribute('data-v') === 'auto' ? null : b.getAttribute('data-v')); scheme(); pressIn(b); }
       else if (act === 'plus') openAdd();
       else if (act === 'toast' && toastEl._action) { var fn = toastEl._action; hideToast(); fn(); }
-      else if (act === 'toast-alt' && toastEl._alt) { var fa = toastEl._alt; hideToast(); fa(); }
       else if (act === 'feedback') openFeedback();
-      else if (act === 'fbkind') { Array.prototype.forEach.call(help.querySelectorAll('[data-act=fbkind]'), function (k) { k.setAttribute('aria-pressed', String(k === b)); }); }
       else if (act === 'fbsend') sendFeedback(b);
       else if (act === 'usage') { if (info && info.usage !== 'off') setUsage(info.usage !== true); }
       else if (e.target.closest('.panel')) panelAct(act, b);
@@ -1904,7 +1907,7 @@
       '<a class="row" role="menuitem" href="' + esc(dashLink()) + '" target="_blank" rel="noopener" data-tip="' + (p.project ? 'Publishing, domains, analytics, team, and billing for this project' : 'Your Manifest projects: publishing, domains, analytics, team, and billing') + '"><span>' + 'Open project dashboard' + '</span>' + svg('open', 14) + '</a>' +
       '<button class="row" role="menuitem" data-act="reveal"><span>Open project folder</span></button>' + '</div>' +
       (p.staging || p.live ? '<div class="foot">' + (p.staging ? url(p.staging, 'Staging') : '') + (p.live ? url(p.live, 'Live') : '') + '</div>' : '') +
-      '<div class="foot"><h4 class="ed">Editor settings</h4>' + check('start', store('startInEdit'), 'Start in edit mode') + check('classnames', store('classNames'), 'Show class names in styles') + (p.usage === 'off' ? '' : check('usage', p.usage === true, 'Share usage stats').replace('<button class="row"', '<button class="row" data-tip="' + esc(USAGE_TIP) + '"')) +
+      '<div class="foot"><h4 class="ed">Editor settings</h4>' + check('start', store('startInEdit'), 'Start in edit mode') + check('classnames', store('classNames'), 'Show class names in styles') + (p.usage === 'off' ? '' : check('usage', p.usage === true, 'Share anonymous usage stats').replace('<button class="row"', '<button class="row" data-tip="' + esc(USAGE_TIP) + '"')) +
       '<div class="row"><span>Bar and panel position</span><span class="seg">' + pins + '</span></div>' +
       '<div class="row"><span>Editor language</span>' + pickBtn('uilang', store('uiLang') ? LANGS[store('uiLang')] : 'Auto (' + LANGS[autoLang()] + ')', 'Language', !!store('uiLang')) + '</div>' +
       '<div class="row"><span>Editor colour mode</span><span class="seg">' + [['auto', 'Auto (match the page)', 'sunMoon'], ['light', 'Light', 'sun'], ['dark', 'Dark', 'moon']].map(function (k) { return '<button data-act="uischeme" data-v="' + k[0] + '" aria-pressed="' + ((store('uiScheme') || 'auto') === k[0]) + '" title="' + k[1] + '" aria-label="' + k[1] + '">' + svg(k[2], 14) + '</button>'; }).join('') + '</span></div>' +
@@ -1972,28 +1975,28 @@
     openMenu(false); hideToast(); if (help.open) help.close();
     help.innerHTML = '<div class="dlg fb"><div class="head">' + LOGO + '<strong id="help-title">Send feedback</strong><span class="grow"></span>' +
       '<button data-act="close" aria-label="Close" title="Close (Esc)">' + svg('close', 15) + '</button></div><div class="body">' +
-      '<span class="seg txt" role="group" aria-label="Kind">' + [['idea', 'Idea'], ['issue', 'Problem'], ['other', 'Other']].map(function (k, i) { return '<button data-act="fbkind" data-v="' + k[0] + '" aria-pressed="' + !i + '">' + k[1] + '</button>'; }).join('') + '</span>' +
-      '<textarea name="fbmsg" maxlength="4000" aria-label="Feedback" placeholder="What would make the editor better, or what went wrong?"></textarea>' +
       '<input name="fbemail" type="email" maxlength="200" aria-label="Email" placeholder="Your email, if you\'d like a reply">' +
-      '<p class="fine">Sent to the Manifest team with your editor version, language, browser, and this project\'s id, which links to its owner\'s Manifest account.</p><p class="fine fberr" role="alert" hidden></p>' +
+      '<textarea name="fbmsg" maxlength="4000" aria-label="Feedback" placeholder="Insert message…"></textarea>' +
+      '<p class="fine fberr" role="alert" hidden></p>' +
       '<div class="acts"><button class="ghost primary" data-act="close">Cancel</button><button class="primary" data-act="fbsend">Send</button></div></div></div>';
-    help.showModal(); var t = help.querySelector('[name=fbmsg]'); if (t) t.focus();
+    help.showModal(); var t = help.querySelector('[name=fbemail]'); if (t) t.focus();
     track('ui.feedback');
   }
   function sendFeedback(b) {
-    var kind = help.querySelector('[data-act=fbkind][aria-pressed=true]'), msg = help.querySelector('[name=fbmsg]'), mail = help.querySelector('[name=fbemail]');
+    var msg = help.querySelector('[name=fbmsg]'), mail = help.querySelector('[name=fbemail]');
     var say = function (t) { var e = help.querySelector('.fberr'); if (e) { e.textContent = tr(t); e.hidden = !t; } };
     if (!msg || msg.value.trim().length < 3) { say('Write a few words first.'); if (msg) msg.focus(); return; }
-    b.disabled = true; say('');
-    post('/__edit/feedback', { kind: kind ? kind.getAttribute('data-v') : 'other', message: msg.value, email: mail ? mail.value : '', lang: l10nLang || 'en', browser: browserKind() }).then(function (r) {
-      b.disabled = false;
+    b.disabled = true; say(''); b.textContent = tr('Sending…');
+    var done = function () { b.disabled = false; b.textContent = tr('Send'); };
+    post('/__edit/feedback', { message: msg.value, email: mail ? mail.value : '', lang: l10nLang || 'en', browser: browserKind() }).then(function (r) {
+      done();
       if (r.status !== 'ok') { say(r.reason || 'Couldn\'t send it.'); return; }
       if (help.open) help.close(); toast('Thanks! Your feedback was sent to the Manifest team.');
-    }, function (e) { b.disabled = false; say(serverError(e).replace('Not saved', 'Not sent')); });
+    }, function (e) { done(); say(serverError(e).replace('Not saved', 'Not sent')); });
   }
-  // Usage stats: counts of what's used, summed on this machine by the dev server; nothing is kept or sent without a yes.
+  // Usage stats: anonymous counts of what's used, summed by the dev server; off in the menu.
   var usageQ = { actions: {}, n: 0, minutes: 0, session: false }, usageMin = 0, usageOpened = false;
-  var USAGE_TIP = 'Counts of which editor tools you use, with your editor version, language, system, and browser, sent once a day to help improve Manifest. Never your pages, text, or files.';
+  var USAGE_TIP = 'Counts of which editor tools are used, with the editor version, language, system, and browser, sent once a day to help improve Manifest. Nothing that identifies you, and never your pages, text, or files.';
   function browserKind() { var u = navigator.userAgent; return /Electron|Claude\//.test(u) ? 'app' : /Edg\//.test(u) ? 'edge' : /Firefox\//.test(u) ? 'firefox' : /Chrome\//.test(u) ? 'chrome' : /Safari\//.test(u) ? 'safari' : 'other'; }
   function usageTick() { var m = Math.floor(Date.now() / 60000); if (m !== usageMin) { usageMin = m; usageQ.minutes++; if (usageQ.minutes >= 30) flushUsage(); } }
   function track(name) {
@@ -2011,12 +2014,6 @@
   }
   function setUsage(on) {
     post('/__edit/usage', { share: on }).then(function (r) { if (r && info) { info.usage = r.share; render(); if (on) { usageQ.session = true; track('ui.usage-on'); } } }, function () { });
-  }
-  // Asked once per browser session, on entering edit mode, until answered.
-  function askUsage() {
-    if (!info || info.usage !== null || session('usageAsked') || !toastEl.hidden) return;
-    session('usageAsked', true);
-    toast('Help improve Manifest by sharing usage stats? Counts of the tools you use, sent once a day. Never your content.', false, { label: 'Share', fn: function () { setUsage(true); }, alt: { label: 'No thanks', fn: function () { setUsage(false); } } }, true);
   }
   document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') flushUsage(); });
   addEventListener('pagehide', flushUsage);
@@ -2055,8 +2052,8 @@
   // A note above the bar; errors stay longer, sticky notes stay until the edit ends.
   function toast(msg, isError, action, sticky) {
     if (!menu.hidden) openMenu(false);
-    toastEl.innerHTML = '<span>' + esc(msg) + '</span>' + (action && action.alt ? '<button data-act="toast-alt">' + esc(action.alt.label) + '</button>' : '') + (action ? '<button data-act="toast">' + esc(action.label) + '</button>' : '');
-    toastEl._action = action ? action.fn : null; toastEl._alt = action && action.alt ? action.alt.fn : null;
+    toastEl.innerHTML = '<span>' + esc(msg) + '</span>' + (action ? '<button data-act="toast">' + esc(action.label) + '</button>' : '');
+    toastEl._action = action ? action.fn : null;
     toastEl.className = 'toast' + (isError ? ' err' : '') + (action ? ' act' : '');
     if (sticky) toastEl.dataset.sticky = '1'; else delete toastEl.dataset.sticky;
     toastEl.hidden = false; toastEl.style.opacity = '1';
@@ -2184,7 +2181,7 @@
     if (f) { f.focus(); if (f.select && f.type === 'text') f.select(); }
   }
   function groupLockedTab() {
-    var held = multi.some(function (m) { var l = lockedRoot(m); return l && l !== m; });
+    var held = multi.some(heldLock);
     return '<div class="locked">' + svg('lock', 18) + '<span>' + (held ? 'Something around one of these is locked. Select it to unlock.' : 'One of these is locked. Unlock it to change it.') + '</span>' + (held ? '' : '<button data-act="gunlock" class="ghost">Unlock</button>') + '</div>';
   }
   function lockedTab(tab) {
@@ -2545,8 +2542,9 @@
       if (multi.some(function (m) { return lockedRoot(m); })) { press = null; toast('One of these is locked. Unlock it to change it.'); return; }
       if (multi.some(function (m) { return fileKey(m) !== k; })) { press = null; toast('Moving between a component and the page isn\'t possible here. Ask your AI to move them.'); return; }
     } else { group = false; if (el !== sel) select(el); }
+    if (group && outer(multi).length < 2) { el = outer(multi)[0]; group = false; select(el); }
     closePanel(); hideChip(); showGap(null); if (gFrame) gFrame.hidden = true;
-    drag = { el: el, to: null, group: group ? multi.slice() : null };
+    drag = { el: el, to: null, group: group ? outer(multi) : null };
     (drag.group || [el]).forEach(function (m) { m.setAttribute('data-preview-edit-dragging', ''); }); document.documentElement.setAttribute('data-preview-dragging', '');
   }
   function endDrag(drop) {
@@ -4468,7 +4466,7 @@
   }
 
   function setMode(on) {
-    if (on && !mode) { if (!usageOpened) { usageOpened = true; usageQ.session = true; } track('ui.edit-mode'); setTimeout(askUsage, 1500); }
+    if (on && !mode) { if (!usageOpened) { usageOpened = true; usageQ.session = true; } track('ui.edit-mode'); }
     mode = on;
     if (on) document.documentElement.setAttribute('data-preview-editing', ''); else document.documentElement.removeAttribute('data-preview-editing');
     if (!on) { if (active) commit(); endCode(true); closeEditPop(); setHover(null); dropGap(); closePanel(); select(null); setTarget(null); hideChip(); if (fmenu) fmenu.hidden = true; if (layers && !layers.hidden && layersOn) hub(null); }
