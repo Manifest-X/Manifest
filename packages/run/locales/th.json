@@ -1068,5 +1068,9 @@
   "bg-{0} is already a background style. Choose another name.": "bg-{0} เป็นสไตล์พื้นหลังอยู่แล้ว เลือกชื่ออื่น",
   "{0} gradient background": "พื้นหลังไล่สี {0}",
   "{0} gradient text": "ข้อความไล่สี {0}",
-  "Select the field": "เลือกช่องกรอก"
+  "Select the field": "เลือกช่องกรอก",
+  "Moving between a component and the page isn't possible here. Ask your AI to move them.": "ย้ายระหว่างคอมโพเนนต์กับหน้าจากตรงนี้ไม่ได้ ขอให้ AI ของคุณย้ายให้",
+  "One of these is locked. Unlock it to change it.": "มีรายการหนึ่งในนี้ถูกล็อกอยู่ ปลดล็อกเพื่อเปลี่ยน",
+  "Something around one of these is locked. Select it to unlock.": "มีสิ่งที่อยู่รอบๆ รายการหนึ่งในนี้ถูกล็อก เลือกสิ่งนั้นเพื่อปลดล็อก",
+  "{0} elements": "{0} องค์ประกอบ"
 }

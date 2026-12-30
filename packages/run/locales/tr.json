@@ -1068,5 +1068,9 @@
   "bg-{0} is already a background style. Choose another name.": "bg-{0} zaten bir arka plan stili. Başka bir ad seçin.",
   "{0} gradient background": "{0} renk geçişli arka plan",
   "{0} gradient text": "{0} renk geçişli metin",
-  "Select the field": "Alanı seç"
+  "Select the field": "Alanı seç",
+  "Moving between a component and the page isn't possible here. Ask your AI to move them.": "Burada bileşen ile sayfa arasında taşıma yapılamaz. Onları taşımasını yapay zekânızdan isteyin.",
+  "One of these is locked. Unlock it to change it.": "Bunlardan biri kilitli. Değiştirmek için kilidini açın.",
+  "Something around one of these is locked. Select it to unlock.": "Bunlardan birinin çevresindeki bir şey kilitli. Kilidi açmak için onu seçin.",
+  "{0} elements": "{0} öğe"
 }

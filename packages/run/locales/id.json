@@ -1068,5 +1068,9 @@
   "bg-{0} is already a background style. Choose another name.": "bg-{0} sudah menjadi gaya latar belakang. Pilih nama lain.",
   "{0} gradient background": "Latar gradien {0}",
   "{0} gradient text": "Teks gradien {0}",
-  "Select the field": "Pilih kolom"
+  "Select the field": "Pilih kolom",
+  "Moving between a component and the page isn't possible here. Ask your AI to move them.": "Pemindahan antara komponen dan halaman tidak bisa dilakukan di sini. Minta AI Anda memindahkannya.",
+  "One of these is locked. Unlock it to change it.": "Salah satu dari ini terkunci. Buka kuncinya untuk mengubah.",
+  "Something around one of these is locked. Select it to unlock.": "Sesuatu di sekitar salah satu dari ini terkunci. Pilih untuk membuka kuncinya.",
+  "{0} elements": "{0} elemen"
 }

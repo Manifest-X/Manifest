@@ -1068,5 +1068,9 @@
   "bg-{0} is already a background style. Choose another name.": "bg-{0} on jo taustatyyli. Valitse toinen nimi.",
   "{0} gradient background": "Liukuväritausta: {0}",
   "{0} gradient text": "Liukuväriteksti: {0}",
-  "Select the field": "Valitse kenttä"
+  "Select the field": "Valitse kenttä",
+  "Moving between a component and the page isn't possible here. Ask your AI to move them.": "Siirto komponentin ja sivun välillä ei onnistu tässä. Pyydä tekoälyäsi siirtämään ne.",
+  "One of these is locked. Unlock it to change it.": "Yksi näistä on lukittu. Poista lukitus muuttaaksesi sitä.",
+  "Something around one of these is locked. Select it to unlock.": "Jokin yhden näistä ympärillä on lukittu. Poista lukitus valitsemalla se.",
+  "{0} elements": "{0} elementtiä"
 }

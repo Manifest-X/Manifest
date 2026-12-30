@@ -1068,5 +1068,9 @@
   "bg-{0} is already a background style. Choose another name.": "bg-{0} نمط خلفية موجود بالفعل. اختر اسمًا آخر.",
   "{0} gradient background": "خلفية التدرّج {0}",
   "{0} gradient text": "نص التدرّج {0}",
-  "Select the field": "تحديد الحقل"
+  "Select the field": "تحديد الحقل",
+  "Moving between a component and the page isn't possible here. Ask your AI to move them.": "لا يمكن النقل بين مكوّن والصفحة هنا. اطلب من مساعد الذكاء الاصطناعي نقلها.",
+  "One of these is locked. Unlock it to change it.": "أحد هذه العناصر مقفل. افتح قفله لتغييره.",
+  "Something around one of these is locked. Select it to unlock.": "شيء ما يحيط بأحد هذه العناصر مقفل. حدّده لفك قفله.",
+  "{0} elements": "{0} عناصر"
 }

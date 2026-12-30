@@ -1068,5 +1068,9 @@
   "bg-{0} is already a background style. Choose another name.": "Το bg-{0} είναι ήδη στυλ φόντου. Επιλέξτε άλλο όνομα.",
   "{0} gradient background": "Φόντο διαβάθμισης: {0}",
   "{0} gradient text": "Κείμενο διαβάθμισης: {0}",
-  "Select the field": "Επιλογή του πεδίου"
+  "Select the field": "Επιλογή του πεδίου",
+  "Moving between a component and the page isn't possible here. Ask your AI to move them.": "Η μετακίνηση μεταξύ component και σελίδας δεν είναι δυνατή εδώ. Ζητήστε από το AI σας να τα μετακινήσει.",
+  "One of these is locked. Unlock it to change it.": "Ένα από αυτά είναι κλειδωμένο. Ξεκλειδώστε το για να το αλλάξετε.",
+  "Something around one of these is locked. Select it to unlock.": "Κάτι γύρω από ένα από αυτά είναι κλειδωμένο. Επιλέξτε το για ξεκλείδωμα.",
+  "{0} elements": "{0} στοιχεία"
 }

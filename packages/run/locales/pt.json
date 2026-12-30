@@ -1068,5 +1068,9 @@
   "bg-{0} is already a background style. Choose another name.": "bg-{0} já é um estilo de fundo. Escolha outro nome.",
   "{0} gradient background": "Fundo degradê {0}",
   "{0} gradient text": "Texto degradê {0}",
-  "Select the field": "Selecionar o campo"
+  "Select the field": "Selecionar o campo",
+  "Moving between a component and the page isn't possible here. Ask your AI to move them.": "Não é possível mover aqui entre um componente e a página. Peça à sua IA para movê-los.",
+  "One of these is locked. Unlock it to change it.": "Um destes está bloqueado. Desbloqueie para alterar.",
+  "Something around one of these is locked. Select it to unlock.": "Algo em volta de um destes está bloqueado. Selecione-o para desbloquear.",
+  "{0} elements": "{0} elementos"
 }

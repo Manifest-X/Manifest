@@ -1068,5 +1068,9 @@
   "bg-{0} is already a background style. Choose another name.": "bg-{0}はすでに背景スタイルとして使われています。別の名前を選んでください。",
   "{0} gradient background": "{0}のグラデーション背景",
   "{0} gradient text": "{0}のグラデーションテキスト",
-  "Select the field": "入力欄を選択"
+  "Select the field": "入力欄を選択",
+  "Moving between a component and the page isn't possible here. Ask your AI to move them.": "ここではコンポーネントとページの間で移動できません。AIに移動を依頼してください。",
+  "One of these is locked. Unlock it to change it.": "選択した要素の1つがロックされています。変更するにはロックを解除してください。",
+  "Something around one of these is locked. Select it to unlock.": "選択した要素の1つの周囲がロックされています。ロックを解除するには、その要素を選択してください。",
+  "{0} elements": "{0}個の要素"
 }

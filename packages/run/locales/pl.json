@@ -1068,5 +1068,9 @@
   "bg-{0} is already a background style. Choose another name.": "bg-{0} to już styl tła. Wybierz inną nazwę.",
   "{0} gradient background": "Tło gradientowe: {0}",
   "{0} gradient text": "Tekst gradientowy: {0}",
-  "Select the field": "Zaznacz pole"
+  "Select the field": "Zaznacz pole",
+  "Moving between a component and the page isn't possible here. Ask your AI to move them.": "Nie można tu przenosić między komponentem a stroną. Poproś swoją AI o przeniesienie.",
+  "One of these is locked. Unlock it to change it.": "Jeden z tych elementów jest zablokowany. Odblokuj, aby zmienić.",
+  "Something around one of these is locked. Select it to unlock.": "Coś wokół jednego z tych elementów jest zablokowane. Zaznacz to, aby odblokować.",
+  "{0} elements": "Elementy: {0}"
 }

@@ -2999,8 +2999,88 @@ function componentFile(name, manifest) {
   const f = join(root, 'components', name + '.html');
   return isFile(f) ? f : null;
 }
+// Several selected elements changed as one: each is found before anything is written, tagged in memory so
+// earlier edits can't make the later ones lose their place, then changed in turn and snapshotted once.
+const GROUP_OPS = ['delete', 'cut', 'copy', 'duplicate', 'lock', 'classes', 'move'];
+function groupEdit(p, manifest) {
+  const items = Array.isArray(p.items) ? p.items : [], op = p.op, no = (reason) => ({ status: 'error', reason });
+  if (items.length < 2 || items.length > 200 || !GROUP_OPS.includes(op)) return no('malformed edit');
+  const hits = [];
+  for (const it of items) {
+    if (!it || typeof it !== 'object' || Array.isArray(it)) return no('malformed edit');
+    const bad = malformedAttr(it, false); if (bad) return no(bad);
+    const found = it.instance ? findInstanceTag(it, manifest) : findElement(it, manifest);
+    if (!found) return no('One of these isn\'t written in the page\'s files (it comes from data, markdown, or a script), so they can\'t be changed together. Ask your AI to change them.');
+    if (found.error) return no(found.error);
+    const { file, html, n } = found.match, rel = relKey(relative(root, file)), component = componentName(rel, manifest);
+    if (['html', 'head', 'body'].includes(n.name) || n.implied) return no('The page itself can\'t be changed with other elements.');
+    if (inLoop(html, n)) return no('One of these repeats for each item in a list of data, so they can\'t be changed together. Ask your AI to change them.');
+    if (!it.instance && component && n.parent && n.parent.name === '#root' && !['lock', 'classes', 'copy'].includes(op)) return no('One of these is a whole component. Select its copy on the page instead.');
+    if ((op === 'duplicate' || op === 'move') && inTemplate(n)) return no('One of these shows only when something on the page is true, so they can\'t be ' + (op === 'move' ? 'moved' : 'duplicated') + ' together. Ask your AI to do it.');
+    hits.push({ file, html, n, i: hits.length });
+  }
+  for (const a of hits) for (const b of hits) if (a !== b && a.file === b.file && a.n.tagStart <= b.n.tagStart && b.n.closeEnd <= a.n.closeEnd) return no(a.n === b.n ? 'The same element is picked twice.' : 'Pick elements that aren\'t inside one another.');
+  let target = null;
+  if (op === 'move') {
+    if (!['before', 'after', 'inside'].includes(p.where) || !p.target || typeof p.target !== 'object') return no('malformed edit');
+    const tbad = malformedAttr(p.target, false); if (tbad) return no(tbad);
+    const tf = p.target.instance ? findInstanceTag(p.target, manifest) : findElement(p.target, manifest);
+    if (!tf) return no('Where they would go isn\'t written in the page\'s files, so they can\'t go there. Ask your AI to place them.');
+    if (tf.error) return no(tf.error);
+    if (hits.some(h => h.file !== tf.match.file)) return no('Moving between a component and the page isn\'t possible here. Ask your AI to move them.');
+    const t = tf.match.n;
+    if (t.implied || t.name === 'html' || t.name === 'head' || inTemplate(t) || t.name === 'body' && p.where !== 'inside' || p.where === 'inside' && t.name === 'template') return no('They can\'t go there.');
+    if (hits.some(h => h.n.tagStart <= t.tagStart && t.closeEnd <= h.n.closeEnd)) return no('They can\'t go inside themselves.');
+    for (const h of hits) { const why = placeRefusal(p.where === 'inside' ? t : t.parent, h.n.name); if (why) return no(why); }
+    target = t;
+  }
+  const tok = 'data-pe-' + randomBytes(5).toString('hex'), texts = new Map();
+  const tag = (html, n, v) => { const at = n.tagStart + 1 + n.name.length; return html.slice(0, at) + ' ' + tok + '="' + v + '"' + html.slice(at); };
+  const marks = hits.map(h => ({ at: h.n.tagStart, file: h.file, n: h.n, v: String(h.i) }));
+  if (target) marks.push({ at: target.tagStart, file: hits[0].file, n: target, v: 't' });
+  for (const m of marks.sort((a, b) => b.at - a.at)) texts.set(m.file, tag(texts.get(m.file) ?? hits.find(h => h.file === m.file).html, m.n, m.v));
+  const strip = (t) => t.split(' ' + tok + '="').map((part, k) => k ? part.slice(part.indexOf('"') + 1) : part).join('');
+  const nodeIn = (html, v) => allElements(parseHTML(html)).find(k => !k.implied && attrOf(openOf(html, k), tok) === v);
+  const lead = (html, n) => lineOf(html, n).indent;
+  const markups = hits.map(h => { const html = texts.get(h.file), n = nodeIn(html, String(h.i)); return { file: h.file, markup: strip(html.slice(n.tagStart, n.closeEnd)), indent: lead(html, n) }; });
+  let clip = null, joined = null;
+  if (op === 'copy' || op === 'cut') {
+    joined = markups.map((m, k) => k ? '\n' + markups[0].indent + reindent(m.markup, m.indent, markups[0].indent) : m.markup).join('');
+    clip = 'c' + randomBytes(6).toString('hex');
+    clips.set(clip, { markup: joined, indent: markups[0].indent }); if (clips.size > 50) clips.delete(clips.keys().next().value);
+    if (op === 'copy') return { status: 'ok', clip, markup: joined };
+  }
+  for (const h of hits) {
+    let html = texts.get(h.file); const n = nodeIn(html, String(h.i)), open = openOf(html, n);
+    if (op === 'delete' || op === 'cut') html = removeNode(html, n);
+    else if (op === 'duplicate') { const at = lineOf(html, n); html = insertAfter(html, n, freshIds(strip(html.slice(n.tagStart, n.closeEnd)), strip(html)), at.indent); }
+    else if (op === 'lock') { const next = setAttr(open, 'data-locked', p.locked ? '' : null).replace(/ data-locked=""/, ' data-locked'); html = html.slice(0, n.tagStart) + next + html.slice(n.openEnd + 1); }
+    else if (op === 'classes') {
+      const add = Array.isArray(p.classes && p.classes.add) ? p.classes.add : [], drop = Array.isArray(p.classes && p.classes.remove) ? p.classes.remove : [];
+      if ([...add, ...drop].some(c => typeof c !== 'string' || !/^[^\s"'<>`]{1,200}$/.test(c))) return no('malformed edit');
+      // Each member loses the styles it has: swapping one style for another clears whichever each had.
+      const have = (attrOf(open, 'class') || '').split(/\s+/).filter(Boolean);
+      const list = placeClasses(have.filter(c => !drop.includes(c)), add.filter((c, k, a) => !have.includes(c) && a.indexOf(c) === k));
+      html = html.slice(0, n.tagStart) + setAttr(open, 'class', list.length ? list.join(' ') : null) + html.slice(n.openEnd + 1);
+    }
+    else if (op === 'move') {
+      // The first goes where it was dropped, each next one after the one before.
+      const prev = h.i ? nodeIn(html, String(h.i - 1)) : nodeIn(html, 't'), where = h.i ? 'after' : p.where, at = lineOf(html, n);
+      const ins = placement(html, prev, where, html.slice(n.tagStart, n.closeEnd), at.indent), out = ins && moveText(html, removal(html, n), ins);
+      if (out == null) return no('They can\'t go there.');
+      html = out;
+    }
+    texts.set(h.file, html);
+  }
+  const files = new Map();
+  for (const [file, html] of texts) { const out = strip(html), was = hits.find(h => h.file === file).html; if (out !== was) files.set(file, out); }
+  if (!files.size) return { status: 'noop', file: relKey(relative(root, hits[0].file)) };
+  const id = snapshot(files); writeAll(files);
+  return { status: 'written', file: relKey(relative(root, hits[0].file)), files: [...files.keys()].map(f => relKey(relative(root, f))), undo: id, ...(clip ? { clip, markup: joined } : {}) };
+}
 function structureEdit(p, manifest) {
   if (!p || typeof p.op !== 'string') return { status: 'error', reason: 'malformed edit' };
+  if (p.group === true) return groupEdit(p, manifest);
   if (p.op === 'paste' && !clips.has(p.clip)) return { status: 'error', reason: 'Nothing to paste. Copy or cut an element first.' };
   const bad = malformedAttr(p, false); if (bad) return { status: 'error', reason: bad };
   const found = p.instance ? findInstanceTag(p, manifest) : findElement(p, manifest);

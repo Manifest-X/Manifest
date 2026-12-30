@@ -743,3 +743,62 @@ it('turns a button into a link styled as a button, and back', async () => {
     for (const href of ['javascript:alert(1)', '"><script>x</script>'])
         expect((await structure({ op: 'linkbutton', tag: 'button', match: { class: 'brand' }, before: ['Go'], to: 'a', href })).status).toBe('error')
 })
+
+const first = { tag: 'p', match: { class: 'lead' }, before: ['One'], nth: 0, count: 2 }
+const title = { tag: 'h1', match: {}, before: ['Title'] }
+const group = (op, items, extra = {}) => structure({ op, group: true, items: items.map(i => ({ page: '/', ...i })), ...extra })
+
+it('changes several selected elements as one, with one undo', async () => {
+    let r = await group('delete', [first, second])
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<h1>Title</h1>\n  </section>')
+    expect((await restore({ id: r.undo, back: true })).status).toBe('written')
+    expect(src('index.html')).toBe(PAGE)
+
+    r = await group('duplicate', [first, second])
+    expect(src('index.html')).toContain('<p class="lead">One</p>\n    <p class="lead">One</p>\n    <p class="lead">Two</p>\n    <p class="lead">Two</p>\n  </section>')
+    await restore({ id: r.undo, back: true })
+
+    r = await group('lock', [title, second], { locked: true })
+    expect(src('index.html')).toContain('<h1 data-locked>Title</h1>')
+    expect(src('index.html')).toContain('<p class="lead" data-locked>Two</p>')
+    await restore({ id: r.undo, back: true })
+
+    r = await group('classes', [title, first, second], { classes: { add: ['text-brand'], remove: [] } })
+    expect(src('index.html')).toContain('<h1 class="text-brand">Title</h1>')
+    expect(src('index.html')).toContain('<p class="lead text-brand">Two</p>')
+    r = await group('classes', [first, second], { classes: { add: [], remove: ['lead'] } })
+    expect(src('index.html')).toContain('<p class="text-brand">One</p>')
+    r = await group('classes', [title, { tag: 'p', match: { class: 'text-brand' }, before: ['Two'] }], { classes: { add: ['text-muted'], remove: ['text-brand', 'lead'] } })
+    expect(src('index.html')).toContain('<h1 class="text-muted">Title</h1>')
+    expect(src('index.html')).toContain('<p class="text-muted">Two</p>')
+    expect(src('index.html')).not.toMatch(/data-pe-/)
+})
+
+it('moves, copies and cuts several elements together', async () => {
+    let r = await group('move', [first, second], { target: { page: '/', ...title }, where: 'before' })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<section class="hero p-4">\n    <p class="lead">One</p>\n    <p class="lead">Two</p>\n    <h1>Title</h1>\n  </section>')
+    await restore({ id: r.undo, back: true })
+    expect(src('index.html')).toBe(PAGE)
+
+    const c = await group('copy', [title, second])
+    expect(c.status).toBe('ok'); expect(c.markup).toBe('<h1>Title</h1>\n    <p class="lead">Two</p>')
+    r = await structure({ op: 'paste', clip: c.clip, tag: 'ul', match: {}, before: [] })
+    expect(src('index.html')).toContain('</ul>\n  <h1>Title</h1>\n  <p class="lead">Two</p>\n  <x-card>')
+    writeFileSync(path.join(dir, 'index.html'), PAGE)
+
+    r = await group('cut', [title, first])
+    expect(r.clip).toBeTruthy()
+    expect(src('index.html')).toContain('<section class="hero p-4">\n    <p class="lead">Two</p>\n  </section>')
+    expect(src('index.html')).not.toMatch(/data-pe-/)
+})
+
+it('refuses group changes it can\'t make safely', async () => {
+    expect((await group('delete', [hero, title])).reason).toMatch(/inside one another/)
+    expect((await group('move', [first, second], { target: { page: '/', ...first }, where: 'inside' })).reason).toMatch(/inside themselves/)
+    expect((await group('delete', [title, { tag: 'li', match: { class: 'item' }, before: [] }])).status).toBe('error')
+    expect((await group('delete', [title])).reason).toBe('malformed edit')
+    expect((await group('retag', [title, first])).reason).toBe('malformed edit')
+    expect(src('index.html')).toBe(PAGE)
+})
