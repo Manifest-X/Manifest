@@ -110,8 +110,23 @@ const LIVE_RELOAD_SCRIPT = `<script>
   var tabId = (window.crypto && crypto.randomUUID)
     ? crypto.randomUUID()
     : (Math.random().toString(36).slice(2) + Date.now().toString(36));
-  var es = new EventSource('/__mnfst_sse__?tabId=' + encodeURIComponent(tabId));
-  es.onmessage = function (e) {
+  var es, seen = 0, restored = false;
+  function reload(files) {
+    // Cancelable: a page that wrote these files itself (and is already up to date) may keep its state
+    if (window.dispatchEvent(new CustomEvent('manifest:live-reload', { cancelable: true, detail: { files: files } }))) location.reload();
+  }
+  function connect() {
+    es = new EventSource('/__mnfst_sse__?tabId=' + encodeURIComponent(tabId));
+    es.onmessage = onMessage;
+    // The server's change count: a page back from the cache reloads if it missed any
+    es.addEventListener('seq', function (e) {
+      var n = +e.data, missed = restored && n !== seen;
+      restored = false; seen = n;
+      if (missed) reload([]);
+    });
+  }
+  function onMessage(e) {
+    seen++;
     var d = JSON.parse(e.data);
     var files = d.files || (d.rel ? [{ rel: d.rel, hash: d.hash }] : []);
     files.forEach(function (f) { window.dispatchEvent(new CustomEvent('manifest:source-change', { detail: { file: f.rel, hash: f.hash } })); });
@@ -123,10 +138,10 @@ const LIVE_RELOAD_SCRIPT = `<script>
     } else if (d.type === 'data') {
       window.dispatchEvent(new CustomEvent('manifest:dev-reload'));
     } else {
-      // Cancelable: a page that wrote these files itself (and is already up to date) may keep its state
-      if (window.dispatchEvent(new CustomEvent('manifest:live-reload', { cancelable: true, detail: { files: files } }))) location.reload();
+      reload(files);
     }
-  };
+  }
+  connect();
   // Don't close on error — let EventSource auto-reconnect (carries the same
   // tabId, so the server sees it as the same tab waking back up).
   function notifyClose() {
@@ -135,10 +150,13 @@ const LIVE_RELOAD_SCRIPT = `<script>
     else { try { fetch(url, { method: 'POST', keepalive: true }); } catch (_) {} }
   }
   // pagehide w/ persisted=false = real tab close or cross-doc navigation.
-  // persisted=true means BFCache (back/forward may restore) — leave it alone.
+  // persisted=true means BFCache: free the connection, reopen it if the page comes back.
   window.addEventListener('pagehide', function (e) {
-    if (e.persisted) return;
+    if (e.persisted) { es.close(); return; }
     notifyClose();
+  });
+  window.addEventListener('pageshow', function (e) {
+    if (e.persisted) { restored = true; connect(); }
   });
 })();
 \x3c/script>`;
@@ -321,7 +339,18 @@ async function findRunningServer(rootPath) {
     try { unlinkSync(file); } catch {}
     return null;
   }
-  return entry;
+  // Servers before 1.0.44 don't say: ask for the edit script instead
+  const edit = typeof id.edit === 'boolean' ? id.edit : await probeEdit(entry.port);
+  return { ...entry, edit, version: typeof id.version === 'string' ? id.version : null };
+}
+
+function probeEdit(p, timeoutMs = 400) {
+  return new Promise((resolveProbe) => {
+    const req = httpRequest({ host: '127.0.0.1', port: p, path: '/__mnfst_preview_edit__.js', method: 'HEAD', timeout: timeoutMs }, (res) => { res.resume(); resolveProbe(res.statusCode === 200); });
+    req.on('error', () => resolveProbe(false));
+    req.on('timeout', () => { req.destroy(); resolveProbe(false); });
+    req.end();
+  });
 }
 
 function writeRegistry(rootPath, p) {
@@ -430,7 +459,7 @@ function hostedPlan(info) {
   })();
   return { pending: true };
 }
-// Editor usage: per-day counts kept on this machine, sent at most once a day, and only after the user says yes.
+// Editor usage: per-day counts kept on this machine, sent at most once a day; on unless turned off.
 const USAGE_API = (process.env.MANIFEST_API_URL || 'https://api.manifestx.dev').replace(/\/+$/, '');
 const USAGE_OFF = process.env.DO_NOT_TRACK === '1' || process.env.MANIFEST_TELEMETRY === '0' || !!process.env.CI;
 const USAGE_FILE = join(process.env.XDG_CONFIG_HOME || (process.platform === 'win32' ? process.env.APPDATA || join(homedir(), 'AppData', 'Roaming') : join(homedir(), '.config')), 'manifest', 'editor.json');
@@ -713,13 +742,18 @@ const label = dir === '.' ? basename(process.cwd()) : dir.replace(/\\/g, '/');
 //     and the proxy is a thin pass-through the panel can track.
 const existing = await findRunningServer(root);
 if (existing) {
+  const editOff = EDIT_ENABLED && !existing.edit
+    ? `Editing is off in the preview that is already running. To edit, stop it (pid ${existing.pid}) and start the preview again.`
+    : '';
   if (attachMode) {
+    if (editOff) console.error(`\n${editOff}`);
     if (existing.port === port) attachToExisting(existing.port);  // already on our port — just keep alive
     else startProxy(port, existing.port);                          // bridge our port → the real server
     await new Promise(() => {});       // block here — never fall through and start a duplicate
   }
   const url = `http://localhost:${existing.port}`;
-  console.log(`\n${label} already running at ${url} (pid ${existing.pid})\n`);
+  console.log(`\n${label} already running at ${url} (pid ${existing.pid}, editing ${existing.edit ? 'on' : 'off'}${existing.version ? `, mnfst-run ${existing.version}` : ''})\n`);
+  if (editOff) { console.error(`${editOff}\n`); process.exit(1); }
   // Open the browser anyway — matches the experience of starting fresh.
   // (Skipped under --no-open / Claude Code, where the preview panel is the browser.)
   if (openBrowserEnabled) {
@@ -758,7 +792,9 @@ let debounce = null;
 // browser crash eventually exits on its own.
 const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
 
+let changeSeq = 0;
 function broadcast(data) {
+  changeSeq++;
   const msg = `data: ${JSON.stringify(data)}\n\n`;
   clients.forEach(({ res }) => { try { res.write(msg); } catch { /* client gone */ } });
 }
@@ -4433,6 +4469,13 @@ function isLocalOrigin(origin, port) {
   return allowed.has(origin.toLowerCase());
 }
 
+// Edit request bodies: collected as bytes, decoded once
+const EDIT_MAX_BODY = 1e6;
+function tooLarge(res, body) {
+  res.writeHead(413, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
 // --- HTTP server ---
 // --- Appwrite dev proxy (see APPWRITE_PROXY_TARGET above) ---
 
@@ -4503,9 +4546,7 @@ function proxyAppwriteWs(req, socket, head, urlPath) {
   socket.on('error', () => upstream.destroy());
 }
 
-const server = createServer((req, res) => {
-  const urlPath = decodeURIComponent(req.url.split('?')[0]);
-
+const handleRequest = (req, res) => {
   // Reject any request whose Host header doesn't match our listening origin —
   // closes DNS-rebinding even though we're bound to loopback. server.address()
   // is the source of truth for the actual port (auto-port may have shifted).
@@ -4515,6 +4556,9 @@ const server = createServer((req, res) => {
     res.end('403 Forbidden — invalid Host header');
     return;
   }
+  let urlPath;
+  try { urlPath = decodeURIComponent(req.url.split('?')[0]); }
+  catch { res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('400 Bad Request'); return; }
 
   // Appwrite dev proxy — forward to the configured Appwrite origin so the
   // session cookie is first-party (see APPWRITE_PROXY_TARGET).
@@ -4531,7 +4575,7 @@ const server = createServer((req, res) => {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
     });
-    res.end(JSON.stringify({ name: 'mnfst-run', root, pid: process.pid }));
+    res.end(JSON.stringify({ name: 'mnfst-run', root, pid: process.pid, edit: EDIT_ENABLED, version: RUN_VERSION }));
     return;
   }
 
@@ -4544,6 +4588,7 @@ const server = createServer((req, res) => {
       'Connection':    'keep-alive',
     });
     res.write(':\n\n'); // initial keep-alive comment
+    res.write(`event: seq\ndata: ${changeSeq}\n\n`);
     clients.push({ res, tabId });
     if (tabId) {
       openTabs.add(tabId);
@@ -4640,8 +4685,10 @@ const server = createServer((req, res) => {
 
   if (urlPath === '/__mnfst_preview_edit__.js') {
     if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
-    res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(codeStamp() === EDIT_STAMP ? EDIT_JS : Buffer.concat([Buffer.from('window.__previewEditStale=1;\n'), EDIT_JS]));
+    const fresh = codeStamp() === EDIT_STAMP, etag = `"${EDIT_STAMP}${fresh ? '' : '-stale'}"`;
+    if (req.headers['if-none-match'] === etag) { res.writeHead(304, { 'ETag': etag, 'Cache-Control': 'no-cache' }); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache', 'ETag': etag });
+    res.end(fresh ? EDIT_JS : Buffer.concat([Buffer.from('window.__previewEditStale=1;\n'), EDIT_JS]));
     return;
   }
 
@@ -4650,13 +4697,13 @@ const server = createServer((req, res) => {
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
     const chunks = []; let size = 0, over = false;
-    req.on('data', c => { size += c.length; if (size > 100e6) { over = true; req.destroy(); } else chunks.push(c); });
+    req.on('data', c => { if (over) return; size += c.length; if (size > 100e6) { over = true; chunks.length = 0; tooLarge(res, { status: 'error', reason: 'That file is over 100 MB.' }); } else chunks.push(c); });
     req.on('end', () => {
+      if (over) return;
       let out;
       try {
         let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch { }
         if (urlPath === '/__edit/folders') out = { status: 'ok', folders: imageFolders(manifest) };
-        else if (over) out = { status: 'error', reason: 'That file is over 100 MB.' };
         else out = saveUpload(decodeURIComponent(req.headers['x-file-name'] || ''), decodeURIComponent(req.headers['x-folder'] || ''), Buffer.concat(chunks), manifest);
       } catch (e) { out = { status: 'error', reason: String(e && e.message || e) }; }
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -4669,9 +4716,11 @@ const server = createServer((req, res) => {
     if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
-    let raw = '';
-    req.on('data', c => { raw += c; if (raw.length > 2e5) req.destroy(); });
+    const chunks = []; let size = 0, over = false;
+    req.on('data', c => { if (over) return; size += c.length; if (size > EDIT_MAX_BODY) { over = true; chunks.length = 0; tooLarge(res, { status: 'error', reason: 'That\'s too much to save at once.' }); } else chunks.push(c); });
     req.on('end', () => {
+      if (over) return;
+      const raw = Buffer.concat(chunks).toString('utf8');
       let out;
       try {
         let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch { }
@@ -4729,10 +4778,11 @@ const server = createServer((req, res) => {
     if (!EDIT_ENABLED) { res.writeHead(404); res.end(); return; }   // opt-in (--edit / MNFST_EDIT=1): source write-back is authoring-only
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if (listenPort && !isLocalOrigin(req.headers.origin, listenPort)) { res.writeHead(403); res.end(); return; }
-    let raw = '';
-    req.on('data', c => { raw += c; if (raw.length > 1e6) req.destroy(); });
+    const chunks = []; let size = 0, over = false;
+    req.on('data', c => { if (over) return; size += c.length; if (size > EDIT_MAX_BODY) { over = true; chunks.length = 0; tooLarge(res, { results: [], error: 'That\'s too much to save at once.' }); } else chunks.push(c); });
     const reply = (code, body) => { if (res.headersSent) { try { res.end(); } catch { } return; } res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
-    req.on('end', () => { try {
+    req.on('end', () => { if (over) return; try {
+      const raw = Buffer.concat(chunks).toString('utf8');
       let patches; try { patches = JSON.parse(raw); } catch { res.writeHead(400); res.end('bad json'); return; }
       // Body: an array of patches, or { patches, base } where base maps files to the hashes the page loaded with.
       let base = null;
@@ -4812,6 +4862,13 @@ const server = createServer((req, res) => {
     return;
   }
 
+  // Dotfiles (.env, .git) are never served
+  if (urlPath.split(/[\\/]/).some(seg => seg.startsWith('.') && seg !== '.well-known')) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('404 Not Found');
+    return;
+  }
+
   const exact = safeResolve(urlPath);
   if (exact && isFile(exact)) return serveFile(res, exact);
 
@@ -4824,13 +4881,23 @@ const server = createServer((req, res) => {
   const indexPath = safeResolve(urlPath.replace(/\/$/, '') + '/index.html');
   if (indexPath && isFile(indexPath)) return serveFile(res, indexPath);
 
-  if (spa) {
+  // A missing asset is a 404; only routes fall back to the page
+  const ext = extname(urlPath).toLowerCase();
+  if (spa && (ext === '.html' || !MIME[ext])) {
     const fallback = join(root, 'index.html');
     if (isFile(fallback)) return serveFile(res, fallback);
   }
 
   res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
   res.end('404 Not Found');
+};
+// No single request takes the server down
+const server = createServer((req, res) => {
+  try { handleRequest(req, res); }
+  catch (e) {
+    console.error('[mnfst-run] request failed:', e);
+    try { if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('500 Internal Server Error'); } catch { }
+  }
 });
 
 // --- Auto-port ---
