@@ -1004,6 +1004,18 @@ function baseHashes() {
 }
 const vwrite = (file, content) => { if (!VFS) throw new Error('source writes happen only inside a save batch'); VFS.set(file, String(content)); };
 const vexists = (file) => (VFS && VFS.has(file)) || isFile(file);
+// Reordering goes by id, so every record needs one of its own.
+function ownIds(ids) { if (ids.some(id => id === '') || new Set(ids).size !== ids.length) throw new Error('Some records here have no id or share one, so they can\'t be reordered. Ask your AI to give each record its own id.'); }
+// CSV records: a quoted cell can hold line breaks.
+function csvRecords(text) {
+  const out = []; let from = 0, q = false;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '"') q = !q;
+    else if (text[i] === '\n' && !q) { out.push(text.slice(from, text[i - 1] === '\r' ? i - 1 : i)); from = i + 1; }
+  }
+  out.push(text.slice(from));
+  return out;
+}
 function reorderDataFile(file, order) {
   const why = writeRefusal(file, 'data'); if (why) throw new Error(`refused: ${why}`);
   const ext = extname(file).toLowerCase();
@@ -1012,6 +1024,7 @@ function reorderDataFile(file, order) {
   if (ext === '.json') {
     const data = JSON.parse(text);
     if (!Array.isArray(data)) return false;
+    ownIds(data.map(it => it && it.id != null ? String(it.id) : ''));
     const byId = new Map(data.map(it => [String(it.id), it]));
     const next = ord.map(id => byId.get(id)).filter(Boolean);
     data.forEach(it => { if (!ord.includes(String(it.id))) next.push(it); });
@@ -1020,15 +1033,16 @@ function reorderDataFile(file, order) {
   }
   if (ext === '.csv') {
     const eol = text.includes('\r\n') ? '\r\n' : '\n';
-    const lines = text.split(/\r?\n/);
+    const lines = csvRecords(text);
     const trailing = lines.length && lines[lines.length - 1] === '';
     if (trailing) lines.pop();
     if (lines.length < 2) return false;
     const header = lines[0];
-    const idIdx = header.split(',').map(s => s.trim().toLowerCase()).indexOf('id');
+    const idIdx = parseCsvLine(header).map(s => s.trim().toLowerCase()).indexOf('id');
     if (idIdx < 0) return false;
     const rows = lines.slice(1);
-    const idOf = (r) => (r.split(',')[idIdx] || '').trim();   // id col is simple (unquoted); full row line preserved
+    const idOf = (r) => (parseCsvLine(r)[idIdx] || '').trim();
+    ownIds(rows.map(idOf));
     const byId = new Map(rows.map(r => [idOf(r), r]));
     const next = ord.map(id => byId.get(id)).filter(Boolean);
     rows.forEach(r => { if (!ord.includes(idOf(r))) next.push(r); });
@@ -2382,6 +2396,13 @@ function plainTree(html, n) {
   const t = scanTag(openOf(html, n)); if (!t || t.attrs.some(a => /^(x-|:|@)/.test(a.lower))) return false;
   return n.children.every(k => plainTree(html, k));
 }
+// The words an element writes that show as written: none that a directive, component or template fills in.
+const KEEPS_TEXT = (a) => a.startsWith('@') || a.startsWith('x-on:') || /^(x-route|x-data|x-show|x-cloak|x-ref|x-init|x-transition)([.:]|$)/.test(a) || /^(:|x-bind:)(class|style|id|href|src|alt|title)$/.test(a);
+function writtenWords(html, n) {
+  const filled = allElements(n).filter(k => !k.implied && (/-/.test(k.name) || /^(template|slot|noscript|iframe|object|math)$/.test(k.name) || hasAttrNamed(openOf(html, k), a => DIRECTIVE(a) && !KEEPS_TEXT(a))));
+  return textRuns(html, n).filter(r => !filled.some(k => r.start >= k.tagStart && r.end <= k.closeEnd))
+    .map(r => decodeEntities(html.slice(r.start, r.end)).replace(/\s+/g, ' ').trim()).filter(Boolean);
+}
 function findElement(p, manifest) {
   const pass = (loose) => {
     const out = [];
@@ -2411,6 +2432,12 @@ function findElement(p, manifest) {
     const same = found.filter(m => runKey(textRuns(m.html, m.n).map(r => decodeEntities(m.html.slice(r.start, r.end).replace(/\r\n?/g, '\n')))) === want);
     if (same.length) found = same;
   }
+  // Of look-alikes partly filled in by logic, the only one whose written words all show, in order.
+  if (found.length > 1 && Array.isArray(p.before) && strs(p.before)) {
+    const shown = wordsKey(p.before);
+    const fits = found.filter(m => { let at = 0; return writtenWords(m.html, m.n).every(w => { const i = shown.indexOf(w, at); at = i + w.length; return i >= 0; }); });
+    if (fits.length === 1 && writtenWords(fits[0].html, fits[0].n).length) found = fits;
+  }
   if (!found.length) return null;
   if (found.length === 1) return { match: found[0] };
   const scoped = pickScoped(found, p); if (scoped) return { match: scoped };
@@ -2425,6 +2452,16 @@ function valueForms(ext, oldV, newV) {
   if (ext === '.html') return [{ re: new RegExp(escapeReg(escAttr(oldV)), 'g'), to: escAttr(newV) }];
   return textForms(ext, oldV, newV);
 }
+// The hit is a whole value where it's written, not part of a longer one.
+function wholeValue(ext, text, from, to) {
+  const a = text[from - 1] || '\n', b = text[to] || '\n';
+  if (ext === '.json') return a === '"' && b === '"';
+  if (ext === '.csv') return /[,"\n]/.test(a) && /[,"\r\n]/.test(b);
+  if (ext === '.html') { if (/["']/.test(a)) return a === b; return />\s*$/.test(text.slice(Math.max(0, from - 200), from)) && /^\s*</.test(text.slice(to, to + 200)); }
+  if (ext === '.md') return !/[\p{L}\p{N}]/u.test(a) && !/[\p{L}\p{N}]/u.test(b);
+  if (/["']/.test(a)) return a === b;
+  return /(^|[:-][ \t]+)$/.test(text.slice(text.lastIndexOf('\n', from - 1) + 1, from).trimStart()) && /^[ \t]*\r?(\n|$)/.test(text.slice(to, to + 200));
+}
 function writeAttrSearch(p, manifest) {
   if (p.classes) return { status: 'error', reason: 'Styles can\'t be changed on content from markdown or data. Ask your AI to change it.' };
   const files = textSearchFiles(manifest), edits = new Map();
@@ -2436,7 +2473,8 @@ function writeAttrSearch(p, manifest) {
     const hits = [];
     for (const file of files) {
       const text = edits.get(file) ?? readFileSync(file, 'utf8');
-      for (const f of valueForms(extname(file).toLowerCase(), oldV, v)) for (const m of text.matchAll(f.re)) hits.push({ file, text, index: m.index, len: m[0].length, to: f.to });
+      const ext = extname(file).toLowerCase();
+      for (const f of valueForms(ext, oldV, v)) for (const m of text.matchAll(f.re)) if (wholeValue(ext, text, m.index, m.index + m[0].length)) hits.push({ file, text, index: m.index, len: m[0].length, to: f.to });
     }
     if (!hits.length) return { status: 'error', reason: 'This value wasn\'t found in the project\'s files, or the new value can\'t be written there. Ask your AI to change it.' };
     if (hits.length > 1) return { status: 'error', reason: `This value appears ${hits.length} times (${whereList(hits)}), so it can't be told apart. Ask your AI to change it.` };
@@ -2711,6 +2749,7 @@ function deleteComponent(p, manifest) {
   return { status: 'written', files: [...files.keys()].map(f => relKey(relative(root, f))), undo: id, copies, component: name };
 }
 const DATA_PROP = 'This copy\'s content comes from data, so change it there, or ask your AI.';
+const hookups = new Map();
 function copyEdit(p, manifest) {
   if (!p || !p.instance || !['set', 'apply', 'reset', 'prop'].includes(p.op)) return { status: 'error', reason: 'malformed edit' };
   const found = findInstanceTag(p, manifest);
@@ -2729,12 +2768,19 @@ function copyEdit(p, manifest) {
   };
   // Undo and redo: one prop back to a stored value (null removes it), checked like any other.
   if (p.op === 'prop') {
-    const w = typeof p.prop === 'string' && wired.get(p.prop.toLowerCase());
+    let w = typeof p.prop === 'string' && wired.get(p.prop.toLowerCase()), compHtml = null;
+    // A hookup this session's edit added goes with its undo, and comes back with its redo.
+    const hook = typeof p.prop === 'string' && hookups.get(comp.file + '\0' + p.prop.toLowerCase()), el = hook && allElements(parseHTML(comp.html))[hook.i];
+    const rehook = (v) => comp.html.slice(0, el.tagStart) + setAttr(openOf(comp.html, el), hook.sink, v) + comp.html.slice(el.openEnd + 1);
+    if (!w && el && !el.implied && el.name === hook.name && p.value != null && !ALL_SINKS.some(x => attrOf(openOf(comp.html, el), x) != null)) { w = hook; compHtml = rehook(`$modify('${p.prop}')`); }
     if (!w) return { status: 'error', reason: 'malformed edit' };
     if (propOf(inst.open, p.prop) === undefined) return { status: 'error', reason: DATA_PROP };
-    if (p.value == null) return writeInst(propAttr(inst.open, p.prop, null));
+    if (p.value == null) {
+      const lone = hook && w.i === hook.i && w.sink === hook.sink && !instanceTags(p.instance.name, p.page, manifest).some(t => !(t.file === inst.file && t.at === inst.n.tagStart) && propOf(t.open, p.prop) !== null);
+      return writeInst(propAttr(inst.open, p.prop, null), lone ? rehook(null) : null);
+    }
     const v = sinkValue(w.sink, p.value, false); if (v.why) return { status: 'error', reason: v.why };
-    return writeInst(propAttr(inst.open, p.prop, v.value));
+    return writeInst(propAttr(inst.open, p.prop, v.value), compHtml);
   }
   const mine = [...wired.keys()].filter(k => typeof propOf(inst.open, k) === 'string');
   const props = Object.fromEntries(mine.map(k => [k, propOf(inst.open, k)]));
@@ -2778,12 +2824,14 @@ function copyEdit(p, manifest) {
   if (prop && propOf(inst.open, prop) === undefined) return { status: 'error', reason: DATA_PROP };
   const v = sinkValue(sink, p.value, true); if (v.why) return { status: 'error', reason: v.why };
   let compOpen = open;
+  const fresh = !prop;
   if (!prop) {
     const taken = new Set([...modifyNames(comp)]);
     for (const t of [{ open: inst.open }, ...others]) for (const a of scanTag(t.open).attrs) taken.add(a.lower.replace(/^:/, ''));
     const base = propBase(n.name, kind); let i = 1;
     do { prop = base + (i > 1 ? '-' + i : ''); i++; } while (taken.has(prop) || RESERVED_PROP.test(prop));
   }
+  if (fresh) hookups.set(comp.file + '\0' + prop.toLowerCase(), { i: allElements(parseHTML(comp.html)).findIndex(k => k.tagStart === n.tagStart), name: n.name, sink });
   if (have !== sink) compOpen = setAttr(have ? setAttr(compOpen, have, null) : compOpen, sink, `$modify('${prop}')`);
   const compHtml = comp.html.slice(0, n.tagStart) + compOpen + comp.html.slice(n.openEnd + 1);
   const from = propOf(inst.open, prop);
@@ -2899,10 +2947,11 @@ function withToken(value, from, to) {
 // A new address written the way the old one was: exact (=) and path (/) prefixes kept.
 function tokenLike(from, to) { return to === '/' ? '/' : (from === '/' ? '/' : (from.match(/^[=/]?/)[0])) + to; }
 const positive = (value) => value.split(',').some(x => x.trim() && !x.trim().startsWith('!'));
-function cleanToken(t) { if (typeof t !== 'string') return null; t = t.trim().replace(/^\/+|\/+$/g, ''); return t === '' ? '/' : ROUTE_TOKEN.test(t) ? t.toLowerCase() : null; }
+function cleanToken(t) { if (typeof t !== 'string') return null; t = t.trim().replace(/^\/+|\/+$/g, '').replace(/\s+/g, '-'); return t === '' ? '/' : ROUTE_TOKEN.test(t) ? t.toLowerCase() : null; }
 function relink(texts, from, to) {
-  const re = new RegExp('(\\shref\\s*=\\s*["\'])' + escapeReg(from) + '(?=["\'#?])', 'g'), out = new Map(); let count = 0;
-  for (const [f, t] of texts) { const u = t.replace(re, (m, a) => { count++; return a + to; }); if (u !== t) out.set(f, u); }
+  const r = escapeReg(from), quoted = new RegExp('(["\'(])' + r + '(?=/?["\'#?)])', 'g'), out = new Map(); let count = 0;
+  const line = new RegExp('^([ \\t]*(?:-[ \\t]*)?(?:[\\w-]+:[ \\t]*)?)' + r + '(?=/?[ \\t]*\\r?$)', 'gm'), put = (m, a) => { count++; return a + to; };
+  for (const [f, t] of texts) { let u = t.replace(quoted, put); if (!/\.html?$/i.test(f)) u = u.replace(line, put); if (u !== t) out.set(f, u); }
   return { out, count };
 }
 function pagesEdit(p, manifest) {
@@ -2919,7 +2968,7 @@ function pagesEdit(p, manifest) {
     if (p.op === 'duplicate') {
       const files = editRefs(refs, (r, html, n, open) => {
         if (allElements(parseHTML(html)).some(k => !k.implied && k !== n && k.tagStart > n.tagStart && k.closeEnd <= n.closeEnd && attrOf(openOf(html, k), 'x-route') != null)) return null;
-        return { after: setAttr(open, 'x-route', tokenLike(r.token, to)) + html.slice(n.openEnd + 1, n.closeEnd) };
+        return { after: freshIds(setAttr(open, 'x-route', tokenLike(r.token, to)) + html.slice(n.openEnd + 1, n.closeEnd), html) };
       });
       if (!files) return { status: 'error', reason: 'This page has other pages inside it, so it can\'t be duplicated here. Ask your AI to copy it.' };
       return save(files, { route });
@@ -2928,7 +2977,7 @@ function pagesEdit(p, manifest) {
     if (!files) return stale;
     let links = 0;
     if (p.links && from !== '/') {
-      const texts = new Map(); for (const f of pageFiles(manifest)) { try { texts.set(f, files.get(f) ?? readFileSync(f, 'utf8')); } catch { } }
+      const texts = new Map(); for (const f of new Set([...pageFiles(manifest), ...textSearchFiles(manifest)])) { try { texts.set(f, files.get(f) ?? readFileSync(f, 'utf8')); } catch { } }
       const moved = relink(texts, from, route); links = moved.count; for (const [f, t] of moved.out) files.set(f, t);
     }
     return save(files, { route, links });
@@ -2975,15 +3024,26 @@ function lineOf(html, n) {
   return { alone, indent: alone ? lead : '', start, end };
 }
 const reindent = (markup, from, to) => markup.split('\n').map((l, i) => i && l.startsWith(from) ? to + l.slice(from.length) : i ? to + l.replace(/^\s+/, '') : l).join('\n');
+const eolOf = (html, text) => html.includes('\r\n') ? text.replace(/\r?\n/g, '\r\n') : text;
 function insertAfter(html, n, markup, fromIndent) {
   const at = lineOf(html, n);
-  return at.alone ? html.slice(0, n.closeEnd) + '\n' + at.indent + reindent(markup, fromIndent, at.indent) + html.slice(n.closeEnd)
+  return at.alone ? html.slice(0, n.closeEnd) + eolOf(html, '\n' + at.indent + reindent(markup, fromIndent, at.indent)) + html.slice(n.closeEnd)
     : html.slice(0, n.closeEnd) + ' ' + markup + html.slice(n.closeEnd);
 }
-function removeNode(html, n) {
+function removeNode(html, n, titled) {
   const at = lineOf(html, n);
-  return at.alone ? html.slice(0, at.start) + html.slice(Math.min(at.end + 1, html.length)) : html.slice(0, n.tagStart) + html.slice(n.closeEnd);
+  return at.alone ? html.slice(0, titled ? titleLine(html, n) : at.start) + html.slice(Math.min(at.end + 1, html.length)) : html.slice(0, n.tagStart) + html.slice(n.closeEnd);
 }
+// Where an element starts with its title: comment lines directly above an element that has no sibling directly below.
+function titleStart(html, n) {
+  const at = lineOf(html, n); if (!at.alone) return n.tagStart;
+  const stop = html.indexOf('\n', at.end + 1), below = html.slice(at.end + 1, stop < 0 ? html.length : stop).trim();
+  if (below && !/^(<!--|<\/)/.test(below)) return n.tagStart;
+  let start = at.start;
+  while (start > 0) { const ps = html.lastIndexOf('\n', start - 2) + 1; if (!/^[ \t]*<!--(?:(?!-->)[^\n])*-->[ \t]*\r?\n$/.test(html.slice(ps, start))) break; start = ps; }
+  return start === at.start ? n.tagStart : start + html.slice(start).search(/\S/);
+}
+const titleLine = (html, n) => { const t = titleStart(html, n); return t === n.tagStart ? lineOf(html, n).start : html.lastIndexOf('\n', t - 1) + 1; };
 function inLoop(html, n) {
   for (let a = n.parent; a && a.name !== '#root'; a = a.parent) if (a.name === 'template' && hasAttrNamed(openOf(html, a), (x) => x === 'x-for')) return true;
   return false;
@@ -3007,6 +3067,10 @@ const indentUnit = (html) => [...html.matchAll(/\n([ \t]+)\S/g)].map(m => m[1]).
 // Where and how markup goes before, after or inside (at the end of) an element.
 // flat: the same markup on one line, for when it goes inside a line of other markup.
 function placement(html, t, where, markup, fromIndent, flat = markup) {
+  const at = placeAt(html, t, where, markup, fromIndent, flat);
+  return at && { ...at, text: eolOf(html, at.text) };
+}
+function placeAt(html, t, where, markup, fromIndent, flat) {
   const tl = lineOf(html, t);
   if (where === 'after') return { start: t.closeEnd, end: t.closeEnd, text: tl.alone ? '\n' + tl.indent + reindent(markup, fromIndent, tl.indent) : ' ' + flat };
   if (where === 'before') return tl.alone ? { start: tl.start, end: tl.start, text: tl.indent + reindent(markup, fromIndent, tl.indent) + '\n' } : { start: t.tagStart, end: t.tagStart, text: flat + ' ' };
@@ -3015,7 +3079,7 @@ function placement(html, t, where, markup, fromIndent, flat = markup) {
   const own = t.children.filter(k => !k.implied);
   let tail = own.length;
   while (tail > 0 && own[tail - 1].name === 'script') tail--;
-  if (tail < own.length) return placement(html, own[tail], 'before', markup, fromIndent, flat);
+  if (tail < own.length) return placeAt(html, own[tail], 'before', markup, fromIndent, flat);
   const inner = html.slice(t.innerStart, t.innerEnd), base = tl.alone ? tl.indent : '', step = indentUnit(html);
   if (!inner.trim()) return { start: t.innerStart, end: t.innerEnd, text: tl.alone ? '\n' + base + step + reindent(markup, fromIndent, base + step) + '\n' + base : flat };
   const last = t.children.filter(k => !k.implied).pop(), ll = last && lineOf(html, last);
@@ -3033,7 +3097,7 @@ function ownEnd(html, n) {
   for (let j = i; j < own.length; j++) if (/\S/.test(html.slice(own[j].closeEnd, j + 1 < own.length ? own[j + 1].tagStart : n.innerEnd))) return n.innerEnd;
   return own[i].tagStart;
 }
-const removal = (html, n) => { const at = lineOf(html, n); return at.alone ? [at.start, Math.min(at.end + 1, html.length)] : [n.tagStart, n.closeEnd]; };
+const removal = (html, n) => { const at = lineOf(html, n); return at.alone ? [titleLine(html, n), Math.min(at.end + 1, html.length)] : [n.tagStart, n.closeEnd]; };
 // One edit that removes [r0, r1) and writes ins elsewhere in the same text.
 function moveText(html, r, ins) {
   if (ins.start >= r[1]) return html.slice(0, r[0]) + html.slice(r[1], ins.start) + ins.text + html.slice(ins.end);
@@ -3083,12 +3147,24 @@ function placeRefusal(parent, rootTag) {
   return null;
 }
 // Ids a copy brings along are made new, with whatever in the copy points at them.
+const ID_ONE = set('for', 'popovertarget', 'commandfor', 'list', 'form', 'anchor', 'aria-activedescendant', 'aria-details', 'aria-errormessage', 'x-dropdown', 'x-tab');
+const ID_LIST = set('aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-flowto', 'headers');
+const ID_HASH = set('href', 'xlink:href', 'data-target');
 function freshIds(markup, html) {
-  const ids = [...markup.matchAll(/\sid="([^"<>]+)"/g)].map(m => m[1]);
-  for (const id of new Set(ids)) {
-    const next = freshId(html + markup, id.replace(/-[0-9a-f]{4}$/, ''));
-    markup = markup.replace(/(\s[\w:@.-]+=")([^"]*)"/g, (all, pre, val) => pre + val.split(/(\s+)/).map(t => t === id ? next : t === '#' + id ? '#' + next : t).join('') + '"');
+  const tags = allElements(parseHTML(markup)).filter(n => !n.implied).map(n => ({ at: n.tagStart, t: scanTag(markup.slice(n.tagStart, n.openEnd + 1)) })).filter(x => x.t);
+  const next = new Map(); let taken = html + markup;
+  for (const { t } of tags) for (const a of t.attrs) if (a.lower === 'id' && a.value && !/\s/.test(a.value) && !next.has(a.value)) { const id = freshId(taken, a.value.replace(/-[0-9a-f]{4}$/, '')); next.set(a.value, id); taken += id; }
+  if (!next.size) return markup;
+  const swap = (v) => next.has(v) ? next.get(v) : v, edits = [];
+  for (const { at, t } of tags) for (const a of t.attrs) {
+    if (a.value == null) continue;
+    const base = a.lower.split('.')[0];
+    const v = base === 'id' || ID_ONE.has(base) ? swap(a.value)
+      : ID_LIST.has(base) ? a.value.split(/(\s+)/).map(swap).join('')
+      : ID_HASH.has(base) && a.value[0] === '#' ? '#' + swap(a.value.slice(1)) : a.value;
+    if (v !== a.value) { const end = at + a.end - (/["']/.test(markup[at + a.end - 1]) ? 1 : 0); edits.push([end - a.value.length, end, v]); }
   }
+  for (const [from, to, v] of edits.reverse()) markup = markup.slice(0, from) + v + markup.slice(to);
   return markup;
 }
 // Text blocks a list can start in; in the second set (flow content) it goes inside, elsewhere the block splits around it.
@@ -3287,7 +3363,7 @@ function groupEdit(p, manifest) {
   }
   for (const h of hits) {
     let html = texts.get(h.file); const n = nodeIn(html, String(h.i)), open = openOf(html, n);
-    if (op === 'delete' || op === 'cut') html = removeNode(html, n);
+    if (op === 'delete' || op === 'cut') html = removeNode(html, n, op === 'delete');
     else if (op === 'duplicate') { const at = lineOf(html, n); html = insertAfter(html, n, freshIds(strip(html.slice(n.tagStart, n.closeEnd)), strip(html)), at.indent); }
     else if (op === 'lock') { const next = setAttr(open, 'data-locked', p.locked ? '' : null).replace(/ data-locked=""/, ' data-locked'); html = html.slice(0, n.tagStart) + next + html.slice(n.openEnd + 1); }
     else if (op === 'classes') {
@@ -3536,7 +3612,7 @@ function structureEdit(p, manifest) {
     if (p.op === 'move') {
       if (t.tagStart >= n.tagStart && t.closeEnd <= n.closeEnd) return { status: 'error', reason: 'It can\'t go inside itself.' };
       const why = placeRefusal(where === 'inside' ? t : t.parent, n.name); if (why) return { status: 'error', reason: why };
-      const ins = placement(html, t, where, markup, at.indent), out = ins && moveText(html, removal(html, n), ins);
+      const ins = placement(html, t, where, html.slice(titleStart(html, n), n.closeEnd), at.indent, markup), out = ins && moveText(html, removal(html, n), ins);
       if (out == null) return { status: 'error', reason: 'It can\'t go there.' };
       if (out === html) return { status: 'noop', file: rel };
       return write(new Map([[file, out]]));
@@ -3592,7 +3668,7 @@ function structureEdit(p, manifest) {
     if (p.op === 'copy') return { status: 'ok', clip, markup };
     return done(new Map([[file, removeNode(html, n)]]), { clip, markup });
   }
-  if (p.op === 'delete') return done(new Map([[file, removeNode(html, n)]]));
+  if (p.op === 'delete') return done(new Map([[file, removeNode(html, n, true)]]));
   if ((p.op === 'duplicate' || p.op === 'paste') && n.parent && n.parent.name === 'template') return { status: 'error', reason: 'That shows only when something on the page is true, so a second one wouldn\'t show. Ask your AI to add it.' };
   if (p.op === 'paste') { const tops = parseHTML(clips.get(p.clip).markup).children.filter(k => !k.implied); for (const k of tops.length ? tops : [{ name: '' }]) { const why = placeRefusal(n.parent, k.name); if (why) return { status: 'error', reason: why }; } }
   if (p.op === 'duplicate') { const m = freshIds(markup, html); return done(new Map([[file, insertAfter(html, n, m, at.indent)]]), { markup: m }); }
@@ -3704,8 +3780,8 @@ function structureEdit(p, manifest) {
   if (p.op === 'up' || p.op === 'down') {
     const sibs = n.parent.children.filter(k => !k.implied), i = sibs.indexOf(n), o = sibs[p.op === 'up' ? i - 1 : i + 1];
     if (!o) return { status: 'error', reason: p.op === 'up' ? 'It\'s already first.' : 'It\'s already last.' };
-    const [a, b] = p.op === 'up' ? [o, n] : [n, o];
-    return done(new Map([[file, html.slice(0, a.tagStart) + html.slice(b.tagStart, b.closeEnd) + html.slice(a.closeEnd, b.tagStart) + html.slice(a.tagStart, a.closeEnd) + html.slice(b.closeEnd)]]), { sib: o.name });
+    const [a, b] = p.op === 'up' ? [o, n] : [n, o], as = titleStart(html, a), bs = titleStart(html, b);
+    return done(new Map([[file, html.slice(0, as) + html.slice(bs, b.closeEnd) + html.slice(a.closeEnd, bs) + html.slice(as, a.closeEnd) + html.slice(b.closeEnd)]]), { sib: o.name });
   }
   if (p.op === 'component') {
     const name = String(p.name || '').trim().toLowerCase();
@@ -3739,6 +3815,9 @@ function saveUpload(name, folder, data, manifest) {
   if (folderRefusal(folder)) return { status: 'error', reason: 'That folder name can\'t be used.' };
   const dir = join(root, folder);
   if (inRenderOutput(dir, manifest)) return { status: 'error', reason: 'That folder is generated by the render, so files there would be lost.' };
+  let probe = dir; while (!existsSync(probe)) probe = dirname(probe);
+  const preal = relative(realRoot(), realpathSync.native(probe));
+  if ((preal && outside(preal)) || hiddenSegment(preal)) return { status: 'error', reason: 'That folder resolves outside the project.' };
   makeDir(dir);
   const rdir = relative(realRoot(), realpathSync.native(dir));
   if (outside(rdir) || hiddenSegment(rdir)) return { status: 'error', reason: 'That folder resolves outside the project.' };
@@ -3905,7 +3984,7 @@ function themeValueRefusal(v) {
       if (u.startsWith('data:') && !u.startsWith('data:image/')) return 'data URL';
       i = j; continue;
     }
-    if (ch === ';' || ch === '{' || ch === '}') return `contains ${ch}`;
+    if (ch === ';' || ch === '{' || ch === '}' || ch === '\\') return `contains ${ch}`;
     if (s.startsWith('/*', i) || s.startsWith('<!--', i) || s.startsWith('</', i)) return 'contains a comment or markup';
     if (ch === '(' || ch === '[') stack.push(ch);
     else if (ch === ')' || ch === ']') { if (stack.pop() !== (ch === ')' ? '(' : '[')) return 'unbalanced brackets'; }
@@ -4001,6 +4080,7 @@ function themeBlocks(css) {
       const b = stack.pop(); from = i + 1;
       if (!b || /^@/.test(b.sel)) continue;
       const outer = stack.map(x => x.sel).join(' '), sel = b.sel.split(',').map(x => x.trim());
+      if (stack.some(x => /^@(media|supports|container)\b/.test(x.sel) && !/prefers-color-scheme/.test(x.sel))) continue;
       const dark = /prefers-color-scheme\s*:\s*dark/.test(outer) || sel.some(x => /^(html|:root)?(\.dark|\[data-theme=["']?dark["']?\])$/.test(x));
       const light = !dark && sel.some(x => /^(:root|html|:host)$/.test(x));
       if (!dark && !light) continue;
@@ -4098,7 +4178,7 @@ async function installFontNow(p, manifest) {
     writeFileSync(tmp, data); renameSync(tmp, file);
   }
   // The theme as it is now (it may have changed during the downloads), without this family's old rules.
-  const now = readFileSync(t.file, 'utf8').replace(faceOf(meta.f), '');
+  const now = readFileSync(t.file, 'utf8').replace(faceOf(meta.f), (rule) => /font-style:\s*(italic|oblique)/.test(rule) ? rule : '');
   const nl = /\r\n/.test(now) ? '\r\n' : '\n';
   commitFiles(new Map([[t.file, now.replace(/\s*$/, '') + nl + nl + rules.join(nl + nl).replace(/\n/g, nl) + nl]]));
   console.log(`[mnfst-run] font ${meta.f} added to ${relKey(relative(root, dir))}`);
@@ -4363,8 +4443,8 @@ function themeSet(p) {
   }
   const why = themeValueRefusal(p.value); if (why) return { status: 'error', reason: `That value can't be used (${why}).` };
   const value = String(p.value).trim();
-  let out = null, from = null;
-  for (const b of blocks) { const d = b.decls.find(x => x.name === p.name); if (d) { from = d.value; out = css.slice(0, d.start) + ' ' + value + css.slice(d.end); break; } }
+  let out = null, from = null, differs = false;
+  for (const b of blocks.slice().reverse()) { const d = b.decls.find(x => x.name === p.name); if (d) { from = d.value; differs = differs || d.value !== value; out = (out ?? css).slice(0, d.start) + ' ' + value + (out ?? css).slice(d.end); } }
   if (out == null) {
     const b = blocks[0];
     if (!b && p.scope === 'dark') {
@@ -4380,7 +4460,7 @@ function themeSet(p) {
     out = css.slice(0, at) + sep + '\n    ' + p.name + ': ' + value + ';' + css.slice(at);
   }
   if (p.dry) return { status: 'ok', out };
-  if (from === value) return { status: 'noop', file: t.rel };
+  if (from === value && !differs) return { status: 'noop', file: t.rel };
   commitFiles(new Map([[t.file, out]]));
   return { status: 'written', file: t.rel, from };
 }
