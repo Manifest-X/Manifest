@@ -14,7 +14,7 @@ import { join, dirname, relative, sep } from 'node:path';
 
 const DEFAULT_MCP = 'https://mcp.manifestx.dev/mcp';
 // The mnfst-render a publish downloads when the project has none of its own.
-export const RENDER_VERSION = '0.5.77';
+export const RENDER_VERSION = '0.5.78';
 // An mnfst-render installed in the project or a folder above it (as npx finds it).
 export function hasOwnRender(root) {
   const bins = process.platform === 'win32' ? ['mnfst-render.cmd', 'mnfst-render.exe', 'mnfst-render.ps1'] : ['mnfst-render'];
