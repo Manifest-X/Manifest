@@ -2094,8 +2094,9 @@ function writeTextEdit(p, manifest) {
   }
   const rel = relKey(relative(root, m.file));
   if (out === m.html) return { status: 'noop', file: rel };
+  const snap = snapshot(new Map([[m.file, out]]));
   commitFiles(new Map([[m.file, out]]));
-  return { status: 'written', file: rel, line: lineAt(m.html, m.runs[first].start), component: componentName(rel, manifest), hash: createHash('sha1').update(out).digest('hex') };
+  return { status: 'written', file: rel, snap, line: lineAt(m.html, m.runs[first].start), component: componentName(rel, manifest), hash: createHash('sha1').update(out).digest('hex') };
 }
 // Fallback for text rendered from markdown, data or translation files: each changed text node
 // is found by its exact text across the project's text files, in that file type's escaping,
@@ -2145,9 +2146,10 @@ function writeTextSearch(p, manifest) {
     edits.set(h.file, h.text.slice(0, h.index) + h.to + h.text.slice(h.index + h.len));
   }
   if (!edits.size) return { status: 'noop' };
+  const snap = snapshot(edits);
   commitFiles(edits);
   const rel = relKey(relative(root, firstHit.file));
-  return { status: 'written', file: rel, files: [...edits.keys()].map(f => relKey(relative(root, f))), line: lineAt(firstHit.text, firstHit.index), component: componentName(rel, manifest), hash: createHash('sha1').update(edits.get(firstHit.file)).digest('hex') };
+  return { status: 'written', file: rel, snap, files: [...edits.keys()].map(f => relKey(relative(root, f))), line: lineAt(firstHit.text, firstHit.index), component: componentName(rel, manifest), hash: createHash('sha1').update(edits.get(firstHit.file)).digest('hex') };
 }
 // Where the clicked text would save, before anything is typed: its files, or why it can't.
 function locateText(p, manifest) {
@@ -2301,9 +2303,10 @@ function writeAttrSearch(p, manifest) {
     edits.set(h.file, h.text.slice(0, h.index) + h.to + h.text.slice(h.index + h.len));
   }
   if (!edits.size) return { status: 'noop' };
+  const snap = snapshot(edits);
   commitFiles(edits);
   const rel = relKey(relative(root, first.file));
-  return { status: 'written', file: rel, files: [...edits.keys()].map(f => relKey(relative(root, f))), line: lineAt(first.text, first.index), component: componentName(rel, manifest) };
+  return { status: 'written', file: rel, snap, files: [...edits.keys()].map(f => relKey(relative(root, f))), line: lineAt(first.text, first.index), component: componentName(rel, manifest) };
 }
 function writeAttrEdit(p, manifest) {
   const bad = malformedAttr(p, true); if (bad) return { status: 'error', reason: bad };
@@ -2328,8 +2331,9 @@ function writeAttrEdit(p, manifest) {
   const rel = relKey(relative(root, m.file));
   if (open === m.open) return { status: 'noop', file: rel };
   const out = m.html.slice(0, m.n.tagStart) + open + m.html.slice(m.n.openEnd + 1);
+  const snap = snapshot(new Map([[m.file, out]]));
   commitFiles(new Map([[m.file, out]]));
-  return { status: 'written', file: rel, line: lineAt(m.html, m.n.tagStart), component: componentName(rel, manifest) };
+  return { status: 'written', file: rel, snap, line: lineAt(m.html, m.n.tagStart), component: componentName(rel, manifest) };
 }
 // Every copy: what the copy's own tag carries changes there; the rest changes on the component's top element.
 function writeEveryCopy(p, manifest, found) {
@@ -2812,13 +2816,22 @@ function pagesEdit(p, manifest) {
   }
   return { status: 'error', reason: 'malformed edit' };
 }
+// What each written file holds now, for the page to tell its own write from another's.
+function writtenHashes(out) {
+  const hashes = {};
+  for (const rel of [out.file, out.created, out.also, ...(out.files || [])]) {
+    if (typeof rel !== 'string' || !rel || outside(rel)) continue;
+    try { hashes[relKey(rel)] = fileHash(join(root, rel)); } catch { hashes[relKey(rel)] = null; }
+  }
+  return hashes;
+}
 function restoreSnap(p) {
   const entry = p && snaps.get(p.id);
-  if (!entry) return { status: 'error', reason: 'This change can\'t be undone any more (the dev server restarted).' };
+  if (!entry) return { status: 'error', gone: true, reason: 'This change can\'t be undone any more (the dev server restarted).' };
   const files = new Map();
   for (const e of entry) {
     const now = existsSync(e.file) ? readFileSync(e.file, 'utf8') : null;
-    if (now !== (p.back ? e.after : e.before)) return { status: 'error', reason: `${relKey(relative(root, e.file))} changed since, so this can't be undone here.` };
+    if (now !== (p.back ? e.after : e.before)) return { status: 'error', gone: true, reason: `${relKey(relative(root, e.file))} changed since, so this can't be undone here.` };
     files.set(e.file, p.back ? e.before : e.after);
   }
   writeAll(files);
@@ -4719,6 +4732,7 @@ const server = createServer((req, res) => {
         else out = writeTextEdit(body, manifest);
       } catch (e) { out = { status: 'error', reason: String(e && e.message || e) }; }
       if (out.status === 'written') console.log(`[mnfst-run] edit saved to ${out.file}`);
+      if (out.status === 'written') out.hashes = writtenHashes(out);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(out));
     });

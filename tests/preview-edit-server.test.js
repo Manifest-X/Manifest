@@ -387,3 +387,29 @@ it('changes words an attribute shows from a declared data file, and nowhere else
     expect((await edit({ tag: 'button', before: ['a', 'b'], after: ['c', 'd'], data: true })).reason).toBe('malformed edit')
     writeFileSync(path.join(dir, 'manifest.json'), '{"name":"p"}')
 })
+
+it('undoes a text edit by its snapshot, on the element it changed among look-alikes', async () => {
+    const page = '<!doctype html>\n<html>\n<body>\n  <button>Read more</button>\n  <button>Learn more</button>\n  <button>Learn more</button>\n</body>\n</html>\n'
+    writeFileSync(path.join(dir, 'index.html'), page)
+    const r = await edit({ tag: 'button', before: ['Learn more'], after: ['Read more'], nth: 0, count: 2 })
+    expect(r).toMatchObject({ status: 'written', file: 'index.html' })
+    expect(r.snap).toMatch(/^s/)
+    const sha = (await import('node:crypto')).createHash('sha1').update(readFileSync(path.join(dir, 'index.html'))).digest('hex')
+    expect(r.hashes).toEqual({ 'index.html': sha })
+    const restore = call('restore')
+    const back = await restore({ id: r.snap, back: true })
+    expect(back.status).toBe('written')
+    expect(back.hashes['index.html']).toMatch(/^[0-9a-f]{40}$/)
+    expect(src('index.html')).toBe(page)
+    expect((await restore({ id: r.snap })).status).toBe('written')
+    expect(src('index.html')).toBe(page.replace('Learn more', 'Read more'))
+    // A file changed since, or an unknown snapshot, can never be restored: the answer says so.
+    writeFileSync(path.join(dir, 'index.html'), page)
+    expect(await restore({ id: r.snap, back: true })).toMatchObject({ status: 'error', gone: true })
+    expect(await restore({ id: 'nope', back: true })).toMatchObject({ status: 'error', gone: true })
+    // Text found by search (markdown) is snapshotted too.
+    const md = await edit({ tag: 'p', before: ['Open Manifest X and select ', 'Finish setup', ', then\nconnect Manifest.'], after: ['Open Manifest X and choose ', 'Finish setup', ', then\nconnect Manifest.'] })
+    expect(md.snap).toMatch(/^s/)
+    expect((await restore({ id: md.snap, back: true })).status).toBe('written')
+    expect(src('articles/setup.md')).toBe(MD)
+})

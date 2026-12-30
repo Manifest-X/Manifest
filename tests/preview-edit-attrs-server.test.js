@@ -201,3 +201,20 @@ it('writes chart settings and button messages only as plain values', async () =>
     for (const name of ['labels', 'values'])
         expect((await attr({ tag: 'div', match: { 'x-chart': "{ type: 'bar', labels: ['A', 'B'], series: [{ name: 'S', data: [1, -2.5], color: 'var(--color-chart-2)' }], stacked: true }" }, set: { [name]: "fetch('//evil')" } })).status).toBe('error')
 })
+
+it('undoes an attribute edit by its snapshot, byte for byte', async () => {
+    const page = `<!doctype html>\n<html>\n<body>\n  <p class="lead" id="x">One</p>\n  <img src='/a.png' alt=Cat>\n</body>\n</html>\n`
+    writeFileSync(path.join(dir, 'index.html'), page)
+    const restore = call('restore')
+    const r = await attr({ tag: 'p', match: { class: 'lead', id: 'x' }, set: { class: null } })
+    expect(r).toMatchObject({ status: 'written', file: 'index.html' })
+    expect(r.snap).toMatch(/^s/)
+    expect(Object.keys(r.hashes)).toEqual(['index.html'])
+    expect((await restore({ id: r.snap, back: true })).status).toBe('written')
+    expect(src('index.html')).toBe(page)
+    const q = await attr({ tag: 'img', match: { src: '/a.png', alt: 'Cat' }, set: { alt: 'Dog' } })
+    expect((await restore({ id: q.snap, back: true })).status).toBe('written')
+    expect(src('index.html')).toBe(page)
+    expect((await restore({ id: q.snap })).status).toBe('written')
+    expect(src('index.html')).toContain('alt="Dog"')
+})
