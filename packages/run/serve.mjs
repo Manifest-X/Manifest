@@ -453,28 +453,28 @@ function usageState() {
   if (!u || typeof u !== 'object' || Array.isArray(u)) u = {};
   if (u.share === false) return { share: false, days: {} };
   if (!u.days || typeof u.days !== 'object' || Array.isArray(u.days)) u.days = {};
-  return { share: true, days: u.days, tried: u.tried };
+  return { share: true, install: /^[0-9a-f]{32}$/.test(u.install || '') ? u.install : null, days: u.days, tried: u.tried };
 }
 function usageShare() { return USAGE_OFF ? 'off' : usageState().share; }
 function usageWrite(u) {
   try {
     mkdirSync(dirname(USAGE_FILE), { recursive: true });
     const tmp = USAGE_FILE + '.' + process.pid + '.tmp';
-    writeFileSync(tmp, JSON.stringify(u.share === false ? { share: false } : { days: u.days, ...(u.tried ? { tried: u.tried } : {}) }), { mode: 0o600 });
+    writeFileSync(tmp, JSON.stringify(u.share === false ? { share: false } : { install: u.install, days: u.days, ...(u.tried ? { tried: u.tried } : {}) }), { mode: 0o600 });
     renameSync(tmp, USAGE_FILE);
   } catch { }
 }
 function usageEdit(p) {
   if (USAGE_OFF || !p || typeof p !== 'object') return { status: 'ok', share: usageShare() };
-  if (typeof p.share === 'boolean') { usageWrite({ share: p.share, days: {} }); return { status: 'ok', share: p.share }; }
+  if (typeof p.share === 'boolean') { if (p.share !== usageState().share) usageWrite({ share: p.share, install: null, days: {} }); return { status: 'ok', share: p.share }; }
   const u = usageState();
   if (!u.share) return { status: 'ok', share: false };
   const acts = p.actions && typeof p.actions === 'object' ? Object.entries(p.actions).slice(0, 200).filter(([k, v]) => USAGE_ACT.test(k) && Number.isInteger(v) && v > 0) : [];
   const mins = Number.isInteger(p.minutes) && p.minutes > 0 ? Math.min(p.minutes, 60) : 0;
   if (!acts.length && !mins && p.session !== true) return { status: 'ok', share: true };
-  // Each day has its own random id, so no day can be linked to another.
-  const d = u.days[usageDay()] || (u.days[usageDay()] = { id: randomBytes(16).toString('hex'), minutes: 0, sessions: 0, actions: {} });
-  if (!/^[0-9a-f]{32}$/.test(d.id || '')) d.id = randomBytes(16).toString('hex');
+  // A random id made on this computer, never tied to an account; turning stats off forgets it.
+  if (!u.install) u.install = randomBytes(16).toString('hex');
+  const d = u.days[usageDay()] || (u.days[usageDay()] = { minutes: 0, sessions: 0, actions: {} });
   d.version = RUN_VERSION; d.os = USAGE_OS; d.launcher = USAGE_LAUNCHER;
   if (typeof p.lang === 'string' && USAGE_LANG.test(p.lang)) d.lang = p.lang.slice(0, 8);
   if (USAGE_BROWSERS.includes(p.browser)) d.browser = p.browser;
@@ -488,16 +488,16 @@ function usageEdit(p) {
 // The oldest finished day goes up, one per call, so days go one at a time with use between them; a failed send waits six hours; days older than 29 are dropped.
 function usageSend() {
   const u = usageState(), today = usageDay();
-  if (USAGE_OFF || !u.share || usageSending) return;
+  if (USAGE_OFF || !u.share || usageSending || !u.install) return;
   const cutoff = new Date(Date.now() - 29 * 864e5).toISOString().slice(0, 10);
   let pruned = false;
-  for (const k of Object.keys(u.days)) if (!/^\d{4}-\d\d-\d\d$/.test(k) || k < cutoff || !/^[0-9a-f]{32}$/.test((u.days[k] || {}).id || '')) { delete u.days[k]; pruned = true; }
+  for (const k of Object.keys(u.days)) if (!/^\d{4}-\d\d-\d\d$/.test(k) || k < cutoff || !u.days[k] || typeof u.days[k] !== 'object') { delete u.days[k]; pruned = true; }
   if (pruned) usageWrite(u);
   if (u.tried && Date.now() - u.tried < 6 * 3600e3) return;
   const day = Object.keys(u.days).filter(k => k < today).sort()[0];
   if (!day) return;
   const d = u.days[day], top = Object.entries(d.actions || {}).sort((a, b) => b[1] - a[1]).slice(0, 200);
-  const body = { install: d.id, days: [{ day, version: d.version || RUN_VERSION, lang: d.lang || 'en', os: d.os || USAGE_OS, browser: d.browser || 'other', launcher: d.launcher || USAGE_LAUNCHER, minutes: Math.min(1440, d.minutes | 0), sessions: Math.min(500, d.sessions | 0), actions: Object.fromEntries(top) }] };
+  const body = { install: u.install, days: [{ day, version: d.version || RUN_VERSION, lang: d.lang || 'en', os: d.os || USAGE_OS, browser: d.browser || 'other', launcher: d.launcher || USAGE_LAUNCHER, minutes: Math.min(1440, d.minutes | 0), sessions: Math.min(500, d.sessions | 0), actions: Object.fromEntries(top) }] };
   usageSending = true;
   const settle = (sent) => { const now = usageState(); if (now.share) { if (sent) { delete now.days[day]; delete now.tried; } else now.tried = Date.now(); usageWrite(now); } usageSending = false; };
   fetch(USAGE_API + '/v1/editor/usage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'mnfst-run/' + RUN_VERSION }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) })

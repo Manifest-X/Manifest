@@ -46,41 +46,48 @@ beforeAll(async () => {
 }, 15000)
 afterAll(() => { for (const s of servers) try { s.kill() } catch { } api.close(); for (const d of [dir, cfg]) try { rmSync(d, { recursive: true, force: true }) } catch { } })
 
-it('counts on unless turned off, sends finished days with a fresh id each, and forgets on no', async () => {
+it('counts on unless turned off, sends finished days under one random id, and forgets it on no', async () => {
     const { proc, call } = await start({})
     expect((await call('project', {})).usage).toBe(true)
     await call('usage', { lang: 'fr', browser: 'chrome', minutes: 4, session: true, actions: { 'edit.text': 2, 'BAD NAME': 1, 'edit.styles': 1 } })
     await call('usage', { minutes: 2, actions: { 'edit.text': 1 } })
     const saved = JSON.parse(readFileSync(file(), 'utf8')), today = new Date().toISOString().slice(0, 10)
-    expect(saved.install).toBeUndefined()
+    expect(saved.install).toMatch(/^[0-9a-f]{32}$/)
     expect(saved.days[today]).toMatchObject({ lang: 'fr', browser: 'chrome', minutes: 6, sessions: 1, actions: { 'edit.text': 3, 'edit.styles': 1 } })
-    expect(saved.days[today].id).toMatch(/^[0-9a-f]{32}$/)
     expect(got).toEqual([])
     proc.kill()
 
-    // Finished days go up one per use, oldest first, each under its own id, and are then dropped here.
+    // Finished days go up one per use, oldest first, under the same id, and are then dropped here.
     const day = (n) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10)
-    saved.days[day(1)] = { id: 'a'.repeat(32), version: '1.0.0', lang: 'fr', os: 'mac', browser: 'chrome', launcher: 'terminal', minutes: 9, sessions: 2, actions: { 'edit.text': 5 } }
-    saved.days[day(2)] = { id: 'b'.repeat(32), version: '1.0.0', lang: 'fr', os: 'mac', browser: 'chrome', launcher: 'terminal', minutes: 1, sessions: 1, actions: {} }
+    saved.install = 'a'.repeat(32)
+    saved.days[day(1)] = { version: '1.0.0', lang: 'fr', os: 'mac', browser: 'chrome', launcher: 'terminal', minutes: 9, sessions: 2, actions: { 'edit.text': 5 } }
+    saved.days[day(2)] = { version: '1.0.0', lang: 'fr', os: 'mac', browser: 'chrome', launcher: 'terminal', minutes: 1, sessions: 1, actions: {} }
     writeFileSync(file(), JSON.stringify(saved))
     const second = await start({})
     await second.call('usage', { actions: { 'edit.undo': 1 } })
     await wait(800)
-    expect(got.map(g => [g.url, g.body.install, g.body.days.map(d => d.day)])).toEqual([['/v1/editor/usage', 'b'.repeat(32), [day(2)]]])
+    expect(got.map(g => [g.url, g.body.install, g.body.days.map(d => d.day)])).toEqual([['/v1/editor/usage', 'a'.repeat(32), [day(2)]]])
     await second.call('usage', { actions: { 'edit.undo': 1 } })
     await wait(800)
-    expect(got.map(g => [g.url, g.body.install, g.body.days.map(d => d.day)])).toEqual([['/v1/editor/usage', 'b'.repeat(32), [day(2)]], ['/v1/editor/usage', 'a'.repeat(32), [day(1)]]])
+    expect(got.map(g => [g.url, g.body.install, g.body.days.map(d => d.day)])).toEqual([['/v1/editor/usage', 'a'.repeat(32), [day(2)]], ['/v1/editor/usage', 'a'.repeat(32), [day(1)]]])
     expect(got[1].body.days[0]).toEqual({ day: day(1), version: '1.0.0', lang: 'fr', os: 'mac', browser: 'chrome', launcher: 'terminal', minutes: 9, sessions: 2, actions: { 'edit.text': 5 } })
     const after = JSON.parse(readFileSync(file(), 'utf8'))
     expect(Object.keys(after.days)).toEqual([today])
+    expect(after.install).toBe('a'.repeat(32))
 
-    // Turning it off forgets the counts.
+    // Turning it off forgets the counts and the id; back on starts a new one.
     await second.call('usage', { share: false })
     expect(JSON.parse(readFileSync(file(), 'utf8'))).toEqual({ share: false })
     expect((await second.call('usage', { minutes: 3, actions: { 'edit.text': 1 } })).share).toBe(false)
     expect(JSON.parse(readFileSync(file(), 'utf8'))).toEqual({ share: false })
     await second.call('usage', { share: true })
     expect((await second.call('project', {})).usage).toBe(true)
+    await second.call('usage', { minutes: 1 })
+    const fresh = JSON.parse(readFileSync(file(), 'utf8')).install
+    expect(fresh).toMatch(/^[0-9a-f]{32}$/); expect(fresh).not.toBe('a'.repeat(32))
+    // A stale tab turning it on again keeps the id.
+    await second.call('usage', { share: true })
+    expect(JSON.parse(readFileSync(file(), 'utf8')).install).toBe(fresh)
     second.proc.kill(); got = []
 }, 30000)
 
