@@ -135,3 +135,100 @@ it('tells sections with the same classes apart by the words they write, even whe
     expect((await structure({ op: 'delete', ...home, before: ['Something else entirely'] })).status).toBe('error')
     expect(src('index.html')).toBe(before)
 })
+
+it('moves and deletes an element with the title comment above it, and leaves a group\'s comment', async () => {
+    const html = page('  <!-- Hero -->\n  <section id="hero"><h1>Hero</h1></section>\n\n  <!-- Pricing -->\n  <section id="pricing"><h2>Pricing</h2></section>\n\n  <!-- Links -->\n  <a href="/a">A</a>\n  <a href="/b">B</a>')
+    put({ 'index.html': html })
+    const pricing = { tag: 'section', match: { id: 'pricing' }, before: ['Pricing'] }, hero = { tag: 'section', match: { id: 'hero' }, before: ['Hero'] }
+    let r = await structure({ op: 'up', ...pricing })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('  <!-- Pricing -->\n  <section id="pricing"><h2>Pricing</h2></section>\n\n  <!-- Hero -->\n  <section id="hero"><h1>Hero</h1></section>\n\n  <!-- Links -->')
+    await restore({ id: r.undo, back: true })
+    r = await structure({ op: 'move', ...hero, where: 'after', target: { page: '/', ...pricing } })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<body>\n\n  <!-- Pricing -->\n  <section id="pricing"><h2>Pricing</h2></section>\n  <!-- Hero -->\n  <section id="hero"><h1>Hero</h1></section>\n\n  <!-- Links -->')
+    await restore({ id: r.undo, back: true })
+    r = await structure({ op: 'delete', ...pricing })
+    expect(src('index.html')).toBe(html.replace('  <!-- Pricing -->\n  <section id="pricing"><h2>Pricing</h2></section>\n', ''))
+    await restore({ id: r.undo, back: true })
+    r = await structure({ op: 'down', tag: 'a', match: { href: '/a' }, before: ['A'] })
+    expect(src('index.html')).toContain('  <!-- Links -->\n  <a href="/b">B</a>\n  <a href="/a">A</a>')
+})
+
+it('keeps a file\'s CRLF line endings in what it adds', async () => {
+    put({ 'index.html': page('  <section>\n    <p class="lead">One</p>\n  </section>').replace(/\n/g, '\r\n') })
+    expect((await structure({ op: 'duplicate', tag: 'p', match: { class: 'lead' }, before: ['One'] })).status).toBe('written')
+    expect(src('index.html')).toContain('<p class="lead">One</p>\r\n    <p class="lead">One</p>\r\n  </section>')
+    expect((await structure({ op: 'insert', where: 'inside', element: 'h2', tag: 'section', match: {}, before: ['One', 'One'] })).status).toBe('written')
+    expect(src('index.html')).not.toMatch(/[^\r]\n/)
+})
+
+it('refuses an upload folder behind a link out of the project before making anything there', async () => {
+    const out = mkdtempSync(path.join(tmpdir(), 'mnfst-preview-outside-'))
+    try {
+        symlinkSync(out, path.join(dir, 'link'))
+        const r = await fetch(`http://localhost:${port}/__edit/upload`, { method: 'POST', body: Buffer.from([1, 2]), headers: { Origin: `http://localhost:${port}`, 'X-Manifest-Edit': token, 'X-File-Name': 'a.png', 'X-Folder': encodeURIComponent('link/made/deep') } }).then(r => r.json())
+        expect(r.status).toBe('error')
+        expect(existsSync(path.join(out, 'made'))).toBe(false)
+    } finally { rmSync(path.join(dir, 'link'), { force: true }); rmSync(out, { recursive: true, force: true }) }
+})
+
+const LINKED = '<!doctype html>\n<html><head><link rel="stylesheet" href="/manifest.theme.css"></head><body><p>Hi</p></body></html>\n'
+
+it('refuses a theme value with a stray backslash, and writes a dark value to every dark block', async () => {
+    const css = ':root {\n    --color-brand: blue;\n    --color-accent: red;\n}\n\n@media (min-width: 900px) {\n    :root {\n        --color-brand: green;\n    }\n}\n\n@media (prefers-color-scheme: dark) {\n    :root {\n        --color-brand: #111;\n    }\n}\n\n.dark {\n    --color-brand: #eee;\n}\n'
+    put({ 'index.html': LINKED, 'manifest.theme.css': css })
+    const theme = call('theme')
+    expect((await theme({ op: 'set', name: '--color-brand', scope: 'light', value: 'blue\\' })).status).toBe('error')
+    expect(src('manifest.theme.css')).toBe(css)
+    expect((await theme({})).vars.find(v => v.name === '--color-brand')).toMatchObject({ light: 'blue' })
+    expect(await theme({ op: 'set', name: '--color-brand', scope: 'dark', value: '#abc' })).toMatchObject({ status: 'written', from: '#111' })
+    expect(src('manifest.theme.css')).toBe(css.replace('#111', '#abc').replace('#eee', '#abc'))
+    expect((await theme({ op: 'set', name: '--color-brand', scope: 'light', value: 'navy' })).status).toBe('written')
+    expect(src('manifest.theme.css')).toContain(':root {\n    --color-brand: navy;')
+    expect(src('manifest.theme.css')).toContain('--color-brand: green;')
+})
+
+it('takes back the hookup a copy\'s edit added to the component when that edit is undone, and redoes it', async () => {
+    const CARD = '<article class="p-4">\n  <h3>Title</h3>\n</article>\n', PAGE = page('  <x-card></x-card>\n  <x-card></x-card>')
+    put({ 'manifest.json': '{"name":"p","components":["components/card.html"]}', 'index.html': PAGE, 'components/card.html': CARD })
+    const copy = call('copy'), second = { instance: { name: 'card', nth: 1, count: 2 } }
+    const r = await copy({ ...second, op: 'set', kind: 'text', tag: 'h3', tnth: 0, tcount: 1, value: 'Second' })
+    expect(r).toMatchObject({ status: 'written', prop: 'heading', from: null })
+    expect(src('components/card.html')).toContain(`<h3 x-text="$modify('heading')">Title</h3>`)
+    expect((await copy({ ...second, op: 'prop', prop: 'heading', value: null })).status).toBe('written')
+    expect(src('components/card.html')).toBe(CARD)
+    expect(src('index.html')).toBe(PAGE)
+    expect((await copy({ ...second, op: 'prop', prop: 'heading', value: 'Second' })).status).toBe('written')
+    expect(src('components/card.html')).toContain(`<h3 x-text="$modify('heading')">Title</h3>`)
+    expect(src('index.html')).toContain('<x-card heading="Second"></x-card>')
+    // Another copy still using it keeps the hookup.
+    await copy({ instance: { name: 'card', nth: 0, count: 2 }, op: 'set', kind: 'text', tag: 'h3', tnth: 0, tcount: 1, value: 'First' })
+    expect((await copy({ ...second, op: 'prop', prop: 'heading', value: null })).status).toBe('written')
+    expect(src('components/card.html')).toContain(`x-text="$modify('heading')"`)
+})
+
+it('keeps a theme\'s own italic faces when the same font is added from Google Fonts', async () => {
+    const at = mkdtempSync(path.join(tmpdir(), 'mnfst-preview-fonts-')), mock = path.join(at, 'mock.mjs'), proj = path.join(at, 'p')
+    const italic = '@font-face {\n    font-family: \'Inter\';\n    src: url(\'/assets/fonts/inter-italic.woff2\') format(\'woff2\');\n    font-style: italic;\n}'
+    const upright = '@font-face {\n    font-family: \'Inter\';\n    src: url(\'/assets/fonts/old.woff2\') format(\'woff2\');\n    font-weight: 400;\n}'
+    mkdirSync(path.join(proj, 'assets/fonts'), { recursive: true }); mkdirSync(path.join(at, 'tmp'))
+    writeFileSync(mock, `globalThis.fetch = async (u) => { u = String(u); const ok = (b) => new Response(b, { status: 200 });
+  if (u.includes('/metadata/fonts')) return ok(")]}'\\n" + JSON.stringify({ familyMetadataList: [{ family: 'Inter', category: 'Sans Serif', popularity: 1, fonts: { 400: {} } }] }));
+  if (u.includes('googleapis.com/css2')) return ok("/* latin */\\n@font-face {\\n  font-family: 'Inter';\\n  font-style: normal;\\n  font-weight: 400;\\n  src: url(https://fonts.gstatic.com/s/inter/v1/a.woff2) format('woff2');\\n}\\n");
+  if (u.includes('fonts.gstatic.com')) return ok(new Uint8Array([1, 2, 3]));
+  return new Response('', { status: 404 }); };\n`)
+    writeFileSync(path.join(proj, 'manifest.json'), '{"name":"p"}'); writeFileSync(path.join(proj, 'index.html'), LINKED)
+    writeFileSync(path.join(proj, 'manifest.theme.css'), ':root {\n    --font-sans: Inter, sans-serif;\n}\n\n' + upright + '\n\n' + italic + '\n')
+    const proc = spawn(process.execPath, ['--import', mock, SERVE, proj, '--no-open', '--no-idle-shutdown', '--port', String(49000 + Math.floor(Math.random() * 900)), '--edit'], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: path.join(at, 'tmp'), MANIFEST_TELEMETRY: '0', DO_NOT_TRACK: '1' } })
+    try {
+        const at2 = await new Promise((resolve, reject) => { let out = ''; const t = setTimeout(() => reject(new Error(out)), 10000); const scan = c => { out += c; const m = out.match(/running at http:\/\/localhost:(\d+)/); if (m) { clearTimeout(t); resolve(+m[1]) } }; proc.stdout.on('data', scan); proc.stderr.on('data', scan) })
+        const origin = `http://localhost:${at2}`, tok = (await fetch(`${origin}/`).then(r => r.text())).match(/data-token="([0-9a-f]+)"/)[1]
+        const r = await fetch(`${origin}/__edit/font`, { method: 'POST', headers: { Origin: origin, 'X-Manifest-Edit': tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ family: 'Inter' }) }).then(r => r.json())
+        expect(r).toMatchObject({ status: 'written', family: 'Inter' })
+        const css = readFileSync(path.join(proj, 'manifest.theme.css'), 'utf8')
+        expect(css).toContain(italic)
+        expect(css).not.toContain('old.woff2')
+        expect(css).toContain('inter.woff2')
+    } finally { proc.kill(); rmSync(at, { recursive: true, force: true }) }
+}, 20000)
