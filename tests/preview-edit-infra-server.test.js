@@ -328,6 +328,22 @@ it('moves the change count for a change made while its only tab was away', async
     expect(again.seq).toBe(first.seq + 1)
 }, 15000)
 
+it('moves the change count when another tab loaded the change first', async () => {
+    const at = project(), p = await unwatched(at)
+    writeFileSync(path.join(at, 'app.js'), '// one\n')
+    await fetch(`http://localhost:${p}/`); await fetch(`http://localhost:${p}/app.js`)
+    const first = await seqOf(p, 'back')
+    await pause(300); first.stop(); await pause(300)
+    appendFileSync(path.join(at, 'app.js'), '// two\n')
+    await pause(300)
+    await fetch(`http://localhost:${p}/`); await fetch(`http://localhost:${p}/app.js`)
+    const other = await seqOf(p, 'other')
+    await pause(300); other.stop(); await pause(300)
+    const again = await seqOf(p, 'back')
+    again.stop()
+    expect(again.seq).toBe(first.seq + 1)
+}, 15000)
+
 it('reports a deletion after the bar put the file back', async () => {
     const at = project(), png = path.join(at, 'assets/pic.png')
     writeFileSync(png, Buffer.from([1, 2, 3]))

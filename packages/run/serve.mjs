@@ -866,8 +866,10 @@ function noteServed(file, page) {
   if (outside(rel) || IGNORE.test(rel)) return;
   if (!clients.length) { if (page) fresh.clear(); fresh.add(rel); doubted.delete(rel); }
   else if (served.has(rel)) return;
+  const now = stampOf(rel);
+  if (served.has(rel) && served.get(rel) !== now) changeSeq++;
   if (!served.has(rel) && served.size >= 3000) { const old = served.keys().next().value; served.delete(old); fresh.delete(old); doubted.delete(old); }
-  served.set(rel, stampOf(rel));
+  served.set(rel, now);
 }
 // What the last report of a file is kept under.
 function toldKey(rel) {
@@ -3071,8 +3073,9 @@ function relink(texts, from, to) {
   const r = escapeReg(from), quoted = new RegExp('(["\'(])' + r + '(?=/?["\'#?)])', 'g'), out = new Map(); let count = 0;
   const line = new RegExp('^([ \\t]*(?:-[ \\t]*)?(?:[\\w-]+:[ \\t]*)?)' + r + '(?=/?[ \\t]*\\r?$)', 'gm'), put = (m, a) => { count++; return a + to; };
   for (const [f, t] of texts) {
-    let u = t.replace(quoted, put);
-    if (/\.csv$/i.test(f)) { for (const c of csvCells(u).reverse()) { const v = u.slice(c.s, c.e); if (c.row > 0 && u[c.s - 1] !== '"' && (v === from || v === from + '/')) { count++; u = u.slice(0, c.s) + to + u.slice(c.s + from.length); } } }
+    const csv = /\.csv$/i.test(f), head = csv ? (csvCells(t).find(c => c.row > 0) || { from: t.length }).from : 0;
+    let u = t.slice(0, head) + t.slice(head).replace(quoted, put);
+    if (csv) { for (const c of csvCells(u).reverse()) { const v = u.slice(c.s, c.e); if (c.row > 0 && u[c.s - 1] !== '"' && (v === from || v === from + '/')) { count++; u = u.slice(0, c.s) + to + u.slice(c.s + from.length); } } }
     else if (!/\.html?$/i.test(f)) u = u.replace(line, put);
     if (u !== t) out.set(f, u);
   }
