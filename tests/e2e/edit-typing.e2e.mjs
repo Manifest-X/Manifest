@@ -9,6 +9,7 @@
  */
 import { spawn } from 'child_process'
 import fs from 'fs'
+import http from 'http'
 import os from 'os'
 import path from 'path'
 import { fileURLToPath } from 'url'
@@ -72,6 +73,8 @@ const cleanup = async () => {
 }
 
 try {
+    // The watcher can report the files just written late; let that pass before the server starts.
+    await new Promise(r => setTimeout(r, 2500))
     const port = 46000 + Math.floor(Math.random() * 3000)
     server = spawn(process.execPath, [path.join(ROOT, 'packages/run/serve.mjs'), dir, '--edit', '--no-open', '--no-idle-shutdown', '--port', String(port)], { stdio: ['ignore', 'pipe', 'pipe'] })
     const origin = await new Promise((resolve, reject) => {
@@ -85,6 +88,13 @@ try {
     const errors = []
     page.on('pageerror', (e) => errors.push(String(e)))
     page.on('dialog', (d) => d.dismiss())
+    // The watcher's word on index.html can come seconds after a save on a busy machine.
+    let seen = 0
+    http.get(origin + '/__mnfst_sse__?tabId=watch', (res) => res.on('data', (c) => { if (/"type":"reload"/.test(c) && /index\.html/.test(c)) seen++ })).on('error', () => { })
+    const watched = async (from) => {
+        for (let i = 0; i < 100 && seen === from; i++) await new Promise(r => setTimeout(r, 100))
+        await new Promise(r => setTimeout(r, 800))
+    }
     const open = async () => {
         await page.goto(origin + '/', { waitUntil: 'load' })
         await page.waitForFunction(() => window.Alpine && Alpine.store('edit') && document.querySelector('#p1[contenteditable]') && document.querySelector('#rt[contenteditable]'), { timeout: 10000 })
@@ -178,12 +188,14 @@ try {
     check('Edit: redo puts the edit back', /<(strong|b)>text<\/(strong|b)>/.test(await page.$eval('#p2', el => el.innerHTML)) && (await text('#p2')) === 'Some bolder text', await page.$eval('#p2', el => el.innerHTML))
 
     // ---- Edit: save round trip ----
+    const told = seen
     const res = await page.evaluate(() => Alpine.store('edit').publish().then(r => r.results.map(x => x.status)))
     check('Edit: publish writes the region', JSON.stringify(res) === '["written"]', res)
     const src = source()
     check('Edit: the source holds the typed text', src.includes('<p id="p1">Primary paragraph more</p>'), src.slice(src.indexOf('<section'), src.indexOf('</section>')))
     check('Edit: the source holds the formatting', /<p id="p2">Some <strong>bolder<\/strong> <(strong|b)>text<\/(strong|b)><\/p>/.test(src), src.slice(src.indexOf('<section'), src.indexOf('</section>')))
     check('Edit: no editor attributes reach the source', !/contenteditable|data-edit-|data-rich-text/.test(src))
+    await watched(told)
     await open()
     check('Edit: a reload shows the saved text', await text('#p1') === 'Primary paragraph more' && await text('#p2') === 'Some bolder text')
     check('Edit: the reloaded page starts with an empty history', await page.evaluate(() => !Alpine.store('edit').canUndo))
