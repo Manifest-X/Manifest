@@ -1709,7 +1709,7 @@
     addEventListener('scroll', function () { showTip(null); }, true);
     layers = root.querySelector('.layers'); ltree = layers.querySelector('.ltree'); lpages = layers.querySelector('.lpages'); wireLayers(); sideTab(hubStart());
     root.addEventListener('input', function (e) { if (e.target.name === 'insq') { clearTimeout(insTimer); if (inserting) { inserting.enter = false; inserting.typing = true; } var q = e.target.value; insTimer = setTimeout(function () { fillIns(q); }, inserting && inserting.tab === 'icons' ? 250 : 100); return; } if (e.target.closest('.theme') || e.target.name === 'picker') themeInput(e); else popInput(e); });
-    root.addEventListener('change', function (e) { if (e.target.name === 'addimage') addImage(e.target.files[0]); else if (e.target.name === 'file') chooseFile(e.target.files[0]); else if (e.target.name === 'options' && popState) saveOptions(popState.el, e.target.value); else if (e.target.closest('.theme') || e.target.name === 'picker') themeChange(e); else if (popState && e.target.name === 'lbltext') { var lp = labelState(popState.el); setLabel(lp.pos, e.target.value.trim()); } else if (popState && e.target.name === 'tabsbar') setTabsBar(e.target.checked); else if (popState && /^cp:/.test(e.target.name)) setCpPanels(e.target.name.slice(3), e.target.checked); else if (popState && e.target.name === 'cpvalue') { var cv = e.target.value.trim(); if (cv && !(window.CSS && CSS.supports('color', cv))) { toast('That isn\'t a colour. Try one like #3b82f6.', true); } else { liveSet('value', cv || null); popState.redraw = true; commitPop(); } } else if (popState && chartInput(e.target)) { } else if (popState && e.target.name === 'toastmsg') { var tn2 = toastName(popState.el); if (tn2) { liveSet(tn2, tipValue(e.target.value.trim() || 'Done')); commitPop(); } } else if (popState && e.target.name === 'aftpage') setRedirect(e.target.value); else if (popState && e.target.name === 'svgcode') setSvg(e.target.value); else if (popState && e.target.name === 'svgfrom') loadSvg(e.target.value); else if (popState && e.target.name === 'formname') { var fn = e.target.value.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40); liveSet('action', '/_forms' + (fn ? '/' + fn : '')); commitPop(); } else if (popState && e.target.name === 'datatip') saveDataText(popState.el, e.target.getAttribute('data-was'), e.target.value, e.target); else if (popState && (e.target.name === 'avinit' || e.target.name === 'avpic')) { var av = avatarState(popState.el), ai = panel.querySelector('[name=avinit]'), ap = panel.querySelector('[name=avpic]'); setAvatar(av.icon, ai ? ai.value.trim() : av.initials, ap ? ap.value.trim() : av.src); } else { popInput(e); if (e.target.closest('.panel') && popState && /^(href|alt|title|src|tip|blank|role|a:.*|flag:.*|s:.*)$/.test(e.target.name) && !(/^s:/.test(e.target.name) && e.target.type === 'checkbox')) commitPop(); } });
+    root.addEventListener('change', function (e) { if (e.target.name === 'q') return; if (e.target.name === 'addimage') addImage(e.target.files[0]); else if (e.target.name === 'file') chooseFile(e.target.files[0]); else if (e.target.name === 'options' && popState) saveOptions(popState.el, e.target.value); else if (e.target.closest('.theme') || e.target.name === 'picker') themeChange(e); else if (popState && e.target.name === 'lbltext') { var lp = labelState(popState.el); setLabel(lp.pos, e.target.value.trim()); } else if (popState && e.target.name === 'tabsbar') setTabsBar(e.target.checked); else if (popState && /^cp:/.test(e.target.name)) setCpPanels(e.target.name.slice(3), e.target.checked); else if (popState && e.target.name === 'cpvalue') { var cv = e.target.value.trim(); if (cv && !(window.CSS && CSS.supports('color', cv))) { toast('That isn\'t a colour. Try one like #3b82f6.', true); } else { liveSet('value', cv || null); popState.redraw = true; commitPop(); } } else if (popState && chartInput(e.target)) { } else if (popState && e.target.name === 'toastmsg') { var tn2 = toastName(popState.el); if (tn2) { liveSet(tn2, tipValue(e.target.value.trim() || 'Done')); commitPop(); } } else if (popState && e.target.name === 'aftpage') setRedirect(e.target.value); else if (popState && e.target.name === 'svgcode') setSvg(e.target.value); else if (popState && e.target.name === 'svgfrom') loadSvg(e.target.value); else if (popState && e.target.name === 'formname') { var fn = e.target.value.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40); liveSet('action', '/_forms' + (fn ? '/' + fn : '')); commitPop(); } else if (popState && e.target.name === 'datatip') saveDataText(popState.el, e.target.getAttribute('data-was'), e.target.value, e.target); else if (popState && (e.target.name === 'avinit' || e.target.name === 'avpic')) { var av = avatarState(popState.el), ai = panel.querySelector('[name=avinit]'), ap = panel.querySelector('[name=avpic]'); setAvatar(av.icon, ai ? ai.value.trim() : av.initials, ap ? ap.value.trim() : av.src); } else { popInput(e); if (e.target.closest('.panel') && popState && /^(href|alt|title|src|tip|blank|role|a:.*|flag:.*|s:.*)$/.test(e.target.name) && !(/^s:/.test(e.target.name) && e.target.type === 'checkbox')) commitPop(); } });
     root.addEventListener('toggle', function (e) { if (e.target.classList && e.target.classList.contains('adv')) panelAdv = e.target.open; }, true);
     // Clicking into a field selects what's in it.
     root.addEventListener('focusin', function (e) { var t = e.target; if (t.tagName === 'INPUT' && /^(text|search)$/.test(t.type) && t.value) { t.select(); t._picked = true; } });
@@ -4938,6 +4938,7 @@
       var fk = (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey && /^[BIKU]$/.test(lk) ? lk : null;
       if (fk) { e.preventDefault(); e.stopPropagation(); openFmt(false); if (fk === 'K') linkForm(); else format({ B: 'strong', I: 'em', U: 'u' }[fk]); }
       else if (e.key === 'Escape' && !fmenu.hidden) { e.preventDefault(); e.stopPropagation(); openFmt(false); }
+      else if (e.key === ' ' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing && e.keyCode !== 229 && active.el.closest('button,summary')) { e.preventDefault(); e.stopPropagation(); document.execCommand('insertText', false, ' '); }
       else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); var was = active.el; commit(); select(was); }
       else if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault(); e.stopPropagation();
@@ -4992,7 +4993,8 @@
   window.addEventListener('blur', function () { altDown = 0; setHover(null); press = null; if (drag) endDrag(false); if (box) endBox(false); });
 
   function mine(t) { return t === host || !!(t && t.closest && t.closest('[data-preview-edit-ui]')); }
-  document.addEventListener('mousedown', function (e) {
+  // On window, so these run before the page's own document listeners.
+  window.addEventListener('mousedown', function (e) {
     altDown = 0;
     if (passing || mine(e.target)) return;
     if (coding) { if (coding.el.contains(e.target)) return; endCode(true); }
@@ -5036,13 +5038,13 @@
     if (!lockedRoot(mover) && !active) { press = { x: x, y: y, run: run, el: mover }; return; }
     run();
   }, true);
-  document.addEventListener('mouseup', function (e) {
+  window.addEventListener('mouseup', function (e) {
     if (box) { e.preventDefault(); e.stopPropagation(); press = null; endBox(true); return; }
     if (drag) { e.preventDefault(); e.stopPropagation(); endDrag(true); press = null; return; }
     var p = press; press = null;
     if (p) p.run();
   }, true);
-  document.addEventListener('click', function (e) {
+  window.addEventListener('click', function (e) {
     if (passing || mine(e.target)) return;
     if (active && active.el.contains(e.target)) { e.preventDefault(); e.stopPropagation(); return; }
     if (editing(e)) { e.preventDefault(); e.stopPropagation(); return; }
