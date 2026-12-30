@@ -65,6 +65,12 @@ describe('mnfst-starter', () => {
         for (const name of ['mnfst-starter', 'mnfst-run', 'mnfst-test', 'mnfst-render']) expect(readme).toContain(`npx ${name}@<version>`)
         expect(readme).not.toMatch(BARE)
         expect(readme).toContain('https://manifestx.dev/docs')
+        expect(readme).toContain('`npm view mnfst-run version`')
+        expect(readme).not.toMatch(/docs[^.\n]*give the current version/)
+    })
+
+    it('ships no script that runs another package', () => {
+        for (const cmd of Object.values(PKG.scripts || {})) expect(cmd).not.toMatch(/\bnpx\b/)
     })
 
     it('plain run ignores MANIFEST_API_KEY and writes no MCP wiring', () => {

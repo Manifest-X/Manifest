@@ -6,7 +6,7 @@ This cloneable project provides essential scaffolding for a website or app. Visi
 
 ## CLI
 
-Each command takes an exact version in place of `<version>`, so the same code runs every time. The docs at <a href="https://manifestx.dev/docs" target="_blank">manifestx.dev/docs</a> give the current version of each package. An AI assistant with the Manifest plugin already has the versions to use.
+Each command takes an exact version in place of `<version>`, so the same code runs every time. To find a package's current version, run `npm view` with its name, for example `npm view mnfst-run version`. An AI assistant with the Manifest plugin already has the versions to use.
 
 In a parent directory:
 - `npx mnfst-starter@<version> <Project Name>` — install this template with any project name.
