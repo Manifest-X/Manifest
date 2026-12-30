@@ -155,6 +155,19 @@ it('moves and deletes an element with the title comment above it, and leaves a g
     expect(src('index.html')).toContain('  <!-- Links -->\n  <a href="/b">B</a>\n  <a href="/a">A</a>')
 })
 
+
+it('moves an element above its target\'s title comment, and deletes only the one comment line above', async () => {
+    const html = page('  <!-- Pricing -->\n  <section id="pricing"><h2>Pricing</h2></section>\n\n  <!-- prettier-ignore -->\n  <!-- Footer -->\n  <footer id="f"><p>Foot</p></footer>')
+    put({ 'index.html': html })
+    const pricing = { tag: 'section', match: { id: 'pricing' }, before: ['Pricing'] }, footer = { tag: 'footer', match: { id: 'f' }, before: ['Foot'] }
+    let r = await structure({ op: 'move', ...footer, where: 'before', target: { page: '/', ...pricing } })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<body>\n  <!-- Footer -->\n  <footer id="f"><p>Foot</p></footer>\n  <!-- Pricing -->\n  <section id="pricing"><h2>Pricing</h2></section>\n\n  <!-- prettier-ignore -->\n')
+    await restore({ id: r.undo, back: true })
+    expect(src('index.html')).toBe(html)
+    r = await structure({ op: 'delete', ...footer })
+    expect(src('index.html')).toBe(html.replace('  <!-- Footer -->\n  <footer id="f"><p>Foot</p></footer>\n', ''))
+})
 it('keeps a file\'s CRLF line endings in what it adds', async () => {
     put({ 'index.html': page('  <section>\n    <p class="lead">One</p>\n  </section>').replace(/\n/g, '\r\n') })
     expect((await structure({ op: 'duplicate', tag: 'p', match: { class: 'lead' }, before: ['One'] })).status).toBe('written')

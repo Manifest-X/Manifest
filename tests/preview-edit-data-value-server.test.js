@@ -63,3 +63,11 @@ it('keeps a JSON file\'s indent, and refuses when a number in it would change', 
     expect(r.status).toBe('error'); expect(r.reason).toMatch(/12345678901234567890/)
     expect(src('data/people.json')).toBe(big)
 })
+
+it('rewrites a quoted CSV cell that follows a space, and fills an empty or missing last cell', async () => {
+    put('data/items.csv', 'id,name,note\n1, "Mug, big",x\n2,Cup\n3,Pot,')
+    expect((await set('items', '1', 'name', 'New')).status).toBe('written')
+    expect((await set('items', '2', 'note', 'short row')).status).toBe('written')
+    expect((await set('items', '3', 'note', 'last')).status).toBe('written')
+    expect(src('data/items.csv')).toBe('id,name,note\n1,New,x\n2,Cup,short row\n3,Pot,last')
+})

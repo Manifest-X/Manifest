@@ -154,3 +154,12 @@ it('treats every element on a route as one page, including a component that hold
     expect(src('index.html')).not.toContain('x-about')
     writeFileSync(path.join(dir, 'manifest.json'), '{"name":"p","components":["components/footer.html"]}')
 })
+
+it('renames a link held in an unquoted CSV cell as well as a quoted one', async () => {
+    mkdirSync(path.join(dir, 'data'), { recursive: true })
+    writeFileSync(path.join(dir, 'data/nav.csv'), 'id,url,label\n1,/about,About\n2,"/about",Team\n3,/about/,Us\n4,/about-us,Other\n')
+    const r = await pages({ op: 'rename', ...ref(await find('/about')), to: 'company', links: true })
+    expect(r).toMatchObject({ status: 'written', links: 6 })
+    expect(src('data/nav.csv')).toBe('id,url,label\n1,/company,About\n2,"/company",Team\n3,/company/,Us\n4,/about-us,Other\n')
+    rmSync(path.join(dir, 'data'), { recursive: true })
+})

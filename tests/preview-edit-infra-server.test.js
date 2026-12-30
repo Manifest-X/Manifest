@@ -199,3 +199,25 @@ it('prints its flags and environment switches with --help', async () => {
     for (const s of ['npx mnfst-run [dir]', '--edit', '--attach', 'MNFST_EDIT=1', 'DO_NOT_TRACK=1', 'MANIFEST_TELEMETRY=0']) expect(help.out()).toContain(s)
     expect(help.out()).not.toContain('*/')
 })
+
+it('reports a served file\'s change when the watcher misses it', async () => {
+    const at = project()
+    const quiet = await new Promise((resolve, reject) => {
+        const proc = spawn(process.execPath, [SERVE, at, '--no-open', '--no-idle-shutdown', '--port', String(46000 + Math.floor(Math.random() * 900))], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...env(at), MNFST_WATCH: '0' } })
+        procs.push(proc)
+        let out = ''
+        const scan = c => { out += c; const m = out.match(/running at http:\/\/localhost:(\d+)/); if (m) resolve(+m[1]) }
+        proc.stdout.on('data', scan); proc.stderr.on('data', scan); proc.on('exit', () => reject(new Error(out)))
+    })
+    await fetch(`http://localhost:${quiet}/`)
+    const got = new Promise((resolve) => {
+        const req = get(`http://localhost:${quiet}/__mnfst_sse__?tabId=sweep`, (res) => {
+            let all = ''
+            res.on('data', c => { all += c; const m = all.match(/data: (\{"type":"reload".*\})/); if (m) { req.destroy(); resolve(JSON.parse(m[1])) } })
+        })
+        req.on('error', () => { })
+    })
+    await new Promise(r => setTimeout(r, 200))
+    writeFileSync(path.join(at, 'index.html'), PAGE.replace('Title', 'Changed'))
+    expect((await got).files.map(f => f.rel)).toEqual(['index.html'])
+}, 15000)

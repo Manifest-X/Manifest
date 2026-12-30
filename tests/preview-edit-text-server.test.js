@@ -145,3 +145,42 @@ it('keeps a file\'s CRLF line endings and the entities of text that didn\'t chan
     expect((await change('© 2026 Acme — café <b> “ok”', '© 2027 Acme & co — café <b> “ok”', 'p')).status).toBe('written')
     expect(src('index.html')).toBe(page.replace('Hello', 'Hello\r\n    there').replace('2026 Acme', '2027 Acme &amp; co'))
 })
+
+it('keeps a YAML number or boolean unquoted when the new value is the same kind', async () => {
+    const file = 'data/site.yaml'
+    put(file, 'year: 2024\nlive: true\nprice: 9.5\nname: Brightwater\n')
+    expect((await change('2024', '2025')).status).toBe('written')
+    expect((await change('true', 'false')).status).toBe('written')
+    expect((await change('9.5', '10')).status).toBe('written')
+    expect(src(file)).toBe('year: 2025\nlive: false\nprice: 10\nname: Brightwater\n')
+    expect(await change('Brightwater', '2030')).toMatchObject({ status: 'written' })
+    expect((await change('2025', 'Soon')).status).toBe('written')
+    expect(src(file)).toBe('year: Soon\nlive: false\nprice: 10\nname: "2030"\n')
+    rmSync(path.join(dir, 'data'), { recursive: true })
+})
+
+it('refuses attribute and structure edits to a file that isn\'t UTF-8', async () => {
+    const page = Buffer.from('<html>\n<body>\n  <h2 id="t">Old heading</h2>\n  <p>Caf\xE9 menu</p>\n</body>\n</html>\n', 'latin1')
+    writeFileSync(path.join(dir, 'index.html'), page)
+    const el = { tag: 'h2', match: { id: 't' }, before: ['Old heading'] }
+    expect(await call('attr')({ ...el, set: { title: 'Tip' } })).toMatchObject({ status: 'error', reason: expect.stringMatching(/UTF-8/) })
+    expect(await call('structure')({ ...el, op: 'duplicate' })).toMatchObject({ status: 'error', reason: expect.stringMatching(/UTF-8/) })
+    expect(readFileSync(path.join(dir, 'index.html')).equals(page)).toBe(true)
+})
+
+it('escapes a bare & left in the source, so typing after it can\'t make an entity', async () => {
+    put('index.html', '<html><body><p>AT&T rocks</p><h3>Fish &</h3></body></html>')
+    expect((await change('AT&T rocks', 'AT&lt; rocks', 'p')).status).toBe('written')
+    expect((await change('Fish &', 'Fish &copy;', 'h3')).status).toBe('written')
+    expect(src('index.html')).toBe('<html><body><p>AT&amp;lt; rocks</p><h3>Fish &amp;copy;</h3></body></html>')
+})
+
+it('changes text that follows a \\n escape in JSON and double-quoted YAML', async () => {
+    put('data/t.json', '[{"id":1,"bio":"First line\\nSecond line"}]\n'); put('data/y.yaml', 'bio: "Opening words\\nClosing words"\n')
+    expect(await change('Second line', 'Another line')).toMatchObject({ status: 'written', file: 'data/t.json' })
+    expect(JSON.parse(src('data/t.json'))[0].bio).toBe('First line\nAnother line')
+    expect(await change('Closing words', 'Final words')).toMatchObject({ status: 'written', file: 'data/y.yaml' })
+    expect(yaml.load(src('data/y.yaml')).bio).toBe('Opening words\nFinal words')
+    expect((await change('econd', 'ixth')).status).toBe('error')
+    rmSync(path.join(dir, 'data'), { recursive: true })
+})
