@@ -276,7 +276,7 @@ it('changes an element into another, keeping its words and attributes', async ()
     r = await structure({ op: 'retag', ...hero, element: 'grid' })
     expect(r.markup.startsWith('<div class="grid grid-cols-2 gap-4 hero p-4">\n    <h1>Title</h1>')).toBe(true)
     writeFileSync(path.join(dir, 'index.html'), PAGE)
-    r = await structure({ op: 'retag', ...second, element: 'tab-bars' })
+    r = await structure({ op: 'retag', ...second, element: 'tables' })
     expect(r.reason).toMatch(/would be lost/)
     writeFileSync(path.join(dir, 'index.html'), PAGE)
     expect((await structure({ op: 'retag', tag: 'article', match: { class: 'card' }, instance: { name: 'card', nth: 0, count: 2 }, element: 'box' })).status).toBe('error')
@@ -598,6 +598,47 @@ it('adds every element in the Add menu', async () => {
     expect(src('index.html')).toContain('<form x-submit action="/_forms/contact" method="post" class="group">')
 })
 
+it('sends a form to a page after sending, or keeps the visitor on it', async () => {
+    const form = { tag: 'form', match: { action: '/_forms/contact', method: 'post', 'x-submit': '' }, before: [] }
+    writeFileSync(path.join(dir, 'index.html'), `<!doctype html>\n<html>\n<body>\n  <form x-submit action="/_forms/contact" method="post"><input name="email"><button>Send</button></form>\n</body>\n</html>\n`)
+    let r = await structure({ op: 'redirect', ...form, to: '/thanks' })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<form action="/_forms/contact" method="post"><input type="hidden" name="_redirect" value="/thanks"><input name="email">')
+    expect(r.region).toContain('_redirect')
+    const gone = { tag: 'form', match: { action: '/_forms/contact', method: 'post' }, before: ['Send'] }
+    r = await structure({ op: 'redirect', ...gone, to: '/about?sent=1' })
+    expect(r.status, r.reason).toBe('written')
+    expect(src('index.html').match(/_redirect/g)).toHaveLength(1)
+    expect(src('index.html')).toContain('value="/about?sent=1"')
+    for (const bad of ['https://evil.example', '//evil.example', 'javascript:x', '/a"><script>'])
+        expect((await structure({ op: 'redirect', ...gone, to: bad })).status).toBe('error')
+    r = await structure({ op: 'redirect', ...gone, to: null, submit: false })
+    expect(src('index.html')).toContain('<form action="/_forms/contact" method="post"><input name="email">')
+    r = await structure({ op: 'redirect', ...gone, to: null })
+    expect(src('index.html')).toContain('<form action="/_forms/contact" method="post" x-submit><input name="email">')
+    writeFileSync(path.join(dir, 'index.html'), `<!doctype html>\n<html>\n<body>\n  <form action="/_forms/contact" method="post"><fieldset><input type="hidden" name="_redirect" value="/old"><input name="email"></fieldset><button>Send</button></form>\n</body>\n</html>\n`)
+    r = await structure({ op: 'redirect', ...gone, to: '/new' })
+    expect(r.status, r.reason).toBe('written')
+    expect(src('index.html').match(/_redirect/g)).toHaveLength(1)
+    expect(src('index.html')).toContain('<input type="hidden" name="_redirect" value="/new"><fieldset><input name="email"></fieldset>')
+})
+
+it('adds the code stylesheet beside the main one when a code block goes in', async () => {
+    const withCss = PAGE.replace('<html>', '<html>\n<head>\n  <link rel="stylesheet" href="https://cdn.example/lib/manifest.min.css">\n</head>')
+    writeFileSync(path.join(dir, 'index.html'), withCss)
+    const r = await structure({ op: 'insert', ...hero, where: 'after', element: 'code' })
+    expect(r.stylesheet).toBe('https://cdn.example/lib/manifest.code.min.css')
+    expect(src('index.html')).toContain('<link rel="stylesheet" href="https://cdn.example/lib/manifest.min.css">\n  <link rel="stylesheet" href="https://cdn.example/lib/manifest.code.min.css">')
+    const again = await structure({ op: 'insert', ...hero, where: 'after', element: 'code' })
+    expect(again.stylesheet).toBeUndefined()
+    expect(src('index.html').match(/manifest\.code/g)).toHaveLength(1)
+    writeFileSync(path.join(dir, 'index.html'), PAGE.replace('<html>', '<html>\n<head>\n  <link rel="stylesheet" href="lib/manifest.css">\n</head>'))
+    const rel = await structure({ op: 'insert', ...hero, where: 'after', element: 'code' })
+    expect(rel.stylesheet).toBe('/lib/manifest.code.css')
+    expect(rel.also).toBe('index.html')
+    expect(src('index.html')).toContain('<link rel="stylesheet" href="lib/manifest.code.css">')
+})
+
 it('moves, rewords and hides a field\'s label', async () => {
     const page = (body) => `<!doctype html>\n<html>\n<body>\n  ${body}\n</body>\n</html>\n`
     const field = { tag: 'input', match: { placeholder: 'Type' }, before: [] }
@@ -644,6 +685,21 @@ it('swaps an SVG for cleaned drawing code, and loads SVG files', async () => {
     expect(src('index.html')).toContain('<circle cx="4" cy="4" r="3"></circle>')
 })
 
+it('rewrites an avatar or divider with the icon settings the bar writes', async () => {
+    let r
+    writeFileSync(path.join(dir, 'index.html'), `<!doctype html>\n<html>\n<body>\n  <div class="avatar" x-icon="lucide:user"></div>\n  <div class="divider">Or</div>\n</body>\n</html>\n`)
+    r = await structure({ op: 'outer', tag: 'div', match: { class: 'avatar', 'x-icon': 'lucide:user' }, before: [], markup: '<div class="avatar"><span>AB</span></div>' })
+    expect(r.status, r.reason).toBe('written')
+    r = await structure({ op: 'outer', tag: 'div', match: { class: 'divider' }, before: ['Or'], markup: '<div class="divider"><span x-icon="lucide:star"></span> Or</div>' })
+    expect(r.status, r.reason).toBe('written')
+    expect(src('index.html')).toContain('<div class="avatar"><span>AB</span></div>\n  <div class="divider"><span x-icon="lucide:star"></span> Or</div>')
+    expect((await structure({ op: 'outer', tag: 'div', match: { class: 'divider' }, before: ['Or'], markup: '<div class="divider"><span x-icon="alert(1)"></span></div>' })).status).toBe('error')
+    expect((await structure({ op: 'outer', tag: 'div', match: { class: 'avatar' }, before: ['AB'], markup: '<div class="avatar" x-text="x"></div>' })).status).toBe('error')
+    writeFileSync(path.join(dir, 'index.html'), `<!doctype html>\n<html>\n<body>\n  <div class="avatar" x-icon="lucide:user" x-tooltip="'Ann'"></div>\n</body>\n</html>\n`)
+    r = await structure({ op: 'outer', tag: 'div', match: { class: 'avatar', 'x-icon': 'lucide:user', 'x-tooltip': "'Ann'" }, before: [], markup: `<div class="avatar" x-tooltip="'Ann'"><span>AN</span></div>` })
+    expect(r.status, r.reason).toBe('written')
+})
+
 it('keeps SVG loading to public addresses, and swaps only what the source writes plainly', async () => {
     for (const from of ['https://127.0.0.1/a.svg', 'https://localhost/a.svg', 'https://[::1]/a.svg', 'https://10.0.0.1/a.svg', 'https://169.254.169.254/a.svg', 'http://example.com/a.svg'])
         expect((await structure({ op: 'svgsource', from })).status, from).toBe('error')
@@ -663,4 +719,115 @@ it('keeps SVG loading to public addresses, and swaps only what the source writes
     writeFileSync(path.join(dir, 'index.html'), page('<label for="e"><span>Email</span><input id="e"></label>'))
     r = await structure({ op: 'label', tag: 'input', match: { id: 'e' }, before: [], position: 'beside', text: 'Email' })
     expect(src('index.html')).toContain('<label for="e"><data>Email</data><input id="e"></label>')
+})
+
+it('turns a button into a link styled as a button, and back', async () => {
+    writeFileSync(path.join(dir, 'index.html'), `<!doctype html>\n<html>\n<body>\n  <button class="brand" type="button" popovertarget="menu-1" x-toast="'Hi'">Go</button>\n</body>\n</html>\n`)
+    const btn = { tag: 'button', match: { class: 'brand', type: 'button', popovertarget: 'menu-1', 'x-toast': "'Hi'" }, before: ['Go'] }
+    let r = await structure({ op: 'linkbutton', ...btn, to: 'a', href: '/about' })
+    expect(r.status, r.reason).toBe('written')
+    expect(src('index.html')).toContain('<a class="brand" href="/about" role="button">Go</a>')
+    expect(r.region).toBe('<a class="brand" href="/about" role="button">Go</a>')
+    const link = { tag: 'a', match: { class: 'brand', href: '/about', role: 'button' }, before: ['Go'] }
+    expect((await structure({ op: 'linkbutton', ...link, to: 'a', href: '/x' })).status).toBe('error')
+    r = await structure({ op: 'linkbutton', ...link, to: 'button' })
+    expect(r.status, r.reason).toBe('written')
+    expect(src('index.html')).toContain('<button class="brand">Go</button>')
+    expect((await restore({ id: r.undo, back: true })).status).toBe('written')
+    expect(src('index.html')).toContain('<a class="brand" href="/about" role="button">Go</a>')
+    writeFileSync(path.join(dir, 'index.html'), `<!doctype html>\n<html>\n<body>\n  <button class="brand">Go</button>\n</body>\n</html>\n`)
+    writeFileSync(path.join(dir, 'index.html'), `<!doctype html>\n<html>\n<body>\n  <button class="brand" role="menuitem" :href="u">Go</button>\n</body>\n</html>\n`)
+    r = await structure({ op: 'linkbutton', tag: 'button', match: { class: 'brand', role: 'menuitem', ':href': 'u' }, before: ['Go'], to: 'a', href: '/x' })
+    expect(src('index.html')).toContain('<a class="brand" href="/x" role="button">Go</a>')
+    writeFileSync(path.join(dir, 'index.html'), `<!doctype html>\n<html>\n<body>\n  <button class="brand">Go</button>\n</body>\n</html>\n`)
+    for (const href of ['javascript:alert(1)', '"><script>x</script>'])
+        expect((await structure({ op: 'linkbutton', tag: 'button', match: { class: 'brand' }, before: ['Go'], to: 'a', href })).status).toBe('error')
+})
+
+const first = { tag: 'p', match: { class: 'lead' }, before: ['One'], nth: 0, count: 2 }
+const title = { tag: 'h1', match: {}, before: ['Title'] }
+const group = (op, items, extra = {}) => structure({ op, group: true, items: items.map(i => ({ page: '/', ...i })), ...extra })
+
+it('changes several selected elements as one, with one undo', async () => {
+    let r = await group('delete', [first, second])
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<h1>Title</h1>\n  </section>')
+    expect((await restore({ id: r.undo, back: true })).status).toBe('written')
+    expect(src('index.html')).toBe(PAGE)
+
+    r = await group('duplicate', [first, second])
+    expect(src('index.html')).toContain('<p class="lead">One</p>\n    <p class="lead">One</p>\n    <p class="lead">Two</p>\n    <p class="lead">Two</p>\n  </section>')
+    await restore({ id: r.undo, back: true })
+
+    r = await group('lock', [title, second], { locked: true })
+    expect(src('index.html')).toContain('<h1 data-locked>Title</h1>')
+    expect(src('index.html')).toContain('<p class="lead" data-locked>Two</p>')
+    await restore({ id: r.undo, back: true })
+
+    r = await group('classes', [title, first, second], { classes: { add: ['text-brand'], remove: [] } })
+    expect(src('index.html')).toContain('<h1 class="text-brand">Title</h1>')
+    expect(src('index.html')).toContain('<p class="lead text-brand">Two</p>')
+    r = await group('classes', [first, second], { classes: { add: [], remove: ['lead'] } })
+    expect(src('index.html')).toContain('<p class="text-brand">One</p>')
+    r = await group('classes', [title, { tag: 'p', match: { class: 'text-brand' }, before: ['Two'] }], { classes: { add: ['text-muted'], remove: ['text-brand', 'lead'] } })
+    expect(src('index.html')).toContain('<h1 class="text-muted">Title</h1>')
+    expect(src('index.html')).toContain('<p class="text-muted">Two</p>')
+    expect(src('index.html')).not.toMatch(/data-pe-/)
+})
+
+it('moves, copies and cuts several elements together', async () => {
+    let r = await group('move', [first, second], { target: { page: '/', ...title }, where: 'before' })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<section class="hero p-4">\n    <p class="lead">One</p>\n    <p class="lead">Two</p>\n    <h1>Title</h1>\n  </section>')
+    await restore({ id: r.undo, back: true })
+    expect(src('index.html')).toBe(PAGE)
+
+    const c = await group('copy', [title, second])
+    expect(c.status).toBe('ok'); expect(c.markup).toBe('<h1>Title</h1>\n    <p class="lead">Two</p>')
+    r = await structure({ op: 'paste', clip: c.clip, tag: 'ul', match: {}, before: [] })
+    expect(src('index.html')).toContain('</ul>\n  <h1>Title</h1>\n  <p class="lead">Two</p>\n  <x-card>')
+    writeFileSync(path.join(dir, 'index.html'), PAGE)
+
+    r = await group('cut', [title, first])
+    expect(r.clip).toBeTruthy()
+    expect(src('index.html')).toContain('<section class="hero p-4">\n    <p class="lead">Two</p>\n  </section>')
+    expect(src('index.html')).not.toMatch(/data-pe-/)
+})
+
+it('styles and locks an element and one inside it together', async () => {
+    let r = await group('classes', [hero, title], { classes: { add: ['text-brand'], remove: [] } })
+    expect(r.status).toBe('written')
+    expect(src('index.html')).toContain('<section class="hero p-4 text-brand">')
+    expect(src('index.html')).toContain('<h1 class="text-brand">Title</h1>')
+    await restore({ id: r.undo, back: true })
+    r = await group('lock', [hero, title], { locked: true })
+    expect(src('index.html')).toMatch(/<section class="hero p-4" data-locked>[\s\S]*<h1 data-locked>Title<\/h1>/)
+    await restore({ id: r.undo, back: true })
+    expect(src('index.html')).toBe(PAGE)
+    expect((await group('lock', [title, title], { locked: true })).reason).toMatch(/picked twice/)
+})
+
+it('refuses group changes it can\'t make safely', async () => {
+    expect((await group('delete', [hero, title])).reason).toMatch(/inside one another/)
+    expect((await group('move', [first, second], { target: { page: '/', ...first }, where: 'inside' })).reason).toMatch(/inside themselves/)
+    expect((await group('delete', [title, { tag: 'li', match: { class: 'item' }, before: [] }])).status).toBe('error')
+    expect((await group('delete', [title])).reason).toBe('malformed edit')
+    expect((await group('retag', [title, first])).reason).toBe('malformed edit')
+    expect(src('index.html')).toBe(PAGE)
+})
+
+it('keeps group styles a member already had, and checks group drops and pastes like single ones', async () => {
+    writeFileSync(path.join(dir, 'index.html'), PAGE.replace('<h1>Title</h1>', '<h1 class="text-brand">Title</h1>'))
+    await group('classes', [{ tag: 'h1', match: { class: 'text-brand' }, before: ['Title'] }, first], { classes: { add: ['text-brand'], remove: ['text-brand'] } })
+    expect(src('index.html')).toContain('<h1 class="text-brand">Title</h1>')
+    expect(src('index.html')).toContain('<p class="lead text-brand">One</p>')
+    writeFileSync(path.join(dir, 'index.html'), PAGE)
+
+    expect((await group('move', [first, second], { target: { page: '/', tag: 'x-card', match: {}, before: [], instance: { name: 'card', nth: 0 } }, where: 'inside' })).status).toBe('error')
+    expect((await group('move', [first, second], { target: { page: '/', ...title }, where: 'inside' })).reason).toMatch(/can't hold/)
+    expect(src('index.html')).toBe(PAGE)
+
+    const c = await group('copy', [title, first])
+    writeFileSync(path.join(dir, 'index.html'), PAGE.replace('<ul>', '<ul>\n    <li class="x">A</li>'))
+    expect((await structure({ op: 'paste', clip: c.clip, tag: 'li', match: { class: 'x' }, before: ['A'] })).status).toBe('error')
 })

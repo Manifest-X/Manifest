@@ -27,8 +27,14 @@
         border-radius: 50%;
 
         /* Icon */
-        &[x-icon] {
+        &[x-icon],
+        &>[x-icon] {
             color: var(--color-content-subtle, oklch(55.6% 0 0))
+        }
+
+        /* An icon child is the fallback until there are initials */
+        &:has(> span:not([x-icon]):not(:empty))>[x-icon] {
+            display: none
         }
 
         /* Profile pic */

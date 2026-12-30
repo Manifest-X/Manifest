@@ -35,7 +35,7 @@ let dir, port, token
 
 const start = (args, at = dir) => new Promise((resolve, reject) => {
     const ask = 49000 + Math.floor(Math.random() * 900)
-    const proc = spawn(process.execPath, [SERVE, at, '--no-open', '--no-idle-shutdown', '--port', String(ask), ...args], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const proc = spawn(process.execPath, [SERVE, at, '--no-open', '--no-idle-shutdown', '--port', String(ask), ...args], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, XDG_CONFIG_HOME: path.join(at, '.cfg-none'), MANIFEST_API_URL: 'http://127.0.0.1:9' } })
     let out = ''
     const t = setTimeout(() => reject(new Error('server did not start: ' + out)), 10000)
     const scan = c => { out += c; const m = out.match(/running at http:\/\/localhost:(\d+)/); if (m) { clearTimeout(t); resolve({ proc, port: +m[1] }) } }
@@ -189,6 +189,8 @@ it('reports where the project is hosted, from the project record or .mcp.json, a
             expect(r.elements.groups).toEqual(['Containers', 'Text', 'Media', 'Forms', 'Menus'])
             expect(r.elements.items.some(m => m.key === 'accordions' && m.group === 'Menus')).toBe(true)
             delete r.elements
+            expect([null, true, false, 'off']).toContain(r.usage)
+            delete r.usage
             expect(typeof r.name).toBe('string')
             if (r.name === path.basename(at)) delete r.name
             return r
@@ -371,3 +373,17 @@ it('deletes a component: copies become plain markup with their own content, the 
     }
     finally { s.proc.kill(); rmSync(at, { recursive: true, force: true }) }
 }, 30000)
+
+it('changes words an attribute shows from a declared data file, and nowhere else', async () => {
+    writeFileSync(path.join(dir, 'manifest.json'), '{"name":"p","data":{"strings":{"locales":"/data/strings.csv"},"team":"/data/team.json"}}')
+    writeFileSync(path.join(dir, 'data/strings.csv'), 'key,en,fr\nsave,Save it,Enregistrer\n')
+    const data = (before, after) => edit({ tag: 'button', before: [before], after: [after], data: true })
+    expect(await data('Enregistrer', 'Sauvegarder')).toMatchObject({ status: 'written', file: 'data/strings.csv' })
+    expect(src('data/strings.csv')).toBe('key,en,fr\nsave,Save it,Sauvegarder\n')
+    expect((await data('Sauvegarder', 'Sauvegarder')).status).toBe('noop')
+    expect((await data('Card title', 'Nope')).status).toBe('error')
+    expect(src('components/card.html')).toContain('Card title')
+    expect((await data('Sauvegarder', '')).status).toBe('error')
+    expect((await edit({ tag: 'button', before: ['a', 'b'], after: ['c', 'd'], data: true })).reason).toBe('malformed edit')
+    writeFileSync(path.join(dir, 'manifest.json'), '{"name":"p"}')
+})

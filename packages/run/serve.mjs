@@ -430,6 +430,93 @@ function hostedPlan(info) {
   })();
   return { pending: true };
 }
+// Editor usage: per-day counts kept on this machine, sent at most once a day, and only after the user says yes.
+const USAGE_API = (process.env.MANIFEST_API_URL || 'https://api.manifestx.dev').replace(/\/+$/, '');
+const USAGE_OFF = process.env.DO_NOT_TRACK === '1' || process.env.MANIFEST_TELEMETRY === '0' || !!process.env.CI;
+const USAGE_FILE = join(process.env.XDG_CONFIG_HOME || (process.platform === 'win32' ? process.env.APPDATA || join(homedir(), 'AppData', 'Roaming') : join(homedir(), '.config')), 'manifest', 'editor.json');
+const RUN_VERSION = (() => { try { return String(JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version).slice(0, 20); } catch { return 'unknown'; } })();
+const USAGE_OS = process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : process.platform === 'linux' ? 'linux' : 'other';
+const USAGE_LAUNCHER = (() => {
+  const e = process.env;
+  if (e.CLAUDECODE || e.CLAUDE_CODE_ENTRYPOINT) return /desktop/i.test(e.CLAUDE_CODE_ENTRYPOINT || '') ? 'claude-desktop' : 'claude-code';
+  if (Object.keys(e).some(k => /^CODEX_/.test(k))) return 'codex';
+  if (/cursor/i.test(e.TERM_PROGRAM || '') || e.CURSOR_TRACE_ID) return 'cursor';
+  if (e.TERM_PROGRAM === 'vscode') return 'vscode';
+  return e.TERM_PROGRAM || e.TERM ? 'terminal' : 'other';
+})();
+const USAGE_ACT = /^[a-z][a-z0-9:._-]{0,47}$/, USAGE_BROWSERS = ['chrome', 'safari', 'firefox', 'edge', 'app', 'other'], USAGE_LANG = /^[a-z]{2,3}(-[a-z0-9]{2,4})?$/i;
+let usageSending = false;
+const usageDay = () => new Date().toISOString().slice(0, 10);
+// On unless turned off; read fresh each time, as several dev servers share the file and a no from any of them wins.
+function usageState() {
+  let u; try { u = JSON.parse(readFileSync(USAGE_FILE, 'utf8')); } catch { u = {}; }
+  if (!u || typeof u !== 'object' || Array.isArray(u)) u = {};
+  if (u.share === false) return { share: false, days: {} };
+  if (!u.days || typeof u.days !== 'object' || Array.isArray(u.days)) u.days = {};
+  return { share: true, install: /^[0-9a-f]{32}$/.test(u.install || '') ? u.install : null, days: u.days, tried: u.tried };
+}
+function usageShare() { return USAGE_OFF ? 'off' : usageState().share; }
+function usageWrite(u) {
+  try {
+    mkdirSync(dirname(USAGE_FILE), { recursive: true });
+    const tmp = USAGE_FILE + '.' + process.pid + '.tmp';
+    writeFileSync(tmp, JSON.stringify(u.share === false ? { share: false } : { install: u.install, days: u.days, ...(u.tried ? { tried: u.tried } : {}) }), { mode: 0o600 });
+    renameSync(tmp, USAGE_FILE);
+  } catch { }
+}
+function usageEdit(p) {
+  if (USAGE_OFF || !p || typeof p !== 'object') return { status: 'ok', share: usageShare() };
+  if (typeof p.share === 'boolean') { if (p.share !== usageState().share) usageWrite({ share: p.share, install: null, days: {} }); return { status: 'ok', share: p.share }; }
+  const u = usageState();
+  if (!u.share) return { status: 'ok', share: false };
+  const acts = p.actions && typeof p.actions === 'object' ? Object.entries(p.actions).slice(0, 200).filter(([k, v]) => USAGE_ACT.test(k) && Number.isInteger(v) && v > 0) : [];
+  const mins = Number.isInteger(p.minutes) && p.minutes > 0 ? Math.min(p.minutes, 60) : 0;
+  if (!acts.length && !mins && p.session !== true) return { status: 'ok', share: true };
+  // A random id made on this computer, never tied to an account; turning stats off forgets it.
+  if (!u.install) u.install = randomBytes(16).toString('hex');
+  const d = u.days[usageDay()] || (u.days[usageDay()] = { minutes: 0, sessions: 0, actions: {} });
+  d.version = RUN_VERSION; d.os = USAGE_OS; d.launcher = USAGE_LAUNCHER;
+  if (typeof p.lang === 'string' && USAGE_LANG.test(p.lang)) d.lang = p.lang.slice(0, 8);
+  if (USAGE_BROWSERS.includes(p.browser)) d.browser = p.browser;
+  d.minutes = Math.min(1440, (d.minutes | 0) + mins);
+  if (p.session === true) d.sessions = Math.min(500, (d.sessions | 0) + 1);
+  if (!d.actions || typeof d.actions !== 'object') d.actions = {};
+  for (const [k, v] of acts) if (k in d.actions || Object.keys(d.actions).length < 200) d.actions[k] = Math.min(100000, (d.actions[k] || 0) + Math.min(v, 1000));
+  usageWrite(u); usageSend();
+  return { status: 'ok', share: true };
+}
+// The oldest finished day goes up, one per call, so days go one at a time with use between them; a failed send waits six hours; days older than 29 are dropped.
+function usageSend() {
+  const u = usageState(), today = usageDay();
+  if (USAGE_OFF || !u.share || usageSending || !u.install) return;
+  const cutoff = new Date(Date.now() - 29 * 864e5).toISOString().slice(0, 10);
+  let pruned = false;
+  for (const k of Object.keys(u.days)) if (!/^\d{4}-\d\d-\d\d$/.test(k) || k < cutoff || !u.days[k] || typeof u.days[k] !== 'object') { delete u.days[k]; pruned = true; }
+  if (pruned) usageWrite(u);
+  if (u.tried && Date.now() - u.tried < 6 * 3600e3) return;
+  const day = Object.keys(u.days).filter(k => k < today).sort()[0];
+  if (!day) return;
+  const d = u.days[day], top = Object.entries(d.actions || {}).sort((a, b) => b[1] - a[1]).slice(0, 200);
+  const body = { install: u.install, days: [{ day, version: d.version || RUN_VERSION, lang: d.lang || 'en', os: d.os || USAGE_OS, browser: d.browser || 'other', launcher: d.launcher || USAGE_LAUNCHER, minutes: Math.min(1440, d.minutes | 0), sessions: Math.min(500, d.sessions | 0), actions: Object.fromEntries(top) }] };
+  usageSending = true;
+  const settle = (sent) => { const now = usageState(); if (now.share) { if (sent) { delete now.days[day]; delete now.tried; } else now.tried = Date.now(); usageWrite(now); } usageSending = false; };
+  fetch(USAGE_API + '/v1/editor/usage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'mnfst-run/' + RUN_VERSION }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) })
+    .then(r => settle(r.ok || r.status === 400), () => settle(false));
+}
+// Feedback from the bar, relayed with the editor's version, language, browser, and the project's id.
+function sendFeedback(p, manifest) {
+  const message = p && typeof p.message === 'string' ? p.message.trim() : '', email = p && typeof p.email === 'string' ? p.email.trim() : '';
+  if (!p || message.length < 3) return Promise.resolve({ status: 'error', reason: 'Write a few words first.' });
+  if (message.length > 4000) return Promise.resolve({ status: 'error', reason: 'That\'s a bit long. Keep it under 4,000 characters.' });
+  if (email && (email.length > 200 || !/^[^\s@<>"]+@[^\s@<>".]+(\.[^\s@<>".]+)+$/.test(email))) return Promise.resolve({ status: 'error', reason: 'That email address doesn\'t look right.' });
+  const info = projectInfo(manifest), body = { message, version: RUN_VERSION, os: USAGE_OS, launcher: USAGE_LAUNCHER };
+  if (email) body.email = email;
+  if (info.project) body.project = info.project;
+  if (typeof p.lang === 'string' && USAGE_LANG.test(p.lang)) body.lang = p.lang.slice(0, 8);
+  if (USAGE_BROWSERS.includes(p.browser)) body.browser = p.browser;
+  return fetch(USAGE_API + '/v1/editor/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'mnfst-run/' + RUN_VERSION }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) })
+    .then(r => r.ok ? { status: 'ok' } : { status: 'error', reason: r.status === 429 ? 'That\'s all the feedback we can take from here today. Thank you! Try again tomorrow, or email team@manifestx.dev.' : 'Couldn\'t send it. Check your connection and try again, or email team@manifestx.dev.' }, () => ({ status: 'error', reason: 'Couldn\'t send it. Check your connection and try again, or email team@manifestx.dev.' }));
+}
 function revealRoot() {
   const [cmd, args] = process.platform === 'darwin' ? ['open', [root]] : process.platform === 'win32' ? ['explorer', [root]] : ['xdg-open', [root]];
   try { const c = spawn(cmd, args, { detached: true, stdio: 'ignore' }); c.on('error', () => { }); c.unref(); return { status: 'ok' }; }
@@ -439,6 +526,7 @@ function revealRoot() {
 const EDIT_CODE = ['./serve.mjs', './preview-edit.js', './preview-edit-elements.json'].map(f => new URL(f, import.meta.url));
 const codeStamp = () => EDIT_CODE.map(u => { try { return statSync(u).mtimeMs; } catch { return 0; } }).join();
 const EDIT_STAMP = PREVIEW_EDIT_ENABLED ? codeStamp() : '', EDIT_JS = PREVIEW_EDIT_ENABLED ? readFileSync(new URL('./preview-edit.js', import.meta.url)) : null;
+if (PREVIEW_EDIT_ENABLED && !USAGE_OFF) { const t = setTimeout(usageSend, 15000); if (t.unref) t.unref(); }
 const PREVIEW_EDIT_SCRIPT = `<script src="/__mnfst_preview_edit__.js" data-token="${PREVIEW_EDIT_TOKEN}" defer>\x3c/script>`;
 
 // Load .env from the serving root (if present) and pre-build the inject
@@ -1198,19 +1286,38 @@ const DATA_IMAGE = /^data:image\/(png|jpeg|gif|webp|avif)[;,]/;
 const LOADS = { script: ['src', 'type'], iframe: ['src', 'srcdoc'], embed: ['src', 'srcdoc'], object: ['src', 'srcdoc', 'data'], frame: ['src', 'srcdoc'], link: ['href', 'rel'], base: ['href', 'rel'], meta: ['http-equiv', 'content'] };
 // Tooltip text is written as one quoted string, which the page shows and never runs.
 const TIP_NAME = /^x-tooltip(\.(top|bottom|start|end|center|corner))*$/;
-function plainTip(v) { v = String(v); return v.length < 1000 && /^'(?:[^'\\\r\n\u2028\u2029]|\\[^\r\n\u2028\u2029])*'$/.test(v); }
+// Only the escapes the bar writes (\\\\ and \\'): any other escape fails to parse in the browser, and modules then show the raw value as markup.
+function plainTip(v) { v = String(v); return v.length < 1000 && /^'(?:[^'\\\r\n\u2028\u2029]|\\['\\])*'$/.test(v); }
 const WORD = /^[a-z0-9][\w-]{0,79}$/i, ICON_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*:[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const BAR_DIRECTIVES = [
   [/^x-icon$/, (v) => ICON_NAME.test(v)],
   [/^x-code$/, (v, t) => t === 'pre' && (v === '' || WORD.test(v))],
   [/^x-date(\.(range|multiple))?$/, (v, t) => /^(input|button)$/.test(t) && v === ''],
   [/^x-combobox(\.(multiple|chips|create|strict))*$/, (v, t) => /^(input|textarea|button)$/.test(t) && (v === '' || WORD.test(v))],
-  [/^x-colorpicker\.swatch$/, (v, t) => t === 'button' && v === ''],
+  [/^x-colorpicker\.swatch$/, (v, t) => t === 'button' && (v === '' || /^\[\s*(['"])(solid|gradient|library)\1(\s*,\s*(['"])(solid|gradient|library)\4){0,2}\s*\]$/.test(v))],
   [/^x-submit$/, (v, t) => t === 'form' && v === ''],
   [/^x-dropdown(\.(hover|context))?$/, (v, t) => WORD.test(v)],
   [/^x-tab$/, (v) => WORD.test(v)],
-  [/^x-tabpanel$/, (v) => v === '' || WORD.test(v)]
+  [/^x-tabpanel$/, (v) => v === '' || WORD.test(v)],
+  [/^x-toast(\.(brand|accent|positive|negative|dismiss|long))*$/, (v) => plainTip(v)],
+  [/^x-chart(\.[a-z]+)?$/, (v, t) => /^(div|figure|section)$/.test(t) && chartLiteral(v)]
 ];
+// A chart's settings as plain values: keys, quoted words, numbers, true, false, null, lists and groups; nothing that runs.
+function chartLiteral(v) {
+  v = String(v); if (v.length > 20000) return false;
+  const re = /\s+|'(?:[^'\\\r\n\u2028\u2029]|\\['"\\])*'|"(?:[^"\\\r\n\u2028\u2029]|\\['"\\])*"|-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?|[{}\[\]:,]|[A-Za-z_$][\w$]*/gy;
+  const t = [];
+  while (re.lastIndex < v.length) { const at = re.lastIndex, m = re.exec(v); if (!m || m.index !== at) return false; if (m[0].trim()) t.push(m[0]); }
+  if (t[0] !== '{') return false;
+  const open = [];
+  for (let i = 0; i < t.length; i++) {
+    const x = t[i];
+    if (x === '{' || x === '[') open.push(x);
+    else if (x === '}' || x === ']') { if (open.pop() !== (x === '}' ? '{' : '[')) return false; if (!open.length && i !== t.length - 1) return false; }
+    else if (/^[A-Za-z_$]/.test(x) && !/^(true|false|null)$/.test(x) && !(/^[{,]$/.test(t[i - 1]) && t[i + 1] === ':' && open[open.length - 1] === '{')) return false;
+  }
+  return !open.length;
+}
 // undefined: not one of these, so the usual rules apply.
 function barDirective(n, value, t) {
   const d = BAR_DIRECTIVES.find(x => x[0].test(n)); if (!d) return undefined;
@@ -1224,6 +1331,8 @@ function attrRefusal(name, value, tag, bar) {
   if (bar && n === 'x-svg') return value != null && /^'\/?(?![\/\\])[\w%.-][^'\\\s"<>`:]*'$/.test(String(value).trim()) ? null : 'SVG elements take one file in this project here';
   // In the preview bar, the settings an element's own controls write: a name, an id or nothing, never an expression.
   if (bar && n.startsWith('x-')) { const why = barDirective(n, value, t); if (why !== undefined) return why; }
+  // A declarative chart evaluates these as code.
+  if (bar && (n === 'labels' || n === 'values')) return 'refused name';
   if (bar && n === 'action' && t === 'form') return value == null || /^(\/_forms(\/[a-z0-9_-]{1,40})?|https:\/\/[^\s"'<>\\]+)$/i.test(String(value).trim()) ? null : 'A form sends to Manifest Forms or a web address starting with https://';
   if (n === 'text' || n === 'srcdoc' || n === 'action' || n === 'formaction' || n.startsWith('on') || n.startsWith('x-') || n.startsWith('data-edit-')) return 'refused name';
   // In the preview bar, an embedded page may show a web address or one of the site's pages, never script.
@@ -1949,8 +2058,28 @@ function structuralMatch(p, manifest) {
 }
 // Elements whose content is code or raw text, never page copy.
 const NOT_COPY = /^(script|style|title|textarea|noscript|template|iframe|object|xmp|noembed|noframes|plaintext|svg|math)$/i;
+// Text an attribute shows from a local data source, translations included: replaced in the data file that holds it.
+function dataTextFiles(manifest) {
+  const out = new Set(), ok = (f) => { try { return statSync(f).size < 2e6; } catch { return false; } };
+  const walk = (v) => { if (typeof v === 'string') { if (/^\.?\/?[\w./-]+\.(json|csv|ya?ml)$/i.test(v)) { const f = resolveRel(v); if (f && !SEARCH_SKIP.has(basename(f)) && isFile(f) && ok(f) && !inRenderOutput(f, manifest) && !writeRefusal(f, 'data')) out.add(f); } } else if (v && typeof v === 'object') Object.values(v).forEach(walk); };
+  walk(manifest.data || {});
+  return [...out];
+}
+function writeDataText(p, manifest) {
+  if (p.before.length !== 1 || p.after.length !== 1) return { status: 'error', reason: 'malformed edit' };
+  const oldT = p.before[0].trim(), newT = p.after[0].trim();
+  if (!oldT || !newT) return { status: 'error', reason: 'Only existing text can be edited here.' };
+  if (oldT === newT) return { status: 'noop' };
+  const files = dataTextFiles(manifest), hits = searchHits(files, oldT, newT);
+  if (!hits.length) return { status: 'error', reason: searchHits(files, oldT, oldT).length ? 'Those words can\'t be written in that data file as typed. Ask your AI to change it.' : 'This comes from data that isn\'t in a file here. Ask your AI to change it.' };
+  if (hits.length > 1) return { status: 'error', reason: `This text appears ${hits.length} times (${whereList(hits)}), so it can't be told apart. Ask your AI to change it.` };
+  const h = hits[0], rel = relKey(relative(root, h.file));
+  commitFiles(new Map([[h.file, h.text.slice(0, h.index) + h.to + h.text.slice(h.index + h.len)]]));
+  return { status: 'written', file: rel, files: [rel] };
+}
 function writeTextEdit(p, manifest) {
   const bad = malformedText(p, true); if (bad) return { status: 'error', reason: bad };
+  if (p.data === true) return writeDataText(p, manifest);
   if (NOT_COPY.test(String(p.tag))) return { status: 'error', reason: 'This can\'t be changed here. Ask your AI to change it.' };
   const found = structuralMatch(p, manifest);
   if (!found) return writeTextSearch(p, manifest);
@@ -2958,8 +3087,92 @@ function componentFile(name, manifest) {
   const f = join(root, 'components', name + '.html');
   return isFile(f) ? f : null;
 }
+// Several selected elements changed as one: each is found before anything is written, tagged in memory so
+// earlier edits can't make the later ones lose their place, then changed in turn and snapshotted once.
+const GROUP_OPS = ['delete', 'cut', 'copy', 'duplicate', 'lock', 'classes', 'move'];
+function groupEdit(p, manifest) {
+  const items = Array.isArray(p.items) ? p.items : [], op = p.op, no = (reason) => ({ status: 'error', reason });
+  if (items.length < 2 || items.length > 200 || !GROUP_OPS.includes(op)) return no('malformed edit');
+  const hits = [];
+  for (const it of items) {
+    if (!it || typeof it !== 'object' || Array.isArray(it)) return no('malformed edit');
+    const bad = malformedAttr(it, false); if (bad) return no(bad);
+    const found = it.instance ? findInstanceTag(it, manifest) : findElement(it, manifest);
+    if (!found) return no('One of these isn\'t written in the page\'s files (it comes from data, markdown, or a script), so they can\'t be changed together. Ask your AI to change them.');
+    if (found.error) return no(found.error);
+    const { file, html, n } = found.match, rel = relKey(relative(root, file)), component = componentName(rel, manifest);
+    if (['html', 'head', 'body'].includes(n.name) || n.implied) return no('The page itself can\'t be changed with other elements.');
+    if (op !== 'lock' && inLoop(html, n)) return no('One of these repeats for each item in a list of data, so they can\'t be changed together. Ask your AI to change them.');
+    if (!it.instance && component && n.parent && n.parent.name === '#root' && !['lock', 'classes', 'copy'].includes(op)) return no('One of these is a whole component. Select its copy on the page instead.');
+    if ((op === 'duplicate' || op === 'move') && inTemplate(n)) return no('One of these shows only when something on the page is true, so they can\'t be ' + (op === 'move' ? 'moved' : 'duplicated') + ' together. Ask your AI to do it.');
+    hits.push({ file, html, n, i: hits.length });
+  }
+  const nests = op !== 'lock' && op !== 'classes';
+  for (const a of hits) for (const b of hits) if (a !== b && a.file === b.file && (a.n.tagStart === b.n.tagStart || nests && a.n.tagStart <= b.n.tagStart && b.n.closeEnd <= a.n.closeEnd)) return no(a.n.tagStart === b.n.tagStart ? 'The same element is picked twice.' : 'Pick elements that aren\'t inside one another.');
+  let target = null;
+  if (op === 'move') {
+    if (!['before', 'after', 'inside'].includes(p.where) || !p.target || typeof p.target !== 'object') return no('malformed edit');
+    const tbad = malformedAttr(p.target, false); if (tbad) return no(tbad);
+    const tf = p.target.instance ? findInstanceTag(p.target, manifest) : findElement(p.target, manifest);
+    if (!tf) return no('Where they would go isn\'t written in the page\'s files, so they can\'t go there. Ask your AI to place them.');
+    if (tf.error) return no(tf.error);
+    if (hits.some(h => h.file !== tf.match.file)) return no('Moving between a component and the page isn\'t possible here. Ask your AI to move them.');
+    const t = tf.match.n;
+    if (t.implied || t.name === 'html' || t.name === 'head' || inTemplate(t) || t.name === 'body' && p.where !== 'inside' || p.where === 'inside' && t.name === 'template') return no('They can\'t go there.');
+    if (hits.some(h => h.n.tagStart <= t.tagStart && t.closeEnd <= h.n.closeEnd)) return no('They can\'t go inside themselves.');
+    if (componentName(relKey(relative(root, tf.match.file)), manifest) && !p.target.instance && t.parent && t.parent.name === '#root' && p.where !== 'inside') return no('That\'s the whole component. Select its copy on the page instead.');
+    if (p.where === 'inside' && (t.void || /^(p|h[1-6]|a|button|span|label|img|svg|strong|em|b|i|small|code|input|select|textarea)$/.test(t.name) || /^x-/.test(t.name))) return no('That can\'t hold other elements.');
+    for (const h of hits) { const why = placeRefusal(p.where === 'inside' ? t : t.parent, h.n.name); if (why) return no(why); }
+    target = t;
+  }
+  const tok = 'data-pe-' + randomBytes(5).toString('hex'), texts = new Map();
+  const tag = (html, n, v) => { const at = n.tagStart + 1 + n.name.length; return html.slice(0, at) + ' ' + tok + '="' + v + '"' + html.slice(at); };
+  const marks = hits.map(h => ({ at: h.n.tagStart, file: h.file, n: h.n, v: String(h.i) }));
+  if (target) marks.push({ at: target.tagStart, file: hits[0].file, n: target, v: 't' });
+  for (const m of marks.sort((a, b) => b.at - a.at)) texts.set(m.file, tag(texts.get(m.file) ?? hits.find(h => h.file === m.file).html, m.n, m.v));
+  const strip = (t) => t.split(' ' + tok + '="').map((part, k) => k ? part.slice(part.indexOf('"') + 1) : part).join('');
+  const nodeIn = (html, v) => allElements(parseHTML(html)).find(k => !k.implied && attrOf(openOf(html, k), tok) === v);
+  const lead = (html, n) => lineOf(html, n).indent;
+  const markups = hits.map(h => { const html = texts.get(h.file), n = nodeIn(html, String(h.i)); return { file: h.file, markup: strip(html.slice(n.tagStart, n.closeEnd)), indent: lead(html, n) }; });
+  let clip = null, joined = null;
+  if (op === 'copy' || op === 'cut') {
+    joined = markups.map((m, k) => k ? '\n' + markups[0].indent + reindent(m.markup, m.indent, markups[0].indent) : m.markup).join('');
+    clip = 'c' + randomBytes(6).toString('hex');
+    clips.set(clip, { markup: joined, indent: markups[0].indent }); if (clips.size > 50) clips.delete(clips.keys().next().value);
+    if (op === 'copy') return { status: 'ok', clip, markup: joined };
+  }
+  for (const h of hits) {
+    let html = texts.get(h.file); const n = nodeIn(html, String(h.i)), open = openOf(html, n);
+    if (op === 'delete' || op === 'cut') html = removeNode(html, n);
+    else if (op === 'duplicate') { const at = lineOf(html, n); html = insertAfter(html, n, freshIds(strip(html.slice(n.tagStart, n.closeEnd)), strip(html)), at.indent); }
+    else if (op === 'lock') { const next = setAttr(open, 'data-locked', p.locked ? '' : null).replace(/ data-locked=""/, ' data-locked'); html = html.slice(0, n.tagStart) + next + html.slice(n.openEnd + 1); }
+    else if (op === 'classes') {
+      const add = Array.isArray(p.classes && p.classes.add) ? p.classes.add : [], drop = Array.isArray(p.classes && p.classes.remove) ? p.classes.remove : [];
+      const fine = (a) => a.length < 50 && a.every(c => typeof c === 'string' && /^[^\s"'<>`]{1,120}$/.test(c));
+      if (!fine(add) || !fine(drop)) return no('malformed edit');
+      // Each member loses the styles it has: swapping one style for another clears whichever each had.
+      const have = (attrOf(open, 'class') || '').split(/\s+/).filter(Boolean), gone = drop.filter(c => !add.includes(c));
+      const list = placeClasses(have.filter(c => !gone.includes(c)), add.filter((c, k, a) => !have.includes(c) && a.indexOf(c) === k));
+      html = html.slice(0, n.tagStart) + setAttr(open, 'class', list.length ? list.join(' ') : null) + html.slice(n.openEnd + 1);
+    }
+    else if (op === 'move') {
+      // The first goes where it was dropped, each next one after the one before.
+      const prev = h.i ? nodeIn(html, String(h.i - 1)) : nodeIn(html, 't'), where = h.i ? 'after' : p.where, at = lineOf(html, n);
+      const ins = placement(html, prev, where, html.slice(n.tagStart, n.closeEnd), at.indent), out = ins && moveText(html, removal(html, n), ins);
+      if (out == null) return no('They can\'t go there.');
+      html = out;
+    }
+    texts.set(h.file, html);
+  }
+  const files = new Map();
+  for (const [file, html] of texts) { const out = strip(html), was = hits.find(h => h.file === file).html; if (out !== was) files.set(file, out); }
+  if (!files.size) return { status: 'noop', file: relKey(relative(root, hits[0].file)) };
+  const id = snapshot(files); writeAll(files);
+  return { status: 'written', file: relKey(relative(root, hits[0].file)), files: [...files.keys()].map(f => relKey(relative(root, f))), undo: id, ...(clip ? { clip, markup: joined } : {}) };
+}
 function structureEdit(p, manifest) {
   if (!p || typeof p.op !== 'string') return { status: 'error', reason: 'malformed edit' };
+  if (p.group === true) return groupEdit(p, manifest);
   if (p.op === 'paste' && !clips.has(p.clip)) return { status: 'error', reason: 'Nothing to paste. Copy or cut an element first.' };
   const bad = malformedAttr(p, false); if (bad) return { status: 'error', reason: bad };
   const found = p.instance ? findInstanceTag(p, manifest) : findElement(p, manifest);
@@ -3008,7 +3221,8 @@ function structureEdit(p, manifest) {
     if (kids.length && !one || one && one.children.length) return { status: 'error', reason: 'This code block has parts the page adds, so it can\'t be changed here. Ask your AI to change it.' };
     const box = one || n, next = p.text.replace(/\r\n?/g, '\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     if (next === html.slice(box.innerStart, box.innerEnd)) return { status: 'noop', file: rel };
-    return write(new Map([[file, html.slice(0, box.innerStart) + next + html.slice(box.innerEnd)]]));
+    const out = html.slice(0, box.innerStart) + next + html.slice(box.innerEnd);
+    return write(new Map([[file, out]]), { region: out.slice(n.tagStart, n.closeEnd + next.length - (box.innerEnd - box.innerStart)), was: html.slice(n.tagStart, n.closeEnd) });
   }
   if (p.op === 'inner') {
     if (NOT_COPY.test(n.name)) return { status: 'error', reason: 'This can\'t be changed here. Ask your AI to change it.' };
@@ -3211,8 +3425,20 @@ function structureEdit(p, manifest) {
     const laid = layout(add, indentUnit(html)), ins = placement(html, t, where, laid, '', add);
     if (!ins) return { status: 'error', reason: 'It can\'t go inside there.' };
     // The page gets what the file got, so the new element's text still matches it.
-    const out = ins.text.trim() === add ? add : laid;
-    return write(new Map([[file, html.slice(0, ins.start) + ins.text + html.slice(ins.end)]]), { markup: out, created: null });
+    const out = ins.text.trim() === add ? add : laid, files = new Map([[file, html.slice(0, ins.start) + ins.text + html.slice(ins.end)]]);
+    // Code blocks take Manifest's code stylesheet, which pages don't load by default: it goes in beside the main one.
+    let stylesheet;
+    if (/^<pre\b[^>]*\bx-code\b/.test(add)) {
+      const home = join(root, 'index.html'), page = files.has(home) ? files.get(home) : existsSync(home) ? readFileSync(home, 'utf8') : '';
+      const head = page.match(/<head\b[^>]*>[\s\S]*?<\/head>/i), main = head && head[0].match(/<link\b[^>]*\bhref=["']((?:[^"']*\/)?)manifest(\.min)?\.css["'][^>]*>/i);
+      if (main && !/manifest\.code(\.min)?\.css/.test(head[0])) {
+        stylesheet = main[1] + 'manifest.code' + (main[2] || '') + '.css';
+        if (!/^([a-z][\w+.-]*:|\/)/i.test(stylesheet)) stylesheet = '/' + stylesheet;
+        const at = head.index + head[0].indexOf(main[0]) + main[0].length, ind = (page.slice(0, head.index + head[0].indexOf(main[0])).match(/\n([ \t]*)$/) || [, ''])[1];
+        files.set(home, page.slice(0, at) + '\n' + ind + '<link rel="stylesheet" href="' + escAttr(main[1] + 'manifest.code' + (main[2] || '') + '.css') + '">' + page.slice(at));
+      }
+    }
+    return write(files, { markup: out, created: null, ...(stylesheet ? { stylesheet, also: 'index.html' } : {}) });
   }
   if (!p.instance && component && n.parent && n.parent.name === '#root' && ['delete', 'cut', 'duplicate', 'component', 'up', 'down', 'move', 'retag'].includes(p.op)) return { status: 'error', reason: 'This is the whole component. Select its copy on the page instead.' };
   const done = (files, extra) => { const id = snapshot(files); writeAll(files); return { status: 'written', file: rel, component, undo: id, ...(inTemplate(n) ? { templated: true } : {}), ...extra }; };
@@ -3224,7 +3450,7 @@ function structureEdit(p, manifest) {
   }
   if (p.op === 'delete') return done(new Map([[file, removeNode(html, n)]]));
   if ((p.op === 'duplicate' || p.op === 'paste') && n.parent && n.parent.name === 'template') return { status: 'error', reason: 'That shows only when something on the page is true, so a second one wouldn\'t show. Ask your AI to add it.' };
-  if (p.op === 'paste') { const why = placeRefusal(n.parent, (clips.get(p.clip).markup.match(/^<([a-zA-Z][\w-]*)/) || [, ''])[1].toLowerCase()); if (why) return { status: 'error', reason: why }; }
+  if (p.op === 'paste') { const tops = parseHTML(clips.get(p.clip).markup).children.filter(k => !k.implied); for (const k of tops.length ? tops : [{ name: '' }]) { const why = placeRefusal(n.parent, k.name); if (why) return { status: 'error', reason: why }; } }
   if (p.op === 'duplicate') { const m = freshIds(markup, html); return done(new Map([[file, insertAfter(html, n, m, at.indent)]]), { markup: m }); }
   if (p.op === 'paste') { const c = clips.get(p.clip), m = freshIds(c.markup, html); return done(new Map([[file, insertAfter(html, n, m, c.indent)]]), { markup: m }); }
   if (p.op === 'outer') {
@@ -3235,7 +3461,9 @@ function structureEdit(p, manifest) {
     if (!(to === from || (FIELD_ROOTS.has(to) && FIELD_ROOTS.has(from)) || (to === 'svg' && svgFile))) return no;
     if (from !== 'svg' && NOT_COPY.test(from)) return no;
     // What's written in the source must be what the page shows, or the swap would lose it.
-    const bound = (k) => k.implied || /-/.test(k.name) || /^(template|slot|script|style|textarea|noscript)$/.test(k.name) || scanTag(openOf(html, k)).attrs.some(a => /^(x-|:|@)/.test(a.lower)) || k.children.some(bound);
+    // Settings the bar writes on an empty element (an avatar's or divider's x-icon) are fine: the page fills them, not the source.
+    const own = (k, a) => { const v = a.value == null ? '' : decodeEntities(a.value, true); return TIP_NAME.test(a.lower) ? plainTip(v) : barDirective(a.lower, v, k.name) === null && !k.children.length; };
+    const bound = (k) => k.implied || /-/.test(k.name) || /^(template|slot|script|style|textarea|noscript)$/.test(k.name) || scanTag(openOf(html, k)).attrs.some(a => /^(x-|:|@)/.test(a.lower) && !own(k, a)) || k.children.some(bound);
     if (svgFile ? n.children.some(bound) : bound(n)) return { status: 'error', reason: 'Part of this comes from data or a script, so it can\'t be changed here. Ask your AI to change it.' };
     let made = clean.markup;
     if (svgFile) {
@@ -3270,6 +3498,36 @@ function structureEdit(p, manifest) {
     const src = html.slice(box.tagStart, box.closeEnd);
     if (next === src) return { status: 'noop', file: rel };
     return write(new Map([[file, html.slice(0, box.tagStart) + next + html.slice(box.closeEnd)]]), { region: next });
+  }
+  if (p.op === 'redirect') {
+    const to = p.to == null ? null : String(p.to).trim();
+    if (n.name !== 'form' || p.instance || inTemplate(n) || (to != null && !/^\/(?![\/\\])[^\s"'<>`\\]{0,300}$/.test(to))) return { status: 'error', reason: 'malformed edit' };
+    const hids = allElements(parseHTML(html, n.innerStart, n.innerEnd)).filter(k => !k.implied && k.name === 'input' && !inTemplate(k) && (scanTag(html.slice(k.tagStart, k.openEnd + 1)).attrs.find(a => a.lower === 'name') || {}).value === '_redirect');
+    const open = setAttr(html.slice(n.tagStart, n.openEnd + 1), 'x-submit', to || p.submit === false ? null : '');
+    let inner = '', at = n.innerStart;
+    for (const k of hids.sort((a, b) => a.tagStart - b.tagStart)) { inner += html.slice(at, k.tagStart); at = k.closeEnd; }
+    inner += html.slice(at, n.innerEnd);
+    if (to) inner = '<input type="hidden" name="_redirect" value="' + escAttr(to) + '">' + inner;
+    const next = open + inner + html.slice(n.innerEnd, n.closeEnd), src = html.slice(n.tagStart, n.closeEnd);
+    if (next === src) return { status: 'noop', file: rel };
+    return write(new Map([[file, html.slice(0, n.tagStart) + next + html.slice(n.closeEnd)]]), { region: next });
+  }
+  // A button that goes to a page becomes a link styled as a button, and back again.
+  if (p.op === 'linkbutton') {
+    const no = { status: 'error', reason: 'This can\'t be changed here. Ask your AI to change it.' };
+    const to = p.to === 'a' ? 'a' : p.to === 'button' ? 'button' : null;
+    if (!to || n.name !== (to === 'a' ? 'button' : 'a') || p.instance || inTemplate(n) || n.void) return no;
+    const open = html.slice(n.tagStart, n.openEnd + 1), close = html.slice(n.innerEnd, n.closeEnd);
+    if (!new RegExp('^</' + n.name + '\\s*>$', 'i').test(close)) return no;
+    const href = to === 'a' ? String(p.href || '/').trim() : null;
+    if (to === 'a' && (!href || /[\s"'<>`\\]/.test(href) || attrRefusal('href', href, 'a', true))) return { status: 'error', reason: 'That address can\'t be used here.' };
+    const why = placeRefusal(n.parent, to); if (why) return { status: 'error', reason: why };
+    const drop = to === 'a' ? /^(role|:href|x-bind:href|type|popovertarget|popovertargetaction|disabled|form|formaction|formmethod|formtarget|formnovalidate|name|value|x-toast(\..*)?)$/ : /^(href|target|rel|download|hreflang|ping|referrerpolicy|role)$/;
+    let root = '<' + to;
+    for (const a of scanTag(open).attrs) if (!drop.test(a.lower)) root += ' ' + open.slice(a.start, a.end).trim();
+    if (to === 'a') root += ' href="' + escAttr(href) + '" role="button"';
+    const made = root + '>' + html.slice(n.innerStart, n.innerEnd) + '</' + to + '>';
+    return write(new Map([[file, html.slice(0, n.tagStart) + made + html.slice(n.closeEnd)]]), { region: made });
   }
   if (p.op === 'retag') {
     const no = { status: 'error', reason: 'This can\'t be replaced here. Ask your AI to change it.' };
@@ -3844,9 +4102,12 @@ function setTagFont(css, tag, role) {
   return css.replace(/\s*$/, '') + '\n\n@layer base {\n' + rule('    ') + '\n}\n';
 }
 // Project files outside the theme that use a font role: its font-<name> class or var(--font-<name>).
-function fontUses(name, manifest, theme) {
+function fontUses(name, manifest, theme) { return classUses(name.slice(2), name, manifest, theme); }
+// A gradient's bg-<name> class or var(--background-image-<name>).
+function gradientUses(name, manifest, theme) { return classUses('bg-' + name.slice(GRADIENT.length), name, manifest, theme); }
+function classUses(className, name, manifest, theme) {
   // A class in markup or scripts; in CSS only as a selector, since font-display (say) is also a property.
-  const cls = new RegExp('(^|[\\s"\'`:])' + name.slice(2) + '(?![\\w-]|\\s*:)'), sel = new RegExp('\\.' + name.slice(2) + '(?![\\w-])'), v = new RegExp('var\\(\\s*' + name + '\\s*[,)]'), files = [];
+  const cls = new RegExp('(^|[\\s"\'`:])' + className + '(?![\\w-]|\\s*:)'), sel = new RegExp('\\.' + className + '(?![\\w-])'), v = new RegExp('var\\(\\s*' + name + '\\s*[,)]'), files = [];
   for (const f of projectFiles(manifest, /\.(html|css|js|mjs|md|json)$/i)) {
     if (f === theme) continue;
     let t = ''; try { t = readFileSync(f, 'utf8'); } catch { continue; }
@@ -3855,6 +4116,9 @@ function fontUses(name, manifest, theme) {
   return files;
 }
 const usedIn = (what, used) => what + ' is used in ' + used.slice(0, 3).join(', ') + (used.length > 3 ? ' and ' + (used.length - 3) + ' more' : '');
+const GRADIENT = '--background-image-';
+// bg-<name> classes Tailwind already has for backgrounds.
+const GRADIENT_RESERVED = /^(none|cover|contain|auto|fixed|local|scroll|center|top|bottom|left|right|(left|right)-(top|bottom)|(top|bottom)-(left|right)|(no-)?repeat(-.*)?|space|round|clip-.*|origin-.*|blend-.*|linear(-.*)?|radial(-.*)?|conic(-.*)?|gradient-.*|transparent|current|inherit|white|black|position-.*|size-.*)$/;
 // Utility class names a font role can't take: font-bold and the rest are font weights.
 const FONT_RESERVED = /^(thin|extralight|light|normal|medium|semibold|bold|extrabold|black|weight(-.*)?)$/;
 function themeFonts(p, manifest) {
@@ -3891,6 +4155,26 @@ function themeFonts(p, manifest) {
     const taken = fontUses(n, manifest, t.file); if (taken.length) return { status: 'error', reason: usedIn('The class font-' + s, taken) + ' already. Choose another name.' };
     const out = css.replace(new RegExp(p.name.replace(/-/g, '\\-') + '(?![\\w-])', 'g'), n);
     return save(out, { name: n });
+  }
+  if (p.op === 'addgradient') {
+    const s = slug(p.label); if (!s) return { status: 'error', reason: 'Give the gradient a name, like Hero or Sunset.' };
+    const n = GRADIENT + s; if (names.has(n)) return { status: 'error', reason: 'There\'s already a gradient named ' + s + '.' };
+    if (names.has('--color-' + s)) return { status: 'error', reason: 'A colour is already named ' + s + ', and bg-' + s + ' would set both. Choose another name.' };
+    if (GRADIENT_RESERVED.test(s)) return { status: 'error', reason: 'bg-' + s + ' is already a background style. Choose another name.' };
+    const taken = gradientUses(n, manifest, t.file); if (taken.length) return { status: 'error', reason: usedIn('The class bg-' + s, taken) + ' already. Choose another name.' };
+    const c = (a, b) => names.has(a) ? 'var(' + a + ')' : names.has(b) ? 'var(' + b + ')' : null;
+    const from = c('--color-brand-surface', '--color-brand') || '#3b82f6', to = c('--color-accent-surface', '--color-accent') || '#a855f7';
+    const r = themeSet({ name: n, scope: 'light', value: 'linear-gradient(90deg, ' + from + ', ' + to + ')', dry: true }); if (r.status === 'error') return r;
+    return save(r.out, { name: n });
+  }
+  if (p.op === 'removegradient') {
+    if (typeof p.name !== 'string' || !/^--background-image-[a-z0-9][\w-]*$/.test(p.name) || !names.has(p.name)) return { status: 'error', reason: 'malformed edit' };
+    if (refs(p.name, css)) return { status: 'error', reason: 'Other theme settings use this gradient. Change them first.' };
+    const used = gradientUses(p.name, manifest, t.file);
+    if (used.length) return { status: 'error', reason: usedIn('This gradient', used) + '. Remove it there first.' };
+    let out = css;
+    for (;;) { const r = themeDeclRemove(out, p.name); if (r == null) break; out = r; }
+    return save(out);
   }
   if (p.op === 'removefont') {
     if (!role(p.name) || !names.has(p.name)) return { status: 'error', reason: 'malformed edit' };
@@ -4381,7 +4665,7 @@ const server = createServer((req, res) => {
     return;
   }
 
-  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/pages' || urlPath === '/__edit/restore' || urlPath === '/__edit/theme' || urlPath === '/__edit/reveal' || urlPath === '/__edit/fonts' || urlPath === '/__edit/font' || urlPath === '/__edit/copy' || urlPath === '/__edit/component' || urlPath === '/__edit/locale') {
+  if (urlPath === '/__edit/text' || urlPath === '/__edit/usage' || urlPath === '/__edit/feedback' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/pages' || urlPath === '/__edit/restore' || urlPath === '/__edit/theme' || urlPath === '/__edit/reveal' || urlPath === '/__edit/fonts' || urlPath === '/__edit/font' || urlPath === '/__edit/copy' || urlPath === '/__edit/component' || urlPath === '/__edit/locale') {
     if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
@@ -4396,6 +4680,7 @@ const server = createServer((req, res) => {
           const hp = hostedPlan(info);
           if (hp.plan) info.plan = hp.plan;
           if (hp.pending) info.planPending = true;
+          info.usage = usageShare();
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(info)); return;
         }
         if (urlPath === '/__edit/reveal') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(revealRoot())); return; }
@@ -4406,6 +4691,11 @@ const server = createServer((req, res) => {
           return;
         }
         const body = JSON.parse(raw);
+        if (urlPath === '/__edit/feedback') {
+          const reply = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+          return sendFeedback(body, manifest).then(reply, () => reply({ status: 'error', reason: 'Couldn\'t send it.' }));
+        }
+        if (urlPath === '/__edit/usage') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(usageEdit(body))); return; }
         if (urlPath === '/__edit/open') {
           const reply = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
           if (!body || typeof body.file !== 'string') return reply({ status: 'error', reason: 'malformed request' });

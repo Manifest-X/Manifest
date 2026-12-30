@@ -98,7 +98,7 @@ class TailwindCompiler {
             root: new RegExp(`${this.options.rootSelector}\\s*{([^}]*)}`, 'g'),
             theme: new RegExp(`${this.options.themeSelector}\\s*{([^}]*)}`, 'g'),
             variable: /--([\w-]+):\s*([^;]+);/g,
-            tailwindPrefix: /^(color|font|text|font-weight|tracking|leading|breakpoint|container|spacing|radius|shadow|inset-shadow|drop-shadow|blur|perspective|aspect|ease|animate|border-width|border-style|outline|outline-width|outline-style|ring|ring-offset|divide|accent|caret|decoration|placeholder|selection|scrollbar)-/
+            tailwindPrefix: /^(background-image|color|font|text|font-weight|tracking|leading|breakpoint|container|spacing|radius|shadow|inset-shadow|drop-shadow|blur|perspective|aspect|ease|animate|border-width|border-style|outline|outline-width|outline-style|ring|ring-offset|divide|accent|caret|decoration|placeholder|selection|scrollbar)-/
         };
 
         // Initialize utility generators from component
