@@ -50,7 +50,7 @@ describe('unknown options', () => {
 
 describe('commands it prints for the reader', () => {
     const SELF = `npx mnfst-publish@${PKG.version}`
-    const bare = /npx mnfst-publish(?!@\d+\.\d+\.\d+\b)/
+    const bare = /npx mnfst-publish\b(?!@\d+\.\d+\.\d+\b)/
 
     it('name this package at its own exact version', () => {
         expect(PKG.version).toMatch(/^\d+\.\d+\.\d+$/)

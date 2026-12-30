@@ -28,6 +28,45 @@ beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mnfst-starter-')
 afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }) })
 
 describe('mnfst-starter', () => {
+    // Any `npx mnfst-<name>` not followed by @x.y.z or the @<version> placeholder.
+    const BARE = /npx mnfst-[a-z]+\b(?!-)(?!@\d+\.\d+\.\d+\b|@<version>)/
+    const PKG = JSON.parse(fs.readFileSync(path.resolve(path.dirname(CLI), 'package.json'), 'utf8'))
+    const SELF = `npx mnfst-starter@${PKG.version}`
+
+    it('prints no command without a version after scaffolding', () => {
+        const plain = run(['--here', '--name', 'Site'])
+        expect(plain.status).toBe(0)
+        fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir)
+        const wired = run(['--here', '--name', 'Site', '--project-id=proj_1'])
+        expect(wired.status).toBe(0)
+        for (const r of [plain, wired]) {
+            const out = r.stdout + r.stderr
+            expect(out).not.toMatch(/npx/)
+            expect(out).toContain('README.md')
+            expect(out).toContain('https://manifestx.dev/docs')
+        }
+    })
+
+    it('names its own exact version in help and hints', () => {
+        expect(PKG.version).toMatch(/^\d+\.\d+\.\d+$/)
+        const help = run(['--help'])
+        expect(help.status).toBe(0)
+        expect(help.stdout).toContain(`Usage: ${SELF} [`)
+        const outs = [help.stdout, run(['Foo', '--frce']).stderr, run(['--name', 'Site']).stderr, run([]).stderr]
+        for (const out of outs) {
+            expect(out).toContain(SELF)
+            expect(out).not.toMatch(BARE)
+        }
+    })
+
+    it('the project README shows every command with a version', () => {
+        expect(run(['--here', '--name', 'Site']).status).toBe(0)
+        const readme = read('README.md')
+        for (const name of ['mnfst-starter', 'mnfst-run', 'mnfst-test', 'mnfst-render']) expect(readme).toContain(`npx ${name}@<version>`)
+        expect(readme).not.toMatch(BARE)
+        expect(readme).toContain('https://manifestx.dev/docs')
+    })
+
     it('plain run ignores MANIFEST_API_KEY and writes no MCP wiring', () => {
         const r = run(['--here', '--name', 'Site'], { MANIFEST_API_KEY: KEY })
         expect(r.status).toBe(0)

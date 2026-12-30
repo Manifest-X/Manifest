@@ -3,6 +3,9 @@
 const fs = require('fs');
 const path = require('path');
 
+// This command at its own exact version, for every line a reader may run next.
+const SELF = `npx mnfst-starter@${require('./package.json').version}`;
+
 // Default Manifest MCP endpoint. Override via --mcp-url for staging/local dev.
 const DEFAULT_MCP_URL = 'https://mcp.manifestx.dev/mcp';
 
@@ -43,7 +46,7 @@ function parseArgs(argv) {
       printUsage();
       process.exit(0);
     } else if (arg.startsWith('-')) {
-      fail(`unknown option "${flag}". Run npx mnfst-starter --help for the supported options.`);
+      fail(`unknown option "${flag}". Run ${SELF} --help for the supported options.`);
     } else {
       remaining.push(arg);
     }
@@ -70,14 +73,14 @@ function fail(message, usage = false) {
 }
 
 function printUsage(log = console.log) {
-  log('Usage: npx mnfst-starter [<project-name> | --here [--force]] [--name "<name>"] [--project-id=<id>] [--key=<api-key>] [--mcp-url=<url>]');
+  log(`Usage: ${SELF} [<project-name> | --here [--force]] [--name "<name>"] [--project-id=<id>] [--key=<api-key>] [--mcp-url=<url>]`);
   log('');
   log('Examples:');
-  log('  npx mnfst-starter MyProject                 # scaffold into ./MyProject');
-  log('  npx mnfst-starter "Playcom Platform"');
-  log('  npx mnfst-starter --here                    # scaffold into the current folder');
-  log('  npx mnfst-starter --here --name "My Site"   # current folder, explicit name');
-  log('  npx mnfst-starter my-site --name "My Site"  # ./my-site, named "My Site"');
+  log(`  ${SELF} MyProject                 # scaffold into ./MyProject`);
+  log(`  ${SELF} "Playcom Platform"`);
+  log(`  ${SELF} --here                    # scaffold into the current folder`);
+  log(`  ${SELF} --here --name "My Site"   # current folder, explicit name`);
+  log(`  ${SELF} my-site --name "My Site"  # ./my-site, named "My Site"`);
   log('');
   log('--here never overwrites existing files unless --force is given; --force');
   log('lists what it overwrote and keeps an existing manifest.json name unless --name is given.');
@@ -103,7 +106,7 @@ const name = here ? (displayName || path.basename(process.cwd())) : (displayName
 
 if (!here && !folder) {
   fail(displayName
-    ? `no folder name given; --name only sets the project name. Add a folder (npx mnfst-starter my-site --name "${displayName}") or use --here.`
+    ? `no folder name given; --name only sets the project name. Add a folder (${SELF} my-site --name "${displayName}") or use --here.`
     : 'give a folder name for the new project, or use --here to scaffold into the current folder.', true);
 }
 if (!name) fail('could not work out a project name; pass --name "<name>".', true);
@@ -356,10 +359,10 @@ jspm_packages/
     console.log('  .mcp.json  — connects this project (safe to commit)');
     if (apiKey) console.log('  .env       — API key for headless/automation (gitignored)');
     console.log('');
-    console.log('Next: preview it locally with `npx mnfst-run` (http://localhost:5001),');
-    console.log('or open the folder in Claude Code and ask it to build your site.');
+    console.log('Next: open the folder in Claude Code and ask it to build your site,');
+    console.log('or see README.md and https://manifestx.dev/docs to preview it locally.');
   } else {
-    console.log(`See README.md for more details, or run \`npx mnfst-run\` to preview locally.`);
+    console.log('See README.md and https://manifestx.dev/docs for more details, and for how to preview it locally.');
   }
 
 } catch (error) {
