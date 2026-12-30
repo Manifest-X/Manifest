@@ -35,7 +35,7 @@ let dir, port, token
 
 const start = (args, at = dir) => new Promise((resolve, reject) => {
     const ask = 49000 + Math.floor(Math.random() * 900)
-    const proc = spawn(process.execPath, [SERVE, at, '--no-open', '--no-idle-shutdown', '--port', String(ask), ...args], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const proc = spawn(process.execPath, [SERVE, at, '--no-open', '--no-idle-shutdown', '--port', String(ask), ...args], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, XDG_CONFIG_HOME: path.join(at, '.cfg-none'), MANIFEST_API_URL: 'http://127.0.0.1:9' } })
     let out = ''
     const t = setTimeout(() => reject(new Error('server did not start: ' + out)), 10000)
     const scan = c => { out += c; const m = out.match(/running at http:\/\/localhost:(\d+)/); if (m) { clearTimeout(t); resolve({ proc, port: +m[1] }) } }
@@ -189,6 +189,8 @@ it('reports where the project is hosted, from the project record or .mcp.json, a
             expect(r.elements.groups).toEqual(['Containers', 'Text', 'Media', 'Forms', 'Menus'])
             expect(r.elements.items.some(m => m.key === 'accordions' && m.group === 'Menus')).toBe(true)
             delete r.elements
+            expect([null, true, false, 'off']).toContain(r.usage)
+            delete r.usage
             expect(typeof r.name).toBe('string')
             if (r.name === path.basename(at)) delete r.name
             return r

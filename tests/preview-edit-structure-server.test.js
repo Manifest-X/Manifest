@@ -802,3 +802,19 @@ it('refuses group changes it can\'t make safely', async () => {
     expect((await group('retag', [title, first])).reason).toBe('malformed edit')
     expect(src('index.html')).toBe(PAGE)
 })
+
+it('keeps group styles a member already had, and checks group drops and pastes like single ones', async () => {
+    writeFileSync(path.join(dir, 'index.html'), PAGE.replace('<h1>Title</h1>', '<h1 class="text-brand">Title</h1>'))
+    await group('classes', [{ tag: 'h1', match: { class: 'text-brand' }, before: ['Title'] }, first], { classes: { add: ['text-brand'], remove: ['text-brand'] } })
+    expect(src('index.html')).toContain('<h1 class="text-brand">Title</h1>')
+    expect(src('index.html')).toContain('<p class="lead text-brand">One</p>')
+    writeFileSync(path.join(dir, 'index.html'), PAGE)
+
+    expect((await group('move', [first, second], { target: { page: '/', tag: 'x-card', match: {}, before: [], instance: { name: 'card', nth: 0 } }, where: 'inside' })).status).toBe('error')
+    expect((await group('move', [first, second], { target: { page: '/', ...title }, where: 'inside' })).reason).toMatch(/can't hold/)
+    expect(src('index.html')).toBe(PAGE)
+
+    const c = await group('copy', [title, first])
+    writeFileSync(path.join(dir, 'index.html'), PAGE.replace('<ul>', '<ul>\n    <li class="x">A</li>'))
+    expect((await structure({ op: 'paste', clip: c.clip, tag: 'li', match: { class: 'x' }, before: ['A'] })).status).toBe('error')
+})

@@ -23,6 +23,7 @@
     'html{--preview-edit-line:82 82 91}html[data-preview-dark]{--preview-edit-line:212 212 216}' +
     'html[data-preview-editing] body *{cursor:default!important}' +
     '[data-preview-edit-hover]{outline:1px solid rgb(var(--preview-edit-line) / .55)!important;outline-offset:1px!important}' +
+    '[data-preview-edit-member]{outline:1px solid rgb(var(--preview-edit-line) / .3)!important;outline-offset:1px!important}' +
     '[data-preview-edit-hover][data-locked]{outline-style:dashed!important}' +
     '[data-preview-edit-hidden]{display:none!important}' +
     '[data-preview-edit-target]{outline:2px dashed rgb(var(--preview-edit-line))!important;outline-offset:1px!important}' +
@@ -398,7 +399,7 @@
   var multi = null, panelGroup = false, box = null, gFrame = null, boxEl = null;
   function memberOf(n) { if (!multi || !n) return null; for (var i = 0; i < multi.length; i++) if (multi[i].contains(n)) return multi[i]; return null; }
   function docOrder(a, b) { return a === b ? 0 : a.compareDocumentPosition(b) & 4 ? -1 : 1; }
-  function mark(list, on) { (list || []).forEach(function (m) { if (on) m.setAttribute('data-preview-edit-selected', ''); else if (m !== sel) m.removeAttribute('data-preview-edit-selected'); }); }
+  function mark(list, on) { (list || []).forEach(function (m) { if (on) m.setAttribute('data-preview-edit-member', ''); else m.removeAttribute('data-preview-edit-member'); }); }
   function endGroup() { var was = multi; multi = null; mark(was, false); if (gFrame) gFrame.hidden = true; if (panelGroup) closePanel(); hideChip(); }
   function setMulti(list) {
     list = (list || []).filter(function (m, i, a) { return m && m.isConnected && !isPage(m) && a.indexOf(m) === i; });
@@ -411,6 +412,7 @@
   }
   function groupBase() { return multi ? multi.slice() : sel && !isPage(sel) ? [sel] : []; }
   function toggleMember(el) {
+    track('select.shift');
     var base = groupBase();
     if (base.indexOf(el) >= 0) base.splice(base.indexOf(el), 1);
     else { base = base.filter(function (b) { return !b.contains(el) && !el.contains(b); }); base.push(el); }
@@ -420,7 +422,7 @@
     if (!multi) return;
     chipEl = multi[0]; openFmt(false);
     chip.innerHTML = '<span class="ename">' + esc(multi.length + ' elements') + '</span><span class="sep"></span>' + btn('panel', svg('dots', 14), 'More options');
-    chip.hidden = false; placeChip();
+    chip.hidden = false; placeChip(); requestAnimationFrame(function () { if (multi) placeChip(); });
   }
   function groupRect() {
     var l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
@@ -430,14 +432,15 @@
   function placeGroup() {
     if (!multi.every(function (m) { return m.isConnected; })) { setMulti(multi); return; }
     var u = groupRect(), h = chip.offsetHeight, top = u.top - h - 6;
-    gFrame.style.left = u.left - 4 + 'px'; gFrame.style.top = u.top - 4 + 'px'; gFrame.style.width = u.width + 8 + 'px'; gFrame.style.height = u.height + 8 + 'px'; gFrame.hidden = false;
+    gFrame.style.left = u.left - 3 + 'px'; gFrame.style.top = u.top - 3 + 'px'; gFrame.style.width = u.width + 6 + 'px'; gFrame.style.height = u.height + 6 + 'px'; gFrame.hidden = false;
     if (top < 4) top = u.bottom + 6 + h <= innerHeight - floor() - 4 ? u.bottom + 6 : Math.max(4, u.top + 4);
     chip.style.left = Math.min(Math.max(4, u.left), innerWidth - chip.offsetWidth - 4) + 'px'; chip.style.top = top + 'px';
   }
-  // The box picks every selectable element wholly inside it, outermost first.
+  // The box picks what it touches at the level it's drawn in: the children of the deepest element holding all of it.
   function startBox(p) {
     if (active) commit();
     closePanel(); hideChip(); showGap(null); setHover(null); openMenu(false);
+    if (sel && !multi && !isPage(sel)) { sel.removeAttribute('data-preview-edit-selected'); mark([sel], true); }
     var cands = [];
     Array.prototype.forEach.call(document.body.querySelectorAll('*'), function (n) {
       if (/^(SCRIPT|STYLE|TEMPLATE|LINK|META)$/.test(n.tagName) || n === host || n.closest('[data-preview-edit-ui]')) return;
@@ -449,20 +452,21 @@
   function moveBox(x, y) {
     var l = Math.min(x, box.x), t = Math.min(y, box.y), r = Math.max(x, box.x), b = Math.max(y, box.y);
     boxEl.style.left = l + 'px'; boxEl.style.top = t + 'px'; boxEl.style.width = r - l + 'px'; boxEl.style.height = b - t + 'px'; boxEl.hidden = false;
-    var inside = box.cands.filter(function (c) { return c.r.left >= l && c.r.right <= r && c.r.top >= t && c.r.bottom <= b; }).map(function (c) {
-      if (!box.pick.has(c.n)) { var k = pickAt(c.n); box.pick.set(c.n, k === c.n && !isPage(k) ? k : null); }
-      return box.pick.get(c.n);
-    }).filter(Boolean);
-    var hits = inside.filter(function (n) { return !inside.some(function (o) { return o !== n && o.contains(n); }); });
+    var pk = function (n) { if (!box.pick.has(n)) { var k = pickAt(n); box.pick.set(n, k === n && !isPage(k)); } return box.pick.get(n); };
+    var up = function (n) { for (var a = n.parentElement; a && a !== document.body; a = a.parentElement) if (pk(a)) return a; return null; };
+    var ctx = null;
+    box.cands.forEach(function (c) { if (c.r.left <= l && c.r.right >= r && c.r.top <= t && c.r.bottom >= b && pk(c.n) && (!ctx || ctx.contains(c.n))) ctx = c.n; });
+    var hits = box.cands.filter(function (c) { return c.n !== ctx && c.r.left < r && c.r.right > l && c.r.top < b && c.r.bottom > t && pk(c.n) && up(c.n) === ctx; }).map(function (c) { return c.n; });
+    if (!hits.length && ctx) hits = [ctx];
     mark(box.hits.filter(function (n) { return hits.indexOf(n) < 0 && box.base.indexOf(n) < 0; }), false);
     mark(hits, true); box.hits = hits;
   }
   function endBox(keep) {
     var b = box; box = null; boxEl.hidden = true; if (!b) return;
     mark(b.hits.filter(function (n) { return b.base.indexOf(n) < 0; }), false);
-    if (!keep) { if (multi) groupChip(); else if (sel) showChip(sel); return; }
+    if (!keep) { if (multi) groupChip(); else if (sel) { mark([sel], false); var was = sel; sel = null; select(was); } return; }
     var hits = b.hits, base = b.base.filter(function (m) { return !hits.some(function (h) { return m.contains(h) || h.contains(m); }); });
-    multi = null; setMulti(base.concat(hits));
+    mark(b.base, false); multi = null; if (sel) { mark([sel], false); sel = null; } setMulti(base.concat(hits)); track('select.box');
   }
   function groupItems(list) { return list.map(function (m) { var b = identity(m), inst = instanceOf(m); if (inst) b.instance = inst; return b; }); }
   function groupOp(op, extra) {
@@ -477,15 +481,15 @@
       busyUntil = 0;
       if (res.clip) { session('clip', res.clip); if (navigator.clipboard) navigator.clipboard.writeText(res.markup).catch(function () { }); }
       if (res.status === 'ok') { closePanel(); toast('Copied. Select something and press ' + MOD + 'V to paste after it.'); return; }
-      if (res.status === 'noop') return;
-      if (res.status !== 'written') { toast(res.reason || 'Not changed.', true); return; }
+      if (res.status === 'noop') { if (multi) groupChip(); return; }
+      if (res.status !== 'written') { if (multi) groupChip(); toast(res.reason || 'Not changed.', true); return; }
       remember({ kind: 'struct', id: res.undo, label: res.file });
       hush(res.files);
       var du = groupInPlace(op, list, extra || {});
       if (du) { domUndo[res.undo] = du; if (op === 'cut') toast('Cut. Select something and press ' + MOD + 'V to paste it after.'); return; }
       if (op === 'cut') session('notice', { text: 'Cut. Select something and press ' + MOD + 'V to paste it after.' });
       location.reload();
-    }, function (e) { busyUntil = 0; toast(serverError(e).replace('Not saved', 'Not changed'), true); });
+    }, function (e) { busyUntil = 0; if (multi) groupChip(); toast(serverError(e).replace('Not saved', 'Not changed'), true); });
   }
   // Plain page elements change in place; anything in a component, a condition, or a list reloads.
   function groupInPlace(op, list, extra) {
@@ -505,7 +509,7 @@
     }
     if (op === 'move') {
       var t = extra.at, where = extra.where;
-      if (!t || !t.isConnected || where === 'inside' && Array.prototype.some.call(t.children, function (c) { return c.tagName === 'SCRIPT'; })) return null;
+      if (!t || !t.isConnected || where !== 'inside' && multiRoot(t) || where === 'inside' && Array.prototype.some.call(t.children, function (c) { return c.tagName === 'SCRIPT'; })) return null;
       var go = function () {
         list.forEach(function (m, i) {
           if (i) list[i - 1].parentNode.insertBefore(m, list[i - 1].nextSibling);
@@ -520,6 +524,7 @@
     return null;
   }
   function groupClasses(add, remove) {
+    if (multi.some(function (m) { return lockedRoot(m); })) { toast('One of these is locked. Unlock it to change it.'); return; }
     var list = multi.slice(), items = groupItems(list), was = list.map(function (m) { return m.getAttribute('class'); });
     var put = function (vals) { list.forEach(function (m, i) { if (vals[i] == null) m.removeAttribute('class'); else m.setAttribute('class', vals[i]); }); if (panelGroup && panel && !panel.hidden) fillStyles(qValue()); };
     list.forEach(function (m) { applyTo(m, { classes: { add: add, remove: remove } }); });
@@ -551,6 +556,7 @@
     else if (act === 'gcopy') groupOp('copy');
     else if (act === 'gcut') groupOp('cut');
     else if (act === 'gdelete') groupOp('delete');
+    else if (act === 'gunlock') groupOp('lock', { locked: false });
     else if (act === 'glock') groupOp('lock', { locked: !multi.every(function (m) { return lockedRoot(m) === m; }) });
     else if (act === 'gpaste') { var last = multi[multi.length - 1]; select(last); structure('paste', last); }
   }
@@ -599,7 +605,14 @@
   }
 
   // Talking to the dev server
+  var USAGE_PATHS = {
+    '/__edit/text': 'edit.text', '/__edit/attr': function (b) { return b.classes ? 'edit.styles' : 'edit.settings'; },
+    '/__edit/structure': function (b) { return (b.group ? 'edit.group.' : 'edit.') + b.op; }, '/__edit/pages': function (b) { return 'edit.pages.' + (b.op || 'change'); },
+    '/__edit/restore': function (b) { return b.back ? 'edit.undo' : 'edit.redo'; }, '/__edit/theme': 'edit.theme', '/__edit/font': 'edit.font', '/__edit/copy': 'edit.component-copy',
+    '/__edit/open': 'ui.open-file', '/__edit/reveal': 'ui.open-folder'
+  };
   function post(path, body) {
+    var tk = USAGE_PATHS && USAGE_PATHS[path]; if (tk) track(typeof tk === 'function' ? tk(body || {}) : tk);
     return fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Manifest-Edit': token }, body: JSON.stringify(body) })
       .then(function (r) { if (r.status === 403) throw new Error('stale'); return r.json(); }, function () { throw new Error('down'); });
   }
@@ -1460,7 +1473,7 @@
     ':host{--field:rgba(255,255,255,.7);--inv:#fff;--bg:rgba(255,255,255,.92);--line:rgba(0,0,0,.1);--fg:#52525b;--strong:#18181b;--on:rgba(0,0,0,.08);--hover:rgba(0,0,0,.05);--mute:#71717a;--err:#b42318;--sel:#fff;--shadow:0 8px 28px rgba(0,0,0,.12),0 1px 3px rgba(0,0,0,.08)}' +
     ':host([data-scheme=dark]){--field:rgba(0,0,0,.25);--inv:#18181b;--bg:rgba(30,30,33,.92);--line:rgba(255,255,255,.12);--fg:#a1a1aa;--strong:#fafafa;--on:rgba(255,255,255,.14);--hover:rgba(255,255,255,.07);--mute:#8b8b94;--err:#f97066;--sel:#3f3f46;--shadow:0 8px 28px rgba(0,0,0,.5),0 1px 3px rgba(0,0,0,.4)}' +
     '*{box-sizing:border-box}' +
-    '.fmenu,.ins,.panel{z-index:4}.ins{z-index:5}.ring{position:fixed;box-sizing:border-box;pointer-events:none;border:2px solid rgb(var(--preview-edit-line, 82 82 91))}.gframe{position:fixed;box-sizing:border-box;pointer-events:none;border:1px dashed rgb(var(--preview-edit-line, 82 82 91));border-radius:2px}.mbox{position:fixed;box-sizing:border-box;pointer-events:none;border:1px solid rgb(var(--preview-edit-line, 82 82 91));background:rgb(var(--preview-edit-line, 82 82 91) / .08)}.ring.hv{border-width:1px;border-color:rgb(var(--preview-edit-line, 82 82 91) / .55)}' +
+    '.fmenu,.ins,.panel{z-index:4}.ins{z-index:5}.ring{position:fixed;box-sizing:border-box;pointer-events:none;border:2px solid rgb(var(--preview-edit-line, 82 82 91))}.gframe{position:fixed;box-sizing:border-box;pointer-events:none;border:2px solid rgb(var(--preview-edit-line, 82 82 91))}.mbox{position:fixed;box-sizing:border-box;pointer-events:none;border:1px solid rgb(var(--preview-edit-line, 82 82 91));background:rgb(var(--preview-edit-line, 82 82 91) / .08)}.ring.hv{border-width:1px;border-color:rgb(var(--preview-edit-line, 82 82 91) / .55)}' +
     '.ltabs{display:flex;gap:2px;padding:2px;border-radius:8px;background:var(--hover)}.ltabs button{width:30px!important;height:24px!important;padding:0;border-radius:6px;color:var(--mute)}.ltabs button[aria-selected=true]{color:var(--strong);background:var(--inv);box-shadow:0 1px 2px rgba(0,0,0,.15)}' +
     '.lpages{flex:1;overflow:auto;padding:4px}.lpages[hidden]{display:none}.prow{display:flex;align-items:center;gap:6px;min-height:28px;padding:0 2px 0 8px;border-radius:6px;color:var(--strong);cursor:default}.prow:hover{background:var(--hover)}.prow.here{background:var(--on)}.prow.pat{color:var(--mute)}' +
     '.prow .li{flex:none;color:var(--mute)}.prow .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.prow button{flex:none;width:22px;height:22px;border-radius:5px;color:var(--mute);opacity:0}.prow:hover button,.prow button.on{opacity:1}.prow .flag{flex:none;color:var(--mute);display:flex}' +
@@ -1510,8 +1523,8 @@
     '.keys{margin:0 -8px}.keys .row{min-height:28px;padding:3px 8px}.keys kbd+kbd{margin-left:12px}.keys kbd,.lproj kbd{border:0;padding:0;color:var(--mute);font:12px system-ui,-apple-system,sans-serif}' +
     '.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}.links a,.links button{all:unset;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px;cursor:pointer}.links a:hover,.links button:hover{background:var(--on)}.links a.ol{background:none;box-shadow:inset 0 0 0 1px var(--line)}.links a.ol:hover{background:var(--hover)}.help hr{margin:14px 0;border:0;border-top:1px solid var(--line)}.links a:focus-visible,.links button:focus-visible{outline:2px solid var(--mute)}' +
     'kbd{font:11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;padding:3px 5px;border-radius:5px;border:1px solid var(--line);color:var(--fg);white-space:nowrap}' +
-    '.note{padding:6px 8px 4px;font-size:12px;color:var(--mute)}.dlg .note{margin:0;padding:18px 0 0}.note code{font:11px ui-monospace,Menlo,monospace}' +
-    '.toast{position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;width:max-content;max-width:min(90vw,460px);padding:6px 6px 6px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);color:var(--strong);transition:opacity .2s}' +
+    '.note{padding:6px 8px 4px;font-size:12px;color:var(--mute)}.dlg .note{margin:0;padding:18px 0 0}.fb .body{display:flex;flex-direction:column;gap:10px;padding-top:4px}.fb .seg{align-self:flex-start}.fb textarea,.fb input{all:unset;box-sizing:border-box;width:100%;padding:8px 10px;border-radius:8px;background:var(--field);box-shadow:inset 0 0 0 1px var(--mute);color:var(--strong);font:inherit;line-height:1.45;cursor:text}.fb textarea{min-height:120px;white-space:pre-wrap}.fb .fine{margin:0;font-size:12px;color:var(--fg)}.fb .acts{display:flex;justify-content:flex-end;gap:6px}.fb .acts .ghost{background:var(--hover);color:var(--strong)}.fb .fberr{color:var(--err)}.toast button{white-space:nowrap}.note code{font:11px ui-monospace,Menlo,monospace}' +
+    '.toast{position:absolute;z-index:4;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;width:max-content;max-width:min(90vw,460px);padding:6px 6px 6px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);color:var(--strong);transition:opacity .2s}' +
     '.toast:not(.act){padding:8px 12px;pointer-events:none}.toast button{width:auto;height:26px;padding:0 10px;border-radius:7px;background:var(--hover);color:var(--strong);font-size:12px}.toast button:hover{background:var(--on)}' +
     '.toast.err{color:var(--err)}.toast[hidden]{display:none}' +
     '.chip{position:fixed;display:flex;align-items:center;gap:1px;height:28px;padding:0 2px;border-radius:8px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);font-size:12px;white-space:nowrap}' +
@@ -1769,6 +1782,11 @@
       else if (act === 'uischeme') { store('uiScheme', b.getAttribute('data-v') === 'auto' ? null : b.getAttribute('data-v')); scheme(); pressIn(b); }
       else if (act === 'plus') openAdd();
       else if (act === 'toast' && toastEl._action) { var fn = toastEl._action; hideToast(); fn(); }
+      else if (act === 'toast-alt' && toastEl._alt) { var fa = toastEl._alt; hideToast(); fa(); }
+      else if (act === 'feedback') openFeedback();
+      else if (act === 'fbkind') { Array.prototype.forEach.call(help.querySelectorAll('[data-act=fbkind]'), function (k) { k.setAttribute('aria-pressed', String(k === b)); }); }
+      else if (act === 'fbsend') sendFeedback(b);
+      else if (act === 'usage') { if (info && info.usage !== 'off') setUsage(info.usage !== true); }
       else if (e.target.closest('.panel')) panelAct(act, b);
       else if (act === 'panel' && multi) { if (!panel.hidden && panelGroup) closePanel(); else openGroupPanel(null, lastTab()); }
       else if (act === 'panel') { var el = sel; if (el) { if (!panel.hidden && panelEl === el) closePanel(); else openPanel(el, null, lastTab()); } }
@@ -1886,12 +1904,12 @@
       '<a class="row" role="menuitem" href="' + esc(dashLink()) + '" target="_blank" rel="noopener" data-tip="' + (p.project ? 'Publishing, domains, analytics, team, and billing for this project' : 'Your Manifest projects: publishing, domains, analytics, team, and billing') + '"><span>' + 'Open project dashboard' + '</span>' + svg('open', 14) + '</a>' +
       '<button class="row" role="menuitem" data-act="reveal"><span>Open project folder</span></button>' + '</div>' +
       (p.staging || p.live ? '<div class="foot">' + (p.staging ? url(p.staging, 'Staging') : '') + (p.live ? url(p.live, 'Live') : '') + '</div>' : '') +
-      '<div class="foot"><h4 class="ed">Editor settings</h4>' + check('start', store('startInEdit'), 'Start in edit mode') + check('classnames', store('classNames'), 'Show class names in styles') +
+      '<div class="foot"><h4 class="ed">Editor settings</h4>' + check('start', store('startInEdit'), 'Start in edit mode') + check('classnames', store('classNames'), 'Show class names in styles') + (p.usage === 'off' ? '' : check('usage', p.usage === true, 'Share usage stats').replace('<button class="row"', '<button class="row" data-tip="' + esc(USAGE_TIP) + '"')) +
       '<div class="row"><span>Bar and panel position</span><span class="seg">' + pins + '</span></div>' +
       '<div class="row"><span>Editor language</span>' + pickBtn('uilang', store('uiLang') ? LANGS[store('uiLang')] : 'Auto (' + LANGS[autoLang()] + ')', 'Language', !!store('uiLang')) + '</div>' +
       '<div class="row"><span>Editor colour mode</span><span class="seg">' + [['auto', 'Auto (match the page)', 'sunMoon'], ['light', 'Light', 'sun'], ['dark', 'Dark', 'moon']].map(function (k) { return '<button data-act="uischeme" data-v="' + k[0] + '" aria-pressed="' + ((store('uiScheme') || 'auto') === k[0]) + '" title="' + k[1] + '" aria-label="' + k[1] + '">' + svg(k[2], 14) + '</button>'; }).join('') + '</span></div>' +
       '<button class="row" role="menuitem" data-act="hide"><span>Hide this bar</span><kbd>' + HIDE_KEY + '</kbd></button></div>' +
-      '<div class="foot"><button class="row" role="menuitem" data-act="help"><span>Help and shortcuts</span><kbd>?</kbd></button></div>';
+      '<div class="foot"><button class="row" role="menuitem" data-act="feedback"><span>Send feedback</span></button><button class="row" role="menuitem" data-act="help"><span>Help and shortcuts</span><kbd>?</kbd></button></div>';
   }
   // Dropdowns in the Manifest style (never a native select): a button that opens a checked list.
   var PICKS = {
@@ -1948,7 +1966,60 @@
       key([MOD + 'B', MOD + 'I', MOD + 'U', MOD + 'K'], 'Bold, italic, underline, link') + key([MOD + 'Z', MOD + SHIFT + 'Z'], 'Undo, redo (or ' + ALT + 'Z)') + key([LAYERS_KEY], 'Show or hide layers') + key([THEME_KEY], 'Edit theme') + key([OPTIONS_KEY], 'Options') + key([PAGES_KEY], 'Pages') + key([HIDE_KEY], 'Hide or show the bar') + '</div>' +
       '<hr><div class="links"><a href="' + DOCS + '" target="_blank" rel="noopener">Manifest docs' + svg('open', 13) + '</a><a class="ol" href="https://manifestx.dev" target="_blank" rel="noopener">Manifest website' + svg('open', 13) + '</a></div></div></div>';
   }
-  function openHelp() { openMenu(false); hideToast(); if (!help.open) { help.innerHTML = helpHtml(); help.showModal(); help.focus(); } }
+  function openHelp() { track('ui.help'); openMenu(false); hideToast(); if (!help.open) { help.innerHTML = helpHtml(); help.showModal(); help.focus(); } }
+  // Feedback to the Manifest team, in the help dialog.
+  function openFeedback() {
+    openMenu(false); hideToast(); if (help.open) help.close();
+    help.innerHTML = '<div class="dlg fb"><div class="head">' + LOGO + '<strong id="help-title">Send feedback</strong><span class="grow"></span>' +
+      '<button data-act="close" aria-label="Close" title="Close (Esc)">' + svg('close', 15) + '</button></div><div class="body">' +
+      '<span class="seg txt" role="group" aria-label="Kind">' + [['idea', 'Idea'], ['issue', 'Problem'], ['other', 'Other']].map(function (k, i) { return '<button data-act="fbkind" data-v="' + k[0] + '" aria-pressed="' + !i + '">' + k[1] + '</button>'; }).join('') + '</span>' +
+      '<textarea name="fbmsg" maxlength="4000" aria-label="Feedback" placeholder="What would make the editor better, or what went wrong?"></textarea>' +
+      '<input name="fbemail" type="email" maxlength="200" aria-label="Email" placeholder="Your email, if you\'d like a reply">' +
+      '<p class="fine">Sent to the Manifest team with your editor version, language, browser, and this project\'s id, which links to its owner\'s Manifest account.</p><p class="fine fberr" role="alert" hidden></p>' +
+      '<div class="acts"><button class="ghost primary" data-act="close">Cancel</button><button class="primary" data-act="fbsend">Send</button></div></div></div>';
+    help.showModal(); var t = help.querySelector('[name=fbmsg]'); if (t) t.focus();
+    track('ui.feedback');
+  }
+  function sendFeedback(b) {
+    var kind = help.querySelector('[data-act=fbkind][aria-pressed=true]'), msg = help.querySelector('[name=fbmsg]'), mail = help.querySelector('[name=fbemail]');
+    var say = function (t) { var e = help.querySelector('.fberr'); if (e) { e.textContent = tr(t); e.hidden = !t; } };
+    if (!msg || msg.value.trim().length < 3) { say('Write a few words first.'); if (msg) msg.focus(); return; }
+    b.disabled = true; say('');
+    post('/__edit/feedback', { kind: kind ? kind.getAttribute('data-v') : 'other', message: msg.value, email: mail ? mail.value : '', lang: l10nLang || 'en', browser: browserKind() }).then(function (r) {
+      b.disabled = false;
+      if (r.status !== 'ok') { say(r.reason || 'Couldn\'t send it.'); return; }
+      if (help.open) help.close(); toast('Thanks! Your feedback was sent to the Manifest team.');
+    }, function (e) { b.disabled = false; say(serverError(e).replace('Not saved', 'Not sent')); });
+  }
+  // Usage stats: counts of what's used, summed on this machine by the dev server; nothing is kept or sent without a yes.
+  var usageQ = { actions: {}, n: 0, minutes: 0, session: false }, usageMin = 0, usageOpened = false;
+  var USAGE_TIP = 'Counts of which editor tools you use, with your editor version, language, system, and browser, sent once a day to help improve Manifest. Never your pages, text, or files.';
+  function browserKind() { var u = navigator.userAgent; return /Electron|Claude\//.test(u) ? 'app' : /Edg\//.test(u) ? 'edge' : /Firefox\//.test(u) ? 'firefox' : /Chrome\//.test(u) ? 'chrome' : /Safari\//.test(u) ? 'safari' : 'other'; }
+  function usageTick() { var m = Math.floor(Date.now() / 60000); if (m !== usageMin) { usageMin = m; usageQ.minutes++; if (usageQ.minutes >= 30) flushUsage(); } }
+  function track(name) {
+    if (!info || info.usage !== true || !name) return;
+    name = String(name).toLowerCase().replace(/[^a-z0-9:._-]+/g, '-').slice(0, 48);
+    if (!/^[a-z]/.test(name)) return;
+    usageQ.actions[name] = (usageQ.actions[name] || 0) + 1; usageQ.n++; usageTick();
+    if (usageQ.n >= 40) flushUsage();
+  }
+  function flushUsage() {
+    if (!info || info.usage !== true || !(usageQ.n || usageQ.minutes || usageQ.session)) return;
+    var body = { lang: l10nLang || 'en', browser: browserKind(), minutes: usageQ.minutes, session: usageQ.session, actions: usageQ.actions };
+    usageQ = { actions: {}, n: 0, minutes: 0, session: false };
+    try { fetch('/__edit/usage', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', 'X-Manifest-Edit': token }, body: JSON.stringify(body) }).catch(function () { }); } catch (e) { }
+  }
+  function setUsage(on) {
+    post('/__edit/usage', { share: on }).then(function (r) { if (r && info) { info.usage = r.share; render(); if (on) { usageQ.session = true; track('ui.usage-on'); } } }, function () { });
+  }
+  // Asked once per browser session, on entering edit mode, until answered.
+  function askUsage() {
+    if (!info || info.usage !== null || session('usageAsked') || !toastEl.hidden) return;
+    session('usageAsked', true);
+    toast('Help improve Manifest by sharing usage stats? Counts of the tools you use, sent once a day. Never your content.', false, { label: 'Share', fn: function () { setUsage(true); }, alt: { label: 'No thanks', fn: function () { setUsage(false); } } }, true);
+  }
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') flushUsage(); });
+  addEventListener('pagehide', flushUsage);
   function loadInfo() {
     post('/__edit/project', {}).then(function (r) {
       var same = JSON.stringify(r) === JSON.stringify(info); info = r; if (!same) { render(); badge(); if (panelEl && panelTab === 'add') fillAdd(qValue()); if (layers && !layers.hidden) queueLayers(false); }
@@ -1984,8 +2055,8 @@
   // A note above the bar; errors stay longer, sticky notes stay until the edit ends.
   function toast(msg, isError, action, sticky) {
     if (!menu.hidden) openMenu(false);
-    toastEl.innerHTML = '<span>' + esc(msg) + '</span>' + (action ? '<button data-act="toast">' + esc(action.label) + '</button>' : '');
-    toastEl._action = action ? action.fn : null;
+    toastEl.innerHTML = '<span>' + esc(msg) + '</span>' + (action && action.alt ? '<button data-act="toast-alt">' + esc(action.alt.label) + '</button>' : '') + (action ? '<button data-act="toast">' + esc(action.label) + '</button>' : '');
+    toastEl._action = action ? action.fn : null; toastEl._alt = action && action.alt ? action.alt.fn : null;
     toastEl.className = 'toast' + (isError ? ' err' : '') + (action ? ' act' : '');
     if (sticky) toastEl.dataset.sticky = '1'; else delete toastEl.dataset.sticky;
     toastEl.hidden = false; toastEl.style.opacity = '1';
@@ -2095,8 +2166,8 @@
     panelTab = tab; if (!adding) session('tab', tab);
     if (isPage(panelEl) && !adding) panelH = pageH[tab] || 420;
     var el = panelEl, locked = tab !== 'element' && lockedRoot(el);
-    if (panelGroup) locked = false;
-    var body = panelGroup ? (tab === 'styles' ? stylesTab(el) : groupTab()) : locked ? lockedTab(tab) : tab === 'element' ? elementTab(el) : tab === 'add' ? addTab(el) : tab === 'styles' ? stylesTab(el) : settingsTab(labelled(el) || el);
+    if (panelGroup) locked = tab === 'styles' && multi.some(function (m) { return lockedRoot(m); });
+    var body = locked && panelGroup ? groupLockedTab() : locked ? lockedTab(tab) : panelGroup ? (tab === 'styles' ? stylesTab(el) : groupTab()) : tab === 'element' ? elementTab(el) : tab === 'add' ? addTab(el) : tab === 'styles' ? stylesTab(el) : settingsTab(labelled(el) || el);
     if (!locked && !panelGroup && (tab === 'styles' || tab === 'settings')) body = scopeBar(el, tab) + body;
     var top = panelTop(tab), tabs = !adding && !panel.hidden && panel._top === top.replace(/aria-selected="(true|false)"/g, '') && panel.querySelector('.ptop .tabs'), pb = tabs && panel.querySelector('.pbody');
     if (pb) {
@@ -2111,6 +2182,10 @@
     placePanel();
     var f = (focus && panel.querySelector(focus)) || ((tab === 'styles' || tab === 'add') && !locked ? panel.querySelector('[name=q]') : tab === 'element' ? panel.querySelector('.it:not([disabled])') : panel.querySelector('[aria-selected=true]'));
     if (f) { f.focus(); if (f.select && f.type === 'text') f.select(); }
+  }
+  function groupLockedTab() {
+    var held = multi.some(function (m) { var l = lockedRoot(m); return l && l !== m; });
+    return '<div class="locked">' + svg('lock', 18) + '<span>' + (held ? 'Something around one of these is locked. Select it to unlock.' : 'One of these is locked. Unlock it to change it.') + '</span>' + (held ? '' : '<button data-act="gunlock" class="ghost">Unlock</button>') + '</div>';
   }
   function lockedTab(tab) {
     return '<div class="locked">' + svg('lock', 18) + '<span>' + (tab === 'add' ? 'This is locked, so nothing can be added beside it here.' : 'This is locked, so its ' + (tab === 'styles' ? 'styles' : 'settings') + ' can\'t be changed here.') + '</span>' +
@@ -2245,7 +2320,7 @@
       if (res.status !== 'written') { toast(res.reason || 'Not changed.', true); return; }
       quiet[res.file] = Date.now() + 4000;
       var m = { tag: body.tag, match: body.match, set: { 'data-locked': on ? '' : null } };
-      if (inst) setAttrs(el, m.set); else attrApplied(res, m, null);
+      if (inst || !res.component) { quiet[res.file] = Date.now() + 4000; setAttrs(el, m.set); } else attrApplied(res, m, null);
       domUndo[res.undo] = { back: function () { setAttrs(el, { 'data-locked': on ? null : '' }); }, fwd: function () { setAttrs(el, { 'data-locked': on ? '' : null }); } };
       remember({ kind: 'struct', id: res.undo, label: res.file });
       select(null); select(el);
@@ -3055,7 +3130,7 @@
     if (on.indexOf(c) >= 0) remove.push(c);
     else {
       add.push(c);
-      if (entry) (panelGroup && multi ? anyClasses() : on).forEach(function (x) { if (catalog.some(function (e) { return e.c === x && e.g === entry.g && e.k === entry.k; })) remove.push(x); });
+      if (entry) (panelGroup && multi ? anyClasses() : on).forEach(function (x) { if (x !== c && catalog.some(function (e) { return e.c === x && e.g === entry.g && e.k === entry.k; })) remove.push(x); });
     }
     saveClasses(el, add, remove);
   }
@@ -3932,7 +4007,8 @@
   function panelAct(act, b) {
     var el = panelEl || sel; if (!el) return;
     var v = b.getAttribute('data-v');
-    if (panelGroup && /^g(unselect|duplicate|copy|cut|delete|lock|paste)$/.test(act)) { groupAct(act); return; }
+    if (act === 'tab') track('panel.' + v);
+    if (panelGroup && /^g?(unselect|duplicate|copy|cut|delete|lock|unlock|paste)$/.test(act)) { groupAct(act.charAt(0) === 'g' ? act : 'g' + act); return; }
     if (act === 'tab') showTab(v);
     else if (act === 'parent') selectParent();
     else if (act === 'child') selectChild();
@@ -4392,6 +4468,7 @@
   }
 
   function setMode(on) {
+    if (on && !mode) { if (!usageOpened) { usageOpened = true; usageQ.session = true; } track('ui.edit-mode'); setTimeout(askUsage, 1500); }
     mode = on;
     if (on) document.documentElement.setAttribute('data-preview-editing', ''); else document.documentElement.removeAttribute('data-preview-editing');
     if (!on) { if (active) commit(); endCode(true); closeEditPop(); setHover(null); dropGap(); closePanel(); select(null); setTarget(null); hideChip(); if (fmenu) fmenu.hidden = true; if (layers && !layers.hidden && layersOn) hub(null); }
@@ -4928,6 +5005,7 @@
     if (!panel.hidden) closePanel();
     if (active && !active.el.contains(e.target)) commit();
     if (e.button !== 0 || !editing(e) || (active && active.el.contains(e.target))) return;
+    if (info && info.usage === true) usageTick();
     e.preventDefault(); e.stopPropagation();
     // Shift: a click adds or takes out an element, a drag draws a box; nothing moves.
     if (e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {

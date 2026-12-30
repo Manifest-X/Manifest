@@ -430,6 +430,101 @@ function hostedPlan(info) {
   })();
   return { pending: true };
 }
+// Editor usage: per-day counts kept on this machine, sent at most once a day, and only after the user says yes.
+const USAGE_API = (process.env.MANIFEST_API_URL || 'https://api.manifestx.dev').replace(/\/+$/, '');
+const USAGE_OFF = process.env.DO_NOT_TRACK === '1' || process.env.MANIFEST_TELEMETRY === '0' || !!process.env.CI;
+const USAGE_FILE = join(process.env.XDG_CONFIG_HOME || (process.platform === 'win32' ? process.env.APPDATA || join(homedir(), 'AppData', 'Roaming') : join(homedir(), '.config')), 'manifest', 'editor.json');
+const RUN_VERSION = (() => { try { return String(JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version).slice(0, 20); } catch { return 'unknown'; } })();
+const USAGE_OS = process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : process.platform === 'linux' ? 'linux' : 'other';
+const USAGE_LAUNCHER = (() => {
+  const e = process.env;
+  if (e.CLAUDECODE || e.CLAUDE_CODE_ENTRYPOINT) return /desktop/i.test(e.CLAUDE_CODE_ENTRYPOINT || '') ? 'claude-desktop' : 'claude-code';
+  if (Object.keys(e).some(k => /^CODEX_/.test(k))) return 'codex';
+  if (/cursor/i.test(e.TERM_PROGRAM || '') || e.CURSOR_TRACE_ID) return 'cursor';
+  if (e.TERM_PROGRAM === 'vscode') return 'vscode';
+  return e.TERM_PROGRAM || e.TERM ? 'terminal' : 'other';
+})();
+const USAGE_ACT = /^[a-z][a-z0-9:._-]{0,47}$/, USAGE_BROWSERS = ['chrome', 'safari', 'firefox', 'edge', 'app', 'other'], USAGE_LANG = /^[a-z]{2,3}(-[a-z0-9]{2,4})?$/i;
+let usageSending = false;
+const usageDay = () => new Date().toISOString().slice(0, 10);
+// Read fresh each time: several dev servers share the file, and a no on disk always wins.
+function usageState() {
+  let u; try { u = JSON.parse(readFileSync(USAGE_FILE, 'utf8')); } catch { u = {}; }
+  if (!u || typeof u !== 'object' || Array.isArray(u)) u = {};
+  if (u.share !== true) return { share: typeof u.share === 'boolean' ? u.share : undefined, days: {} };
+  if (!u.days || typeof u.days !== 'object' || Array.isArray(u.days)) u.days = {};
+  return u;
+}
+function usageShare() { return USAGE_OFF ? 'off' : typeof usageState().share === 'boolean' ? usageState().share : null; }
+// A no keeps only the answer. Written whole, then renamed into place.
+function usageWrite(u) {
+  try {
+    mkdirSync(dirname(USAGE_FILE), { recursive: true });
+    const tmp = USAGE_FILE + '.' + process.pid + '.tmp';
+    writeFileSync(tmp, JSON.stringify(u.share === true ? u : { share: u.share }), { mode: 0o600 });
+    renameSync(tmp, USAGE_FILE);
+  } catch { }
+}
+function usageEdit(p) {
+  if (USAGE_OFF || !p || typeof p !== 'object') return { status: 'ok', share: usageShare() };
+  const u = usageState();
+  if (typeof p.share === 'boolean') {
+    const next = p.share ? { share: true, install: /^[0-9a-f]{32}$/.test(u.install || '') ? u.install : randomBytes(16).toString('hex'), days: u.days || {} } : { share: false };
+    usageWrite(next);
+    return { status: 'ok', share: p.share };
+  }
+  if (u.share !== true) return { status: 'ok', share: usageShare() };
+  const acts = p.actions && typeof p.actions === 'object' ? Object.entries(p.actions).slice(0, 200).filter(([k, v]) => USAGE_ACT.test(k) && Number.isInteger(v) && v > 0) : [];
+  const mins = Number.isInteger(p.minutes) && p.minutes > 0 ? Math.min(p.minutes, 60) : 0;
+  if (!acts.length && !mins && p.session !== true) return { status: 'ok', share: true };
+  const d = u.days[usageDay()] || (u.days[usageDay()] = { minutes: 0, sessions: 0, actions: {} });
+  d.version = RUN_VERSION; d.os = USAGE_OS; d.launcher = USAGE_LAUNCHER;
+  if (typeof p.lang === 'string' && USAGE_LANG.test(p.lang)) d.lang = p.lang.slice(0, 8);
+  if (USAGE_BROWSERS.includes(p.browser)) d.browser = p.browser;
+  d.minutes = Math.min(1440, (d.minutes | 0) + mins);
+  if (p.session === true) d.sessions = Math.min(500, (d.sessions | 0) + 1);
+  if (!d.actions || typeof d.actions !== 'object') d.actions = {};
+  for (const [k, v] of acts) if (k in d.actions || Object.keys(d.actions).length < 200) d.actions[k] = Math.min(100000, (d.actions[k] || 0) + Math.min(v, 1000));
+  usageWrite(u); usageSend();
+  return { status: 'ok', share: true };
+}
+// Finished days go up together, as many as fit in 30 KB; a failed send waits six hours; days older than 29 are dropped.
+function usageSend() {
+  const u = usageState(), today = usageDay();
+  if (USAGE_OFF || u.share !== true || usageSending || !/^[0-9a-f]{32}$/.test(u.install || '')) return;
+  const cutoff = new Date(Date.now() - 29 * 864e5).toISOString().slice(0, 10);
+  let pruned = false;
+  for (const k of Object.keys(u.days)) if (!/^\d{4}-\d\d-\d\d$/.test(k) || k < cutoff) { delete u.days[k]; pruned = true; }
+  if (pruned) usageWrite(u);
+  if (u.tried && Date.now() - u.tried < 6 * 3600e3) return;
+  const pack = (day) => { const d = u.days[day] || {}, top = Object.entries(d.actions || {}).sort((a, b) => b[1] - a[1]).slice(0, 200); return { day, version: d.version || RUN_VERSION, lang: d.lang || 'en', os: d.os || USAGE_OS, browser: d.browser || 'other', launcher: d.launcher || USAGE_LAUNCHER, minutes: Math.min(1440, d.minutes | 0), sessions: Math.min(500, d.sessions | 0), actions: Object.fromEntries(top) }; };
+  const days = [];
+  for (const day of Object.keys(u.days).filter(k => k < today).sort().slice(0, 7)) {
+    const next = days.concat(pack(day));
+    if (days.length && JSON.stringify({ install: u.install, days: next }).length > 30000) break;
+    days.push(pack(day));
+  }
+  if (!days.length) return;
+  usageSending = true; u.tried = Date.now(); usageWrite(u);
+  const sent = days.map(d => d.day);
+  const settle = (drop) => { const now = usageState(); if (now.share === true) { if (drop) { for (const d of sent) delete now.days[d]; delete now.tried; } else now.tried = Date.now(); usageWrite(now); } usageSending = false; };
+  fetch(USAGE_API + '/v1/editor/usage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'mnfst-run/' + RUN_VERSION }, body: JSON.stringify({ install: u.install, days }), signal: AbortSignal.timeout(5000) })
+    .then(r => settle(r.ok || r.status === 400), () => settle(false));
+}
+// Feedback from the bar, relayed with the editor's version, language, browser, and the project's id.
+function sendFeedback(p, manifest) {
+  const message = p && typeof p.message === 'string' ? p.message.trim() : '', email = p && typeof p.email === 'string' ? p.email.trim() : '';
+  if (!p || !['idea', 'issue', 'other'].includes(p.kind) || message.length < 3) return Promise.resolve({ status: 'error', reason: 'Write a few words first.' });
+  if (message.length > 4000) return Promise.resolve({ status: 'error', reason: 'That\'s a bit long. Keep it under 4,000 characters.' });
+  if (email && (email.length > 200 || !/^[^\s@<>"]+@[^\s@<>".]+(\.[^\s@<>".]+)+$/.test(email))) return Promise.resolve({ status: 'error', reason: 'That email address doesn\'t look right.' });
+  const info = projectInfo(manifest), body = { kind: p.kind, message, version: RUN_VERSION, os: USAGE_OS, launcher: USAGE_LAUNCHER };
+  if (email) body.email = email;
+  if (info.project) body.project = info.project;
+  if (typeof p.lang === 'string' && USAGE_LANG.test(p.lang)) body.lang = p.lang.slice(0, 8);
+  if (USAGE_BROWSERS.includes(p.browser)) body.browser = p.browser;
+  return fetch(USAGE_API + '/v1/editor/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'mnfst-run/' + RUN_VERSION }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) })
+    .then(r => r.ok ? { status: 'ok' } : { status: 'error', reason: r.status === 429 ? 'That\'s all the feedback we can take from here today. Thank you! Try again tomorrow, or email team@manifestx.dev.' : 'Couldn\'t send it. Check your connection and try again, or email team@manifestx.dev.' }, () => ({ status: 'error', reason: 'Couldn\'t send it. Check your connection and try again, or email team@manifestx.dev.' }));
+}
 function revealRoot() {
   const [cmd, args] = process.platform === 'darwin' ? ['open', [root]] : process.platform === 'win32' ? ['explorer', [root]] : ['xdg-open', [root]];
   try { const c = spawn(cmd, args, { detached: true, stdio: 'ignore' }); c.on('error', () => { }); c.unref(); return { status: 'ok' }; }
@@ -439,6 +534,7 @@ function revealRoot() {
 const EDIT_CODE = ['./serve.mjs', './preview-edit.js', './preview-edit-elements.json'].map(f => new URL(f, import.meta.url));
 const codeStamp = () => EDIT_CODE.map(u => { try { return statSync(u).mtimeMs; } catch { return 0; } }).join();
 const EDIT_STAMP = PREVIEW_EDIT_ENABLED ? codeStamp() : '', EDIT_JS = PREVIEW_EDIT_ENABLED ? readFileSync(new URL('./preview-edit.js', import.meta.url)) : null;
+if (PREVIEW_EDIT_ENABLED && !USAGE_OFF) { const t = setTimeout(usageSend, 15000); if (t.unref) t.unref(); }
 const PREVIEW_EDIT_SCRIPT = `<script src="/__mnfst_preview_edit__.js" data-token="${PREVIEW_EDIT_TOKEN}" defer>\x3c/script>`;
 
 // Load .env from the serving root (if present) and pre-build the inject
@@ -3014,7 +3110,7 @@ function groupEdit(p, manifest) {
     if (found.error) return no(found.error);
     const { file, html, n } = found.match, rel = relKey(relative(root, file)), component = componentName(rel, manifest);
     if (['html', 'head', 'body'].includes(n.name) || n.implied) return no('The page itself can\'t be changed with other elements.');
-    if (inLoop(html, n)) return no('One of these repeats for each item in a list of data, so they can\'t be changed together. Ask your AI to change them.');
+    if (op !== 'lock' && inLoop(html, n)) return no('One of these repeats for each item in a list of data, so they can\'t be changed together. Ask your AI to change them.');
     if (!it.instance && component && n.parent && n.parent.name === '#root' && !['lock', 'classes', 'copy'].includes(op)) return no('One of these is a whole component. Select its copy on the page instead.');
     if ((op === 'duplicate' || op === 'move') && inTemplate(n)) return no('One of these shows only when something on the page is true, so they can\'t be ' + (op === 'move' ? 'moved' : 'duplicated') + ' together. Ask your AI to do it.');
     hits.push({ file, html, n, i: hits.length });
@@ -3031,6 +3127,8 @@ function groupEdit(p, manifest) {
     const t = tf.match.n;
     if (t.implied || t.name === 'html' || t.name === 'head' || inTemplate(t) || t.name === 'body' && p.where !== 'inside' || p.where === 'inside' && t.name === 'template') return no('They can\'t go there.');
     if (hits.some(h => h.n.tagStart <= t.tagStart && t.closeEnd <= h.n.closeEnd)) return no('They can\'t go inside themselves.');
+    if (componentName(relKey(relative(root, tf.match.file)), manifest) && !p.target.instance && t.parent && t.parent.name === '#root' && p.where !== 'inside') return no('That\'s the whole component. Select its copy on the page instead.');
+    if (p.where === 'inside' && (t.void || /^(p|h[1-6]|a|button|span|label|img|svg|strong|em|b|i|small|code|input|select|textarea)$/.test(t.name) || /^x-/.test(t.name))) return no('That can\'t hold other elements.');
     for (const h of hits) { const why = placeRefusal(p.where === 'inside' ? t : t.parent, h.n.name); if (why) return no(why); }
     target = t;
   }
@@ -3057,10 +3155,11 @@ function groupEdit(p, manifest) {
     else if (op === 'lock') { const next = setAttr(open, 'data-locked', p.locked ? '' : null).replace(/ data-locked=""/, ' data-locked'); html = html.slice(0, n.tagStart) + next + html.slice(n.openEnd + 1); }
     else if (op === 'classes') {
       const add = Array.isArray(p.classes && p.classes.add) ? p.classes.add : [], drop = Array.isArray(p.classes && p.classes.remove) ? p.classes.remove : [];
-      if ([...add, ...drop].some(c => typeof c !== 'string' || !/^[^\s"'<>`]{1,200}$/.test(c))) return no('malformed edit');
+      const fine = (a) => a.length < 50 && a.every(c => typeof c === 'string' && /^[^\s"'<>`]{1,120}$/.test(c));
+      if (!fine(add) || !fine(drop)) return no('malformed edit');
       // Each member loses the styles it has: swapping one style for another clears whichever each had.
-      const have = (attrOf(open, 'class') || '').split(/\s+/).filter(Boolean);
-      const list = placeClasses(have.filter(c => !drop.includes(c)), add.filter((c, k, a) => !have.includes(c) && a.indexOf(c) === k));
+      const have = (attrOf(open, 'class') || '').split(/\s+/).filter(Boolean), gone = drop.filter(c => !add.includes(c));
+      const list = placeClasses(have.filter(c => !gone.includes(c)), add.filter((c, k, a) => !have.includes(c) && a.indexOf(c) === k));
       html = html.slice(0, n.tagStart) + setAttr(open, 'class', list.length ? list.join(' ') : null) + html.slice(n.openEnd + 1);
     }
     else if (op === 'move') {
@@ -3358,7 +3457,7 @@ function structureEdit(p, manifest) {
   }
   if (p.op === 'delete') return done(new Map([[file, removeNode(html, n)]]));
   if ((p.op === 'duplicate' || p.op === 'paste') && n.parent && n.parent.name === 'template') return { status: 'error', reason: 'That shows only when something on the page is true, so a second one wouldn\'t show. Ask your AI to add it.' };
-  if (p.op === 'paste') { const why = placeRefusal(n.parent, (clips.get(p.clip).markup.match(/^<([a-zA-Z][\w-]*)/) || [, ''])[1].toLowerCase()); if (why) return { status: 'error', reason: why }; }
+  if (p.op === 'paste') { const tops = parseHTML(clips.get(p.clip).markup).children.filter(k => !k.implied); for (const k of tops.length ? tops : [{ name: '' }]) { const why = placeRefusal(n.parent, k.name); if (why) return { status: 'error', reason: why }; } }
   if (p.op === 'duplicate') { const m = freshIds(markup, html); return done(new Map([[file, insertAfter(html, n, m, at.indent)]]), { markup: m }); }
   if (p.op === 'paste') { const c = clips.get(p.clip), m = freshIds(c.markup, html); return done(new Map([[file, insertAfter(html, n, m, c.indent)]]), { markup: m }); }
   if (p.op === 'outer') {
@@ -4573,7 +4672,7 @@ const server = createServer((req, res) => {
     return;
   }
 
-  if (urlPath === '/__edit/text' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/pages' || urlPath === '/__edit/restore' || urlPath === '/__edit/theme' || urlPath === '/__edit/reveal' || urlPath === '/__edit/fonts' || urlPath === '/__edit/font' || urlPath === '/__edit/copy' || urlPath === '/__edit/component' || urlPath === '/__edit/locale') {
+  if (urlPath === '/__edit/text' || urlPath === '/__edit/usage' || urlPath === '/__edit/feedback' || urlPath === '/__edit/locate' || urlPath === '/__edit/open' || urlPath === '/__edit/project' || urlPath === '/__edit/attr' || urlPath === '/__edit/element' || urlPath === '/__edit/structure' || urlPath === '/__edit/pages' || urlPath === '/__edit/restore' || urlPath === '/__edit/theme' || urlPath === '/__edit/reveal' || urlPath === '/__edit/fonts' || urlPath === '/__edit/font' || urlPath === '/__edit/copy' || urlPath === '/__edit/component' || urlPath === '/__edit/locale') {
     if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
@@ -4588,6 +4687,7 @@ const server = createServer((req, res) => {
           const hp = hostedPlan(info);
           if (hp.plan) info.plan = hp.plan;
           if (hp.pending) info.planPending = true;
+          info.usage = usageShare();
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(info)); return;
         }
         if (urlPath === '/__edit/reveal') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(revealRoot())); return; }
@@ -4598,6 +4698,11 @@ const server = createServer((req, res) => {
           return;
         }
         const body = JSON.parse(raw);
+        if (urlPath === '/__edit/feedback') {
+          const reply = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+          return sendFeedback(body, manifest).then(reply, () => reply({ status: 'error', reason: 'Couldn\'t send it.' }));
+        }
+        if (urlPath === '/__edit/usage') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(usageEdit(body))); return; }
         if (urlPath === '/__edit/open') {
           const reply = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
           if (!body || typeof body.file !== 'string') return reply({ status: 'error', reason: 'malformed request' });
