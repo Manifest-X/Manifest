@@ -102,10 +102,8 @@ async function boot(dir) {
     }
     const ready = () => until(() => page.evaluate(() => !!(document.querySelector('preview-edit-bar') && window.Alpine && document.querySelector('h1') && document.querySelector('h1').getBoundingClientRect().height)), 15000)
     // The watcher can still be reporting the copy that made the project; the page is ready once reloads stop.
-    const go = async (p = '/') => {
-        await page.goto(url + p, { waitUntil: 'load' })
-        for (let n = -1, same = 0; same < 4;) { await ready(); await wait(300); if (st.loads === n) same++; else { n = st.loads; same = 0 } }
-    }
+    const settle = async () => { for (let n = -1, same = 0; same < 4;) { await ready(); await wait(300); if (st.loads === n) same++; else { n = st.loads; same = 0 } } }
+    const go = async (p = '/') => { await page.goto(url + p, { waitUntil: 'load' }); await settle() }
     // Centre of a page element, scrolled to the middle of the window.
     const at = (sel, i = 0, text) => page.evaluate((sel, i, text) => {
         const e = [...document.querySelectorAll(sel)].filter(e => !text || e.textContent.trim() === text)[i]
@@ -150,11 +148,11 @@ async function boot(dir) {
     const redo = async () => { await chord(MOD, 'Shift', 'z'); await wait(500) }
     const toast = () => page.evaluate(() => { const t = document.querySelector('preview-edit-bar').shadowRoot.querySelector('.toast'); return t && !t.hidden ? t.textContent.trim() : '' })
     const close = async () => { await ctx.close().catch(() => { }); server.kill(); servers.delete(server) }
-    return { dir, url, page, st, src, write, saved, until, go, at, ui, click, clickUi, key, chord, selectAll, type, editOn, editing, typingIn, caretEnd, leave, undo, redo, toast, close, log: () => log }
+    return { dir, url, page, st, src, write, saved, until, go, settle, at, ui, click, clickUi, key, chord, selectAll, type, editOn, editing, typingIn, caretEnd, leave, undo, redo, toast, close, log: () => log }
 }
 
 const cases = []
-const test = (name, fn) => cases.push([name, fn])
+const test = (name, fn, prep) => cases.push([name, fn, prep])
 const count = (s, part) => s.split(part).length - 1
 
 test('type in a heading and save', async (t) => {
@@ -314,11 +312,35 @@ test('error note over an open panel', async (t) => {
     check('error: the refused change is not in the file', t.src() === t.orig)
 })
 
+// The Edit module (x-edit) and the bar on one page: a bar save must not leave the module's publish stale.
+test('edit module on the same page', async (t) => {
+    await t.go()
+    check('module: the Edit module is running', !!(await t.until(() => t.page.evaluate(() => !!(window.Alpine && Alpine.store('edit'))), 8000)))
+    await t.editOn()
+    const loads = t.st.loads
+    await t.caretEnd('h1'); await t.type(' both'); await t.leave()
+    check('module: the bar saved outside the area', await t.saved(s => s.includes('<h1>Edit anything you can read both</h1>')), t.src().match(/<h1>.*<\/h1>/))
+    check('module: the page reloaded onto the new file', !!(await t.until(() => t.st.loads > loads, 5000)))
+    await t.settle()
+    await t.clickUi('button[data-act=preview]')
+    const p = await t.at('p', 0, 'Words in an area')
+    await t.click({ x: p.wordsEnd - 3, y: p.y })
+    await t.key('End'); await t.type(' more')
+    const out = await t.page.evaluate(async () => { const r = await Alpine.store('edit').publish(); return JSON.stringify(r) })
+    check('module: its own publish is not refused as stale', await t.saved(s => s.includes('Words in an area more')) && !/stale/.test(out), [out.slice(0, 300), t.src().match(/<p>Words[^<]*<\/p>/)])
+    check('module: both changes are in the file', t.src().includes('read both</h1>') && t.src().includes('<p>Words in an area more</p>'))
+}, (dir) => {
+    const f = path.join(dir, 'index.html')
+    fs.writeFileSync(f, fs.readFileSync(f, 'utf8')
+        .replace(' data-tailwind ', ' data-tailwind data-modules="edit" ')
+        .replace(/<body[\s\S]*<\/body>/, '<body class="col gap-10 p-8">\n  ' + H1 + '\n  <section x-edit="area" class="col gap-3">\n    <p>Words in an area</p>\n  </section>\n</body>'))
+})
+
 try {
     browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling'] })
     const only = process.env.ONLY, todo = cases.filter(([name]) => !only || name.includes(only))
     // Every project is copied before any server starts, so no watcher sees its own project being made.
-    const dirs = todo.map(([name]) => project(name.replace(/\W+/g, '-')))
+    const dirs = todo.map(([name, , prep]) => { const dir = project(name.replace(/\W+/g, '-')); if (prep) prep(dir); return dir })
     await wait(2500)
     for (const [i, [name, fn]] of todo.entries()) {
         const t = await boot(dirs[i])

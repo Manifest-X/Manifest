@@ -1523,10 +1523,15 @@
   // The page's files changed. A change the bar wrote itself is already shown; any other reloads the page, once typing in progress is saved.
   var busyUntil = 0, domUndo = {}, stale = null, staleTimer = 0, staleSaid = false;
   function ours(files) { var now = Date.now(); return files.length > 0 && files.every(function (f) { return quiet[f.rel] > now && (!wrote[f.rel] || wrote[f.rel].indexOf(f.hash) >= 0); }); }
+  // A page the Edit module is editing takes its own view of changed pages and components, so it gets the reload.
+  function moduleOwns(files) {
+    var st = null; try { st = window.Alpine && Alpine.store && Alpine.store('edit'); } catch (e) { }
+    return !!st && files.some(function (f) { return /\.html?$/i.test(f.rel || ''); });
+  }
   function typing() { return dirty() || !!(coding && coding.el.innerText.replace(/\u00a0/g, ' ') !== coding.code) || !!(popState && Object.keys(popState.set).length); }
   function ownWrite(e) {
     var files = (e.detail && e.detail.files) || [], busy = posting > 0 || busyUntil > Date.now();
-    if (!busy && ours(files)) { e.preventDefault(); return; }
+    if (!busy && ours(files)) { if (!moduleOwns(files)) e.preventDefault(); return; }
     if (!busy && !typing()) return;
     e.preventDefault();
     if (stale !== true) stale = (stale || []).concat(files);
