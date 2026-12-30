@@ -1109,7 +1109,14 @@ function parseCsvLine(line) {
   for (let i = 0; i < line.length; i++) { const ch = line[i]; if (q) { if (ch === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; } else { if (ch === ',') { out.push(cur); cur = ''; } else if (ch === '"') q = true; else cur += ch; } }
   out.push(cur); return out;
 }
-const csvCell = (v) => /[",\n]/.test(v) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
+const csvCell = (v) => /[",\r\n]|^\s|\s$/.test(v) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
+// A number in JSON text that JavaScript can't hold exactly, so rewriting the file would change it.
+function jsonLossyNumber(text) {
+  for (const m of text.replace(/"(?:[^"\\]|\\.)*"/g, '""').matchAll(/-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g)) {
+    if (/^-?\d+$/.test(m[0]) ? !Number.isSafeInteger(Number(m[0])) : !Number.isFinite(Number(m[0]))) return m[0];
+  }
+  return null;
+}
 // Why a data source is not a file mnfst-run writes.
 const dataSourceRefusal = (name, manifest) => (manifest.data || {})[name] == null
   ? `data source '${name}' is not declared in manifest.json: mnfst-run writes data only to CSV/JSON/YAML files declared there`
@@ -1125,20 +1132,26 @@ function writeDataValue(p, manifest) {
   if (ext === '.json') {
     const data = JSON.parse(text); if (!Array.isArray(data)) return { kind: 'data-val', source: p.source, status: 'error', reason: 'JSON is not an array' };
     const rec = data.find(r => String(r.id) === String(p.id)); if (!rec) return { kind: 'data-val', source: p.source, status: 'error', reason: `id ${p.id} not found` };
-    rec[p.field] = p.value; vwrite(file, JSON.stringify(data, null, 2) + (text.endsWith('\n') ? '\n' : ''));
+    const lossy = jsonLossyNumber(text); if (lossy) return { kind: 'data-val', source: p.source, status: 'error', reason: `${rel} holds a number too large to rewrite safely (${lossy})` };
+    const indent = (text.match(/\n([ \t]+)\S/) || [])[1];
+    rec[p.field] = p.value; vwrite(file, JSON.stringify(data, null, indent || 2) + (text.endsWith('\n') ? '\n' : ''));
     return { kind: 'data-val', source: p.source, id: p.id, field: p.field, status: 'written', file: basename(file) };
   }
   if (ext === '.csv') {
-    const eol = text.includes('\r\n') ? '\r\n' : '\n', lines = text.split(/\r?\n/);
-    const trailing = lines.length && lines[lines.length - 1] === ''; if (trailing) lines.pop();
-    if (lines.length < 2) return { kind: 'data-val', source: p.source, status: 'error', reason: 'empty CSV' };
-    const header = parseCsvLine(lines[0]).map(h => h.trim().toLowerCase());
+    // Cells are found where they sit, quotes and line breaks included, and only the one cell is rewritten.
+    const cells = csvCells(text), rows = [];
+    for (const c of cells) (rows[c.row] = rows[c.row] || []).push(c);
+    if (rows.length < 2) return { kind: 'data-val', source: p.source, status: 'error', reason: 'empty CSV' };
+    const quoted = (c) => text[c.s - 1] === '"' && text[c.e] === '"';
+    const value = (c) => quoted(c) ? text.slice(c.s, c.e).replace(/""/g, '"') : text.slice(c.s, c.e);
+    const header = rows[0].map(c => value(c).trim().toLowerCase());
     const idIdx = header.indexOf('id'), fIdx = header.indexOf(String(p.field).toLowerCase());
     if (idIdx < 0 || fIdx < 0) return { kind: 'data-val', source: p.source, status: 'error', reason: `column not found (id/${p.field})` };
-    let hit = false;
-    const rows = lines.slice(1).map(line => { const cells = parseCsvLine(line); if (String(cells[idIdx]).trim() === String(p.id)) { cells[fIdx] = p.value; hit = true; return cells.map(csvCell).join(','); } return line; });
-    if (!hit) return { kind: 'data-val', source: p.source, status: 'error', reason: `id ${p.id} not found` };
-    vwrite(file, [lines[0], ...rows].join(eol) + (trailing ? eol : ''));
+    const row = rows.slice(1).find(r => r[idIdx] && value(r[idIdx]).trim() === String(p.id));
+    if (!row) return { kind: 'data-val', source: p.source, status: 'error', reason: `id ${p.id} not found` };
+    const cell = row[fIdx]; if (!cell) return { kind: 'data-val', source: p.source, status: 'error', reason: `column not found (id/${p.field})` };
+    const q = quoted(cell) ? 1 : 0;
+    vwrite(file, text.slice(0, cell.s - q) + csvCell(p.value) + text.slice(cell.e + q));
     return { kind: 'data-val', source: p.source, id: p.id, field: p.field, status: 'written', file: basename(file) };
   }
   return { kind: 'data-val', source: p.source, status: 'error', reason: `unsupported ext ${ext}` };
