@@ -45,6 +45,15 @@
  *                       it's read from PORT). Pair with `--no-open`.
  *   --list              Print all mnfst-run servers currently running on this
  *                       machine and exit.
+ *   --help              Print this text and exit.
+ *
+ * Environment:
+ *   PORT                Preferred port when --port is not given.
+ *   MNFST_EDIT=1        Same as --edit.
+ *   MNFST_EDITOR        Command that opens a file from the edit bar (else VISUAL,
+ *                       EDITOR, then an installed editor).
+ *   DO_NOT_TRACK=1, MANIFEST_TELEMETRY=0, or CI
+ *                       Turn off the edit bar's anonymous usage stats.
  *
  * SPA vs MPA is auto-detected: if the root index.html contains
  * <meta name="manifest:prerendered"> the server disables SPA fallback.
@@ -272,6 +281,11 @@ let listMode = false;
 // or deletes the running-server registry, so it can't clobber the user's entry.
 let attachMode = false;
 
+if (args.includes('--help') || args.includes('-h')) {
+  console.log(readFileSync(new URL(import.meta.url), 'utf8').split('*/')[0].split('\n').slice(2).map(l => l.replace(/^ \* ?/, '')).join('\n').trimEnd());
+  process.exit(0);
+}
+
 for (let i = 0; i < args.length; i++) {
   if ((args[i] === '--port' || args[i] === '-p') && args[i + 1]) { port = parseInt(args[++i], 10); continue; }
   if (args[i] === '--no-idle-shutdown') { idleShutdownEnabled = false; continue; }
@@ -339,7 +353,7 @@ async function findRunningServer(rootPath) {
     try { unlinkSync(file); } catch {}
     return null;
   }
-  // Servers before 1.0.44 don't say: ask for the edit script instead
+  // Older servers don't say: ask for the edit script instead
   const edit = typeof id.edit === 'boolean' ? id.edit : await probeEdit(entry.port);
   return { ...entry, edit, version: typeof id.version === 'string' ? id.version : null };
 }
@@ -3705,6 +3719,8 @@ function pickEditor() {
 function openInEditor(rel, line) {
   const file = resolveRel(rel);
   if (!file || !isFile(file) || writeRefusal(file, 'any')) return { status: 'error', reason: 'That file can\'t be opened from here.' };
+  // Windows opens through cmd, which would run these
+  if (process.platform === 'win32' && /[&|<>^%!"]/.test(file)) return { status: 'error', reason: 'That file can\'t be opened from here.' };
   const at = Number.isInteger(line) && line > 0 ? line : 1, pick = pickEditor();
   let cmd, args, name;
   if (pick) { const [c, style, n, extra = []] = pick; cmd = c; name = n; args = [...extra, ...(style === 'goto' ? ['-g', `${file}:${at}`] : style === 'colon' ? [`${file}:${at}`] : [file])]; }
@@ -4777,6 +4793,7 @@ const handleRequest = (req, res) => {
   if (urlPath === '/__edit/save') {
     if (!EDIT_ENABLED) { res.writeHead(404); res.end(); return; }   // opt-in (--edit / MNFST_EDIT=1): source write-back is authoring-only
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
+    // Origin only: the Edit module holds no token
     if (listenPort && !isLocalOrigin(req.headers.origin, listenPort)) { res.writeHead(403); res.end(); return; }
     const chunks = []; let size = 0, over = false;
     req.on('data', c => { if (over) return; size += c.length; if (size > EDIT_MAX_BODY) { over = true; chunks.length = 0; tooLarge(res, { results: [], error: 'That\'s too much to save at once.' }); } else chunks.push(c); });

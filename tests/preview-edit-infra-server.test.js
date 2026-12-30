@@ -191,3 +191,10 @@ it('refuses --edit when the running preview has editing off', async () => {
     const third = await run(plain, [])
     expect(third.code).toBe(0)
 }, 20000)
+
+it('prints its flags and environment switches with --help', async () => {
+    const help = await run(dir, ['--help'])
+    expect(help.code).toBe(0)
+    for (const s of ['npx mnfst-run [dir]', '--edit', '--attach', 'MNFST_EDIT=1', 'DO_NOT_TRACK=1', 'MANIFEST_TELEMETRY=0']) expect(help.out()).toContain(s)
+    expect(help.out()).not.toContain('*/')
+})
