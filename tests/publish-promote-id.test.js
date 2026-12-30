@@ -16,6 +16,7 @@ import {
     publishSummary,
     childStdio,
     jsonFailure,
+    ownCommand,
 } from '../packages/publish/manifest.publish.mjs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -174,7 +175,7 @@ describe('publishSummary', () => {
             label: 'L',
         })
         expect(json).toEqual({ ok: true, env: 'staging', deployment_id: 'dep_abc', live: false, url: 'https://preview--abc.manifestx.ai', preview_url: 'https://preview--abc.manifestx.ai', label: 'L' })
-        expect(lines.join('\n')).toContain('npx mnfst-publish --promote --deployment dep_abc')
+        expect(lines.join('\n')).toContain(`${ownCommand()} --promote --deployment dep_abc`)
         expect(lines.join('\n')).toContain('Preview: https://preview--abc.manifestx.ai')
     })
 
@@ -184,6 +185,7 @@ describe('publishSummary', () => {
         expect(json.preview_url).toBeUndefined()
         expect(lines).toContain('✓ Published to staging: https://s-staging.manifestx.ai')
         expect(lines).toContain('  Deployment: dep_s')
+        expect(lines).toContain(`  Review it, then run \`${ownCommand()} --promote\` to take it live.`)
     })
 })
 

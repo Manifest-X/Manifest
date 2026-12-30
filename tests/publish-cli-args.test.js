@@ -4,7 +4,7 @@
  * server refusal codes into --json.
  */
 import { describe, it, expect } from 'vitest'
-import { parseArgs, runPromote, listSummary, packageVersion, codedError, jsonFailure } from '../packages/publish/manifest.publish.mjs'
+import { parseArgs, runPromote, listSummary, packageVersion, codedError, jsonFailure, ownCommand, usage, publishSummary } from '../packages/publish/manifest.publish.mjs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
@@ -46,6 +46,43 @@ describe('unknown options', () => {
         expect(r.status).toBe(1)
         expect(r.stderr).toMatch(/unknown option "--no-lve", so nothing was published/)
     }, 40000)
+})
+
+describe('commands it prints for the reader', () => {
+    const SELF = `npx mnfst-publish@${PKG.version}`
+    const bare = /npx mnfst-publish(?!@\d+\.\d+\.\d+\b)/
+
+    it('name this package at its own exact version', () => {
+        expect(PKG.version).toMatch(/^\d+\.\d+\.\d+$/)
+        expect(ownCommand()).toBe(SELF)
+    })
+
+    it('carry the version in the unknown-option hint', () => {
+        let message
+        try { parseArgs(['--bogus']) } catch (e) { message = e.message }
+        expect(message).toContain(`Run \`${SELF} --help\``)
+        expect(message).not.toMatch(bare)
+    })
+
+    it('carry the version in the hints after a publish', () => {
+        const held = publishSummary(parseArgs(['--no-live']), { env: 'staging', deployment_id: 'dep_1', live: false, url: 'https://p.example' }).lines.join('\n')
+        expect(held).toContain(`${SELF} --promote --deployment dep_1`)
+        const staged = publishSummary(parseArgs(['--staging']), { env: 'staging', deployment_id: 'dep_2', url: 'https://s.example' }).lines.join('\n')
+        expect(staged).toContain(`${SELF} --promote\``)
+        for (const text of [held, staged]) expect(text).not.toMatch(bare)
+    })
+
+    it('carry the version on every --help usage line', () => {
+        const text = usage().join('\n')
+        expect(text.match(/npx mnfst-publish\S*/g)).toEqual([`${SELF}`, `${SELF}`, `${SELF}`])
+        expect(run(['--help']).stdout).toContain(`Usage: ${SELF} [--staging|--production]`)
+    }, 40000)
+
+    it('leave no bare npx command in the source', () => {
+        const src = readFileSync(new URL('../packages/publish/manifest.publish.mjs', import.meta.url), 'utf8')
+        const code = src.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')
+        expect(code.match(/npx mnfst-[a-z]+(?!-)[^\s`'\\]*/g)).toEqual(['npx mnfst-publish@${packageVersion()}', 'npx mnfst-render@${RENDER_VERSION}', 'npx mnfst-render@${RENDER_VERSION}'])
+    })
 })
 
 describe('--version and --help', () => {

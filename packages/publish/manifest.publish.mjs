@@ -92,7 +92,7 @@ function parseArgsInner(argv) {
     else if (a === '-h' || a === '--help') out.help = true;
     else if (a === '-v' || a === '--version') out.version = true;
     // An unknown option must never fall through to a publish, which defaults to production.
-    else throw new Error(`unknown option "${a}", so nothing was published. Run \`npx mnfst-publish --help\` for the options.`);
+    else throw new Error(`unknown option "${a}", so nothing was published. Run \`${ownCommand()} --help\` for the options.`);
   }
   if (out.help || out.version) return out;
   if (out.env !== 'staging' && out.env !== 'production') throw new Error(`--env must be "staging" or "production" (got "${out.env}")`);
@@ -979,11 +979,11 @@ export function publishSummary(opts, up) {
     lines.push(`✓ Stored on staging without going live: ${json.deployment_id}`);
     if (json.preview_url) lines.push(`  Preview: ${json.preview_url}`);
     if (json.label) lines.push(`  Label: ${json.label}`);
-    lines.push(`  Ship it with \`npx mnfst-publish --promote --deployment ${json.deployment_id}\`.`);
+    lines.push(`  Ship it with \`${ownCommand()} --promote --deployment ${json.deployment_id}\`.`);
   } else {
     lines.push(`✓ Published to ${json.env}: ${json.url}`);
     if (json.deployment_id) lines.push(`  Deployment: ${json.deployment_id}`);
-    if (json.env === 'staging') lines.push('  Review it, then run `npx mnfst-publish --promote` to take it live.');
+    if (json.env === 'staging') lines.push(`  Review it, then run \`${ownCommand()} --promote\` to take it live.`);
   }
   return { lines, json };
 }
@@ -1010,15 +1010,22 @@ export function listSummary(res) {
 }
 
 /** This package's version. */
+let ownVersion;
 export function packageVersion() {
-  return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
+  ownVersion ??= JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
+  return ownVersion;
 }
 
-const USAGE = [
-  'Usage: npx mnfst-publish [--staging|--production] [--source spa|render] [--output-dir <dir>] [--no-render]',
-  '                         [--no-live] [--label <text>] [--json]',
-  '       npx mnfst-publish --promote [--deployment <id>] [--expect-live <id>] [--json]',
-  '       npx mnfst-publish --list [--staging|--production] [--json]',
+/** This command at its own exact version, for every line a reader may run next. */
+export function ownCommand() {
+  return `npx mnfst-publish@${packageVersion()}`;
+}
+
+export const usage = () => [
+  `Usage: ${ownCommand()} [--staging|--production] [--source spa|render] [--output-dir <dir>] [--no-render]`,
+  `       ${' '.repeat(ownCommand().length)} [--no-live] [--label <text>] [--json]`,
+  `       ${ownCommand()} --promote [--deployment <id>] [--expect-live <id>] [--json]`,
+  `       ${ownCommand()} --list [--staging|--production] [--json]`,
   'Publishes the current Manifest project to managed hosting and prints the live URL.',
   '  --no-live            staging only: store the build without changing what staging serves; prints its preview URL',
   '  --label <text>       name the deployment (up to 200 characters)',
@@ -1042,7 +1049,7 @@ export async function main() {
     fail(e.message, e.code);
   }
   if (opts.help) {
-    for (const line of USAGE) console.log(line);
+    for (const line of usage()) console.log(line);
     return;
   }
   if (opts.version) {
