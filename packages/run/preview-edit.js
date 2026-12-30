@@ -280,14 +280,20 @@
     c.el.removeAttribute('contenteditable'); c.el.removeAttribute('spellcheck');
     c.el.innerHTML = c.html;
     if (!save || now === c.code) return;
+    // A failed save puts what was typed back, open for editing.
+    var again = function (msg) {
+      toast(msg, true);
+      if (coding || active || !c.el.isConnected || c.el.innerHTML !== c.html) return;
+      beginCode(c.el); if (coding && coding.el === c.el) c.el.textContent = now;
+    };
     post('/__edit/structure', Object.assign({}, c.ident, { op: 'code', text: now })).then(function (res) {
       if (res.status === 'noop') return;
-      if (res.status !== 'written') { toast(res.reason || 'Not saved.', true); return; }
+      if (res.status !== 'written') { again(res.reason || 'Not saved.'); return; }
       remember({ kind: 'struct', id: res.undo, label: res.file });
       if (res.templated || res.component) { location.reload(); return; }
       var cur = swapIn(c.el, res.region, res.file);
       if (cur && res.was) domUndo[res.undo] = { back: function () { cur = swapIn(cur, res.was) || cur; }, fwd: function () { cur = swapIn(cur, res.region) || cur; } };
-    }, function (e) { toast(serverError(e), true); });
+    }, function (e) { again(serverError(e)); });
   }
   // Draw a module element again from its saved markup, in place; a reload where the page builds it from a list or copy.
   function swapIn(el, markup, file) {
@@ -616,10 +622,18 @@
     '/__edit/restore': function (b) { return b.back ? 'edit.undo' : 'edit.redo'; }, '/__edit/theme': 'edit.theme', '/__edit/font': 'edit.font', '/__edit/copy': 'edit.component-copy',
     '/__edit/open': 'ui.open-file', '/__edit/reveal': 'ui.open-folder'
   };
+  var posting = 0, leaving = false, wrote = {};
   function post(path, body) {
     var tk = USAGE_PATHS && USAGE_PATHS[path]; if (tk) track(typeof tk === 'function' ? tk(body || {}) : tk);
-    return fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Manifest-Edit': token }, body: JSON.stringify(body) })
-      .then(function (r) { if (r.status === 403) throw new Error('stale'); return r.json(); }, function () { throw new Error('down'); });
+    posting++;
+    return fetch(path, { method: 'POST', keepalive: leaving, headers: { 'Content-Type': 'application/json', 'X-Manifest-Edit': token }, body: JSON.stringify(body) })
+      .then(function (r) { if (r.status === 403) throw new Error('stale'); return r.json(); }, function () { throw new Error('down'); })
+      .then(function (res) { posting--; ownHashes(res); return res; }, function (e) { posting--; throw e; });
+  }
+  // What the bar's own writes left in each file.
+  function ownHashes(res) {
+    var h = (res && res.hashes) || {};
+    for (var f in h) { var l = wrote[f] = wrote[f] || []; l.push(h[f]); if (l.length > 8) l.shift(); }
   }
   function serverError(e) { return e && e.message === 'stale' ? 'Not saved: the dev server restarted. Reload the page and try again.' : e && e.message === 'down' ? 'Not saved: the dev server isn\'t running. Start it and reload the page.' : 'Not saved: ' + ((e && e.message) || 'unknown error') + '.'; }
   function openFile(file, line) {
@@ -712,17 +726,48 @@
 
   // The page already shows the edit: copy it to every other copy of a component, drop the
   // component's cached markup, and skip the reload the file change would trigger.
-  function applied(res, body) {
-    var files = res.files || [res.file], until = Date.now() + 4000;
-    files.forEach(function (f) { if (f) quiet[f] = until; });
-    if (res.component) {
-      var k = key(body.before);
-      document.querySelectorAll(body.tag).forEach(function (n) { if (n !== (active && active.el) && key(texts(n)) === k) setTexts(n, body.after); });
-      var L = window.ManifestComponentsLoader;
-      if (L) { if (L.cache) delete L.cache[res.component]; if (L._raw) delete L._raw[res.component]; }
-    }
+  function applied(res, body, except, comp) {
+    hush(res.files || [res.file]);
+    comp = res.component || comp;
+    var k = key(body.before), like = [];
+    document.querySelectorAll(body.tag).forEach(function (n) { if (n !== except && n !== (active && active.el) && key(texts(n)) === k) like.push(n); });
+    var hits = placed(like, body, comp, except);
+    hits.forEach(function (n) { setTexts(n, body.after); });
+    dropComponentCache(comp);
+    return hits[0] || (except || comp ? true : null);
   }
-  function remember(entry) { var h = session('history') || []; h.push(entry); session('history', h.slice(-100)); session('redo', []); render(); }
+  // Of look-alikes, the one at its recorded place; in a component, the one in each other copy.
+  function placed(like, at, comp, except) {
+    if (!comp) {
+      if (except) return [];
+      if (like.length === at.count && like[at.nth]) return [like[at.nth]];
+      var mine = like.filter(function (n) { var r = ownerRoot(n); return (r ? compName(r) : '') === (at.scope || ''); });
+      return mine.length === at.scount && mine[at.snth] ? [mine[at.snth]] : like.length === 1 ? like : [];
+    }
+    var skip = except && ownerRoot(except), roots = [], out = [];
+    like.forEach(function (n) { var r = ownerRoot(n); if (r && r !== skip && compName(r) === comp && roots.indexOf(r) < 0) roots.push(r); });
+    roots.forEach(function (r) {
+      var m = like.filter(function (n) { return ownerRoot(n) === r; });
+      out = out.concat(at.scount == null ? m : m.length === at.scount && m[at.snth] ? [m[at.snth]] : m.length === 1 ? m : []);
+    });
+    return out;
+  }
+  function remember(entry) {
+    if (!entry.page) entry.page = routeHere();
+    var h = session('history') || []; h.push(entry);
+    h.slice(0, -100).concat(session('redo') || []).forEach(function (e) { if (e && e.id) delete domUndo[e.id]; });
+    session('history', h.slice(-100)); session('redo', []); render();
+  }
+  // Snapshots live in the dev server: after a restart, the changes only it could undo leave the list.
+  if (session('server') !== token) {
+    ['history', 'redo'].forEach(function (k) { session(k, (session(k) || []).filter(function (e) { return e.kind !== 'struct'; }).map(function (e) { delete e.snap; return e; })); });
+    session('server', token);
+  }
+  // A save that failed late leaves newer typing alone; an edit begun again starts from the saved text.
+  function untype(a, shown) {
+    if (active && active.el === a.el) { ['html', 'own', 'before', 'nth', 'count', 'scope', 'snth', 'scount', 'ident', 'shape'].forEach(function (k) { active[k] = a[k]; }); return; }
+    if (a.el.innerHTML === shown) a.el.innerHTML = a.html;
+  }
 
   function commit() {
     var a = end(); tidy(a.el); dropTypedBreaks(a.el, a.html); dropFieldBreaks(a.el, a.html);
@@ -731,7 +776,7 @@
     if (shape(a.el) !== a.shape || filledOwn || !a.before.join('').trim() && after.join('').trim() && !cloudTarget(a.el)) { saveInner(a); return; }
     if (after.join('') === a.before.join('')) return;
     if (after.length !== a.before.length) { a.el.innerHTML = a.html; toast('Only text changes can be saved here, not formatting. Your change was undone.', true); return; }
-    var fail = function (msg) { a.el.innerHTML = a.html; toast(msg, true); };
+    var shown = a.el.innerHTML, fail = function (msg) { untype(a, shown); toast(msg, true); };
     var cloud = cloudTarget(a.el);
     if (cloud) {
       var oldV = a.before.join('').trim(), newV = after.join('').trim();
@@ -741,12 +786,15 @@
       return;
     }
     var cc = copyFor(a.el);
-    if (cc) { var mk = innerMarkup(a.el); if (mk == null) { fail('This copy\'s text couldn\'t be read, so it wasn\'t saved.'); return; } copySet(a.el, cc, 'text', mk.trim(), function () { a.el.innerHTML = a.html; }); return; }
+    if (cc) { var mk = innerMarkup(a.el); if (mk == null) { fail('This copy\'s text couldn\'t be read, so it wasn\'t saved.'); return; } copySet(a.el, cc, 'text', mk.trim(), function () { untype(a, shown); }); return; }
     var body = { page: location.pathname, tag: a.el.tagName.toLowerCase(), before: a.before, after: after, nth: a.nth, count: a.count, scope: a.scope, snth: a.snth, scount: a.scount };
+    var ka = key(after), like = [];
+    document.querySelectorAll(a.el.tagName).forEach(function (n) { if (key(texts(n)) === ka) like.push(n); });
+    var place = withScope({ nth: like.indexOf(a.el), count: like.length }, a.el, like);
     post('/__edit/text', body).then(function (res) {
       if (res.status === 'written') {
-        applied(res, body);
-        remember({ body: body, label: res.file });
+        applied(res, body, a.el);
+        remember({ body: body, snap: res.snap, after: place, component: res.component, label: res.file });
       } else if (res.status !== 'noop') fail(res.reason || 'Not saved.');
     }, function (e) { fail(serverError(e)); });
   }
@@ -801,25 +849,25 @@
   }
   function saveInner(a) {
     a.el.normalize();
-    var fail = function (msg) { a.el.innerHTML = a.html; if (sel === a.el) showChip(a.el); toast(msg, true); };
+    var shown = a.el.innerHTML, fail = function (msg) { untype(a, shown); if (sel === a.el) showChip(a.el); toast(msg, true); };
     var inner = innerMarkup(a.el);
     if (inner == null) { fail('This text has parts the page adds, so its formatting can\'t be changed here. Ask in chat.'); return; }
     var cc = copyFor(a.el);
-    if (cc) { copySet(a.el, cc, 'text', inner.trim(), function () { a.el.innerHTML = a.html; }).then(function () { if (sel === a.el) showChip(a.el); }); return; }
+    if (cc) { copySet(a.el, cc, 'text', inner.trim(), function () { untype(a, shown); }).then(function () { if (sel === a.el) showChip(a.el); }); return; }
     if (filled(a.el)) { fail(filled(a.el) === 'x-markdown' ? 'This text comes from a markdown file, where only words can be changed here, not formatting. Your change was undone.' : 'This text comes from a data file, where only words can be changed here, not formatting. Your change was undone.'); return; }
     var inst = instanceOf(a.el), body = Object.assign({}, a.ident, { op: 'inner', inner: inner.trim() });
     if (inst && body.tag.indexOf('x-') === 0) body.instance = inst;
     post('/__edit/structure', body).then(function (res) {
       if (res.status === 'noop') return;
       if (res.status !== 'written') { fail(res.reason || 'Not saved.'); return; }
-      quiet[res.file] = Date.now() + 4000;
+      hush([res.file]);
       if (res.component && a.before.join('').trim()) {
-        var k = key(a.before);
-        document.querySelectorAll(body.tag).forEach(function (n) { if (n !== a.el && key(texts(n)) === k) n.innerHTML = a.el.innerHTML; });
-        var L = window.ManifestComponentsLoader;
-        if (L) { if (L.cache) delete L.cache[res.component]; if (L._raw) delete L._raw[res.component]; }
+        var k = key(a.before), like = [];
+        document.querySelectorAll(body.tag).forEach(function (n) { if (n !== a.el && key(texts(n)) === k) like.push(n); });
+        placed(like, a, res.component, a.el).forEach(function (n) { n.innerHTML = shown; });
+        dropComponentCache(res.component);
       }
-      if (!res.component) { var was = a.html, now = a.el.innerHTML; domUndo[res.undo] = { back: function () { a.el.innerHTML = was; }, fwd: function () { a.el.innerHTML = now; } }; }
+      if (!res.component) { var was = a.html, put = function (h) { if (a.el.isConnected) a.el.innerHTML = h; else location.reload(); }; domUndo[res.undo] = { back: function () { put(was); }, fwd: function () { put(shown); } }; }
       remember({ kind: 'struct', id: res.undo, label: res.file });
       if (sel === a.el) showChip(a.el);
     }, function (e) { fail(serverError(e)); });
@@ -1008,9 +1056,10 @@
     else pick = function (ns) { return ns[i ? 1 : 0]; };
     var a = end(), typed = a.el.innerHTML; a.el.innerHTML = a.html;
     var back = function () {
-      if (!el.isConnected || active) return;
-      begin(el); if (!active || active.el !== el) return;
+      if (!el.isConnected || active) return releaseKeys(false);
+      begin(el); if (!active || active.el !== el) return releaseKeys(false);
       el.innerHTML = typed; var rr = document.createRange(); rr.selectNodeContents(el); rr.collapse(false); var s = getSelection(); s.removeAllRanges(); s.addRange(rr);
+      releaseKeys(true);
     };
     var p = structure(op, el, { inner: inner.trim() }, { outer: outer, then: function (shown) {
       var t = shown && pick(shown.nodes); if (!t || !t.isConnected) return releaseKeys(false);
@@ -1019,7 +1068,7 @@
       releaseKeys(true);
     } });
     holdKeys();
-    if (!p || !p.then) { releaseKeys(false); back(); } else p.then(function (ok) { if (ok === false) { releaseKeys(false); back(); } });
+    if (!p || !p.then) back(); else p.then(function (ok) { if (ok === false) back(); });
     return true;
   }
   // Backspace at an item's start: a nested item moves out a level; otherwise it joins the line above, or goes if it's empty.
@@ -1036,7 +1085,7 @@
   }
   // Keys typed while a split or move is saving go into the item that takes the caret next.
   var held = null, heldTimer = 0;
-  function holdKeys() { held = ''; clearTimeout(heldTimer); heldTimer = setTimeout(function () { held = null; }, 2000); }
+  function holdKeys() { held = ''; clearTimeout(heldTimer); heldTimer = setTimeout(function () { held = null; }, 15000); }
   function releaseKeys(put) { var h = held; held = null; clearTimeout(heldTimer); if (put && h && active) document.execCommand('insertText', false, h); }
   function caretRect() {
     var r = caretAt(); if (!r) return null;
@@ -1265,20 +1314,19 @@
     names.forEach(function (n) { changed[n] = set[n]; });
     if (!names.length) return Promise.resolve(true);
     var inst = instanceOf(el), cc = !inst && copyFor(el);
+    var revert = function () { var back = {}; names.forEach(function (n) { back[n] = n in ident.match ? ident.match[n] : null; }); setAttrs(el, back); };
     if (cc && names.every(function (n) { return n === 'href' || n === 'src' || n === 'alt'; })) {
-      var undo = function () { var back = {}; names.forEach(function (n) { back[n] = n in ident.match ? ident.match[n] : null; }); setAttrs(el, back); };
-      if (names.some(function (n) { return changed[n] == null; })) { undo(); toast('This copy can change the value, not remove it. Edit the component to remove it.', true); return Promise.resolve(false); }
-      return names.reduce(function (pr, n) { return pr.then(function (ok) { return ok && copySet(el, cc, n, changed[n], undo); }); }, Promise.resolve(true)).then(function (ok) { if (ok) setAttrs(el, changed); return ok; });
+      if (names.some(function (n) { return changed[n] == null; })) { revert(); toast('This copy can change the value, not remove it. Edit the component to remove it.', true); return Promise.resolve(false); }
+      return names.reduce(function (pr, n) { return pr.then(function (ok) { return ok && copySet(el, cc, n, changed[n], revert); }); }, Promise.resolve(true)).then(function (ok) { if (ok) setAttrs(el, changed); return ok; });
     }
     var body = Object.assign({}, ident, { set: changed });
     if (inst) { body.instance = inst; if (copyScope() === 'component') body.copies = 'every'; }
-    var revert = function () { var back = {}; names.forEach(function (n) { back[n] = n in ident.match ? ident.match[n] : null; }); setAttrs(el, back); };
     return post('/__edit/attr', body).then(function (res) {
       if (res.status === 'written' && res.undo) { setAttrs(el, changed); everyCopy(res, body, el); return true; }
       if (res.status === 'written') {
         setAttrs(el, changed);
         attrApplied(res, body, el);
-        remember({ kind: 'attr', body: body, label: res.file });
+        rememberAttr(res, body, el);
         return true;
       }
       if (res.status === 'noop') return true;
@@ -1297,29 +1345,78 @@
     });
     remember({ kind: 'struct', id: res.undo, label: res.file });
   }
-  function attrApplied(res, body, except) {
-    var files = res.files || [res.file], until = Date.now() + 4000;
-    files.forEach(function (f) { if (f) quiet[f] = until; });
-    if (body.instance) { if (!except) document.querySelectorAll('[data-component]').forEach(function (n) { var i = instanceOf(n); if (i && i.name === body.instance.name && i.nth === body.instance.nth && n.tagName.toLowerCase() === body.tag) applyTo(n, body); }); return; }
-    document.querySelectorAll(body.tag).forEach(function (n) { if (n !== except && attrsMatch(n, body.match)) applyTo(n, body); });
-    if (res.component) { var L = window.ManifestComponentsLoader; if (L) { if (L.cache) delete L.cache[res.component]; if (L._raw) delete L._raw[res.component]; } }
+  // The element's attributes once the change is made, and its place among look-alikes then.
+  function attrsAfter(body) {
+    var now = Object.assign({}, body.match);
+    for (var n in body.set || {}) { if (body.set[n] == null) delete now[n]; else now[n] = body.set[n]; }
+    if (body.classes) {
+      var cl = (now['class'] || '').split(/\s+/).filter(function (c) { return c && body.classes.remove.indexOf(c) < 0; });
+      body.classes.add.forEach(function (c) { if (cl.indexOf(c) < 0) cl.push(c); });
+      if (cl.length) now['class'] = cl.join(' '); else delete now['class'];
+    }
+    return now;
+  }
+  function rememberAttr(res, body, el) {
+    var src = sourceOf(el), sg = sig(src, attrsAfter(body)), same = [];
+    document.querySelectorAll(src.tagName).forEach(function (n) { if (n === src || sig(n) === sg) same.push(n); });
+    var place = withScope({ nth: same.indexOf(src), count: same.length, near: nearOf(src) }, src, same);
+    remember({ kind: 'attr', body: body, snap: res.snap, after: place, component: res.component, label: res.file });
+  }
+  // Shown on the component's other copies; with no element given (undo), on the one element the change was made to.
+  function attrApplied(res, body, except, comp) {
+    hush(res.files || [res.file]);
+    if (body.instance) { if (!except) document.querySelectorAll('[data-component]').forEach(function (n) { var i = instanceOf(n); if (i && i.name === body.instance.name && i.nth === body.instance.nth && n.tagName.toLowerCase() === body.tag) applyTo(n, body); }); return true; }
+    comp = res.component || comp;
+    var like = [];
+    document.querySelectorAll(body.tag).forEach(function (n) { if (n !== except && attrsMatch(n, body.match)) like.push(n); });
+    var hits = placed(like, body, comp, except);
+    hits.forEach(function (n) { applyTo(n, body); });
+    dropComponentCache(comp);
+    return hits[0] || (except || comp ? true : null);
   }
 
   // Undo (back) or redo the latest change, moving it to the other stack.
   var stepping = false;
+  function unstack(k, entry) {
+    var list = session(k) || [], j = JSON.stringify(entry);
+    for (var i = list.length - 1; i >= 0; i--) if (JSON.stringify(list[i]) === j) { list.splice(i, 1); break; }
+    session(k, list);
+  }
   function step(back) {
     if (stepping) return;
-    var from = session(back ? 'history' : 'redo') || [], entry = from[from.length - 1], verb = back ? 'undo' : 'redo';
+    var from = back ? 'history' : 'redo', to = back ? 'redo' : 'history', entry = (session(from) || []).pop(), verb = back ? 'undo' : 'redo';
     if (!entry) { toast('Nothing to ' + verb + '.'); return; }
-    var guard = setTimeout(function () { stepping = false; }, 4000), release = function () { clearTimeout(guard); stepping = false; };
     stepping = true;
+    var away = !!entry.page && entry.page !== routeHere();
     var done = function () {
-      release();
-      from.pop(); session(back ? 'history' : 'redo', from);
-      var to = session(back ? 'redo' : 'history') || []; to.push(entry); session(back ? 'redo' : 'history', to.slice(-100));
+      stepping = false;
+      unstack(from, entry);
+      var t = session(to) || []; t.push(entry); session(to, t.slice(-100));
       render();
     };
-    var failed = function (why) { release(); toast('Couldn\'t ' + verb + ': ' + why, true); };
+    // A change that can never be restored leaves the list, so the ones before it can still be reached.
+    var drop = function (why) { stepping = false; unstack(from, entry); if (entry.id) delete domUndo[entry.id]; render(); toast('Couldn\'t ' + verb + ': ' + why, true); };
+    var failed = function (why) { stepping = false; toast('Couldn\'t ' + verb + ': ' + why, true); };
+    var down = function (e) { busyUntil = 0; stepping = false; toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); };
+    // What changed, said where it can't be seen: on another page, off screen, or after a reload.
+    var said = function () { return (back ? 'Undid a change' : 'Redid a change') + (away ? ' on another page (' + entry.page + ').' : entry.label ? ' in ' + entry.label + '.' : '.'); };
+    var tell = function (el) {
+      if (!away && el && el.isConnected) {
+        var r = el.getBoundingClientRect();
+        if ((r.width || r.height) && r.bottom > 0 && r.top < innerHeight) return;
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+      toast(said());
+    };
+    var reload = function (to) { session('notice', { text: said() }); if (to && to !== routeHere()) location.assign(to); else location.reload(); };
+    // A step that breaks after its file was written still moves, and the page reloads to match.
+    var run = function (p, ok) { p.then(function (res) { try { ok(res); } catch (e) { busyUntil = 0; if (stepping) done(); reload(); } }, down); };
+    // By the server's snapshot when the file is as the change left it, else by making the opposite change.
+    var exact = function (alt, ok) {
+      var again = function () { run(alt(), function (res) { if (res.status !== 'written' && res.status !== 'noop') drop(res.reason || 'not saved.'); else ok(res); }); };
+      if (!entry.snap) return again();
+      run(post('/__edit/restore', { id: entry.snap, back: back }), function (res) { if (res.status === 'written') ok({ status: 'written', files: res.files }); else again(); });
+    };
     if (entry.cloud) {
       cloudSave(document.body, entry.cloud, back ? entry.from : entry.to).then(done, function (e) { failed((e && e.message) || 'the cloud update failed.'); });
       return;
@@ -1330,76 +1427,93 @@
         if (fr.status !== 'written' && fr.status !== 'noop') throw new Error(fr.reason || 'the font wasn\'t added.');
         return setTheme(entry.name, entry.scope, back ? entry.from : entry.to);
       }).then(function (res) {
-        if (res.status !== 'written' && res.status !== 'noop') { failed(res.reason || 'not saved.'); return; }
+        if (res.status !== 'written' && res.status !== 'noop') { drop(res.reason || 'not saved.'); return; }
         var then = back && entry.font ? post('/__edit/font', { op: 'remove', family: entry.font }) : Promise.resolve();
         then.then(function () { }, function () { }).then(function () { if (themeOpen()) fillTheme(); done(); });
-      }, function (e) { release(); toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
+      }, down);
       return;
     }
     if (entry.kind === 'struct') {
-      var du = domUndo[entry.id];
+      var du = !away && domUndo[entry.id];
       if (du) { busyUntil = Date.now() + 5000; if (active) commit(); }
-      post('/__edit/restore', { id: entry.id, back: back }).then(function (res) {
+      run(post('/__edit/restore', { id: entry.id, back: back }), function (res) {
         busyUntil = 0;
-        if (res.status !== 'written') { failed(res.reason || 'not saved.'); return; }
-        if (du) { var wasUnit = !!(sel && labelled(sel)); hush(res.files); select(null); (back ? du.back : du.fwd)(); if (wasUnit && sel && wrapOf(sel)) select(wrapOf(sel), true); done(); return; }
-        done(); var to = entry.go && (back ? entry.go.back : entry.go.fwd);
-        if (to && to !== routeHere()) location.assign(to); else location.reload();
-      }, function (e) { busyUntil = 0; release(); toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
+        if (res.status !== 'written') { (res.gone ? drop : failed)(res.reason || 'not saved.'); return; }
+        if (du) { var wasUnit = !!(sel && labelled(sel)); hush(res.files); select(null); (back ? du.back : du.fwd)(); if (wasUnit && sel && wrapOf(sel)) select(wrapOf(sel), true); done(); tell(sel); return; }
+        done(); reload(entry.go && (back ? entry.go.back : entry.go.fwd));
+      });
       return;
     }
     if (entry.kind === 'copy') {
-      post('/__edit/copy', { op: 'prop', instance: entry.instance, page: entry.page, prop: entry.prop, value: back ? entry.from : entry.to }).then(function (res) {
-        if (res.status !== 'written' && res.status !== 'noop') { failed(res.reason || 'not saved.'); return; }
-        hush(res.files); done(); location.reload();
-      }, function (e) { release(); toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
+      run(post('/__edit/copy', { op: 'prop', instance: entry.instance, page: entry.page, prop: entry.prop, value: back ? entry.from : entry.to }), function (res) {
+        if (res.status !== 'written' && res.status !== 'noop') { drop(res.reason || 'not saved.'); return; }
+        hush(res.files); done(); reload();
+      });
       return;
     }
     if (entry.kind === 'datatext') {
       var db = entry.body, dreq = { page: db.page, tag: db.tag, data: true, before: back ? db.after : db.before, after: back ? db.before : db.after };
-      post('/__edit/text', dreq).then(function (res) {
-        if (res.status !== 'written' && res.status !== 'noop') { failed(res.reason || 'not saved.'); return; }
+      run(post('/__edit/text', dreq), function (res) {
+        if (res.status !== 'written' && res.status !== 'noop') { drop(res.reason || 'not saved.'); return; }
         var dt = panel.querySelector('[name=datatip]'); if (dt && dt.getAttribute('data-was') === dreq.before[0]) { dt.value = dreq.after[0]; dt.setAttribute('data-was', dreq.after[0]); }
         done();
-      }, function (e) { release(); toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
+      });
       return;
     }
+    var b = entry.body, at = back ? entry.after || b : b, spot = { nth: at.nth, count: at.count, scope: at.scope, snth: at.snth, scount: at.scount };
     if (entry.kind === 'attr') {
-      var ab = entry.body, now = Object.assign({}, ab.match), prev = {};
-      for (var n in ab.set || {}) { prev[n] = n in ab.match ? ab.match[n] : null; if (ab.set[n] == null) delete now[n]; else now[n] = ab.set[n]; }
-      if (ab.classes) {
-        var cl = (now['class'] || '').split(/\s+/).filter(function (c) { return c && ab.classes.remove.indexOf(c) < 0; });
-        ab.classes.add.forEach(function (c) { if (cl.indexOf(c) < 0) cl.push(c); });
-        if (cl.length) now['class'] = cl.join(' '); else delete now['class'];
-      }
-      var areq = back ? { page: ab.page, tag: ab.tag, match: now, before: ab.before, nth: ab.nth, count: ab.count, scope: ab.scope, snth: ab.snth, scount: ab.scount, instance: ab.instance, set: prev, classes: ab.classes && { add: ab.classes.remove, remove: ab.classes.add } } : ab;
-      post('/__edit/attr', areq).then(function (res) {
-        if (res.status !== 'written' && res.status !== 'noop') { failed(res.reason || 'not saved.'); return; }
-        attrApplied(res.status === 'written' ? res : { file: null }, areq, null);
+      var prev = {};
+      for (var n in b.set || {}) prev[n] = n in b.match ? b.match[n] : null;
+      var areq = back ? Object.assign({ page: b.page, tag: b.tag, match: attrsAfter(b), before: b.before, near: at.near, instance: b.instance, set: prev, classes: b.classes && { add: b.classes.remove, remove: b.classes.add } }, spot) : b;
+      exact(function () { return post('/__edit/attr', areq); }, function (res) {
+        var hit = attrApplied(res.status === 'written' ? res : { file: null }, areq, null, entry.component);
+        done();
+        if (!hit && !away) { reload(); return; }
         if (sel) showChip(sel);
         if (panelEl && panelTab === 'styles') fillStyles(qValue());
         if (panelEl && panelTab === 'settings' && popState && !Object.keys(popState.set).length) { closePop(false); showTab('settings'); }
-        done();
-      }, function (e) { release(); toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
+        tell(hit === true ? null : hit);
+      });
       return;
     }
-    var b = entry.body, req = back ? { page: b.page, tag: b.tag, before: b.after, after: b.before, nth: b.nth, count: b.count, scope: b.scope, snth: b.snth, scount: b.scount } : b;
-    post('/__edit/text', req).then(function (res) {
-      if (res.status !== 'written' && res.status !== 'noop') { failed(res.reason || 'not saved.'); return; }
-      var k = key(req.before);
-      document.querySelectorAll(req.tag).forEach(function (n) { if (key(texts(n)) === k) setTexts(n, req.after); });
-      if (res.status === 'written') applied(res, req);
+    var req = back ? Object.assign({ page: b.page, tag: b.tag, before: b.after, after: b.before }, spot) : b;
+    exact(function () { return post('/__edit/text', req); }, function (res) {
+      var hit = applied(res, req, null, entry.component);
       done();
-    }, function (e) { release(); toast(serverError(e).replace('Not saved', 'Couldn\'t ' + verb), true); });
+      if (!hit && !away) { reload(); return; }
+      tell(hit === true ? null : hit);
+    });
   }
 
-  var busyUntil = 0, domUndo = {};
+  // The page's files changed. A change the bar wrote itself is already shown; any other reloads the page, once typing in progress is saved.
+  var busyUntil = 0, domUndo = {}, stale = null, staleTimer = 0, staleSaid = false;
+  function ours(files) { var now = Date.now(); return files.length > 0 && files.every(function (f) { return quiet[f.rel] > now && (!wrote[f.rel] || wrote[f.rel].indexOf(f.hash) >= 0); }); }
+  function typing() { return dirty() || !!(coding && coding.el.innerText.replace(/\u00a0/g, ' ') !== coding.code) || !!(popState && Object.keys(popState.set).length); }
   function ownWrite(e) {
-    var files = (e.detail && e.detail.files) || [], now = Date.now();
-    if (busyUntil > now || (files.length && files.every(function (f) { return quiet[f.rel] > now; }))) e.preventDefault();
+    var files = (e.detail && e.detail.files) || [], busy = posting > 0 || busyUntil > Date.now();
+    if (!busy && ours(files)) { e.preventDefault(); return; }
+    if (!busy && !typing()) return;
+    e.preventDefault();
+    if (stale !== true) stale = (stale || []).concat(files);
+    if (!staleTimer) staleTimer = setInterval(takeStale, 150);
+  }
+  function takeStale() {
+    if (posting > 0 || busyUntil > Date.now()) return;
+    if (stale !== true) stale = ours(stale) ? null : true;
+    if (stale && typing()) { if (!staleSaid) { staleSaid = true; toast('This page changed in its files. It reloads when you finish typing.', false, null, true); } return; }
+    if (stale && !toastEl.hidden && /\berr\b/.test(toastEl.className)) return;
+    clearInterval(staleTimer); staleTimer = 0; staleSaid = false;
+    if (stale) location.reload();
   }
   function hush(files) { var until = Date.now() + 4000; (files || []).forEach(function (f) { if (f) quiet[f] = until; }); }
   window.addEventListener('manifest:live-reload', ownWrite);
+  // Typing still open when the page leaves is saved on the way out.
+  function saveLeaving() {
+    leaving = true; setTimeout(function () { leaving = false; }, 1000);
+    try { if (active) commit(); if (coding) endCode(true); if (popState) savePop(); } catch (e) { }
+  }
+  addEventListener('beforeunload', saveLeaving);
+  addEventListener('pagehide', saveLeaving);
 
   // The bar
   var LOGO = '<svg viewBox="40 90 432 334" width="18" height="14" aria-hidden="true"><g fill="none" stroke="#DFAC20" stroke-width="28" stroke-linejoin="round"><path d="M128 115H106Q84 115 84 137V226Q84 242 66 262Q84 282 84 298V387Q84 409 106 409H128"/><path d="M384 115H406Q428 115 428 137V226Q428 242 446 262Q428 282 428 298V387Q428 409 406 409H384"/></g><path fill="#DFAC20" d="M153 157H185L256 300 327 157H359V362H331V222L268 362H244L181 222V362H153Z"/></svg>';
@@ -3162,7 +3276,7 @@
     applyTo(el, body); fillStyles(qValue());
     post('/__edit/attr', body).then(function (res) {
       if (res.status === 'written' && res.undo) { everyCopy(res, body, el); return; }
-      if (res.status === 'written') { attrApplied(res, body, el); remember({ kind: 'attr', body: body, label: res.file }); return; }
+      if (res.status === 'written') { attrApplied(res, body, el); rememberAttr(res, body, el); return; }
       if (res.status === 'noop') return;
       applyTo(el, back); fillStyles(qValue()); toast(res.reason || 'Not saved.', true);
     }, function (e) { applyTo(el, back); fillStyles(qValue()); toast(serverError(e), true); });
@@ -3910,10 +4024,12 @@
     if ('href' in set && !String(set.href).trim()) { st.set = set; toast('Add an address for the link.', true); return; }
     st.orig = attrsOf(st.el);
     queuePop(st, function () {
-      if (st.failed) { var back = {}; Object.keys(set).forEach(function (n) { back[n] = n in st.ident.match ? st.ident.match[n] : null; }); setAttrs(st.el, back); return; }
+      if (st.failed) { unsetPop(st, set); return; }
       return saveAttrs(st.el, st.ident, set).then(function (ok) { if (ok) savedPop(st, set); else st.failed = true; });
     });
   }
+  // Changes queued behind a failed save go back to what the source has.
+  function unsetPop(st, set) { var back = {}; Object.keys(set).forEach(function (n) { back[n] = n in st.ident.match ? st.ident.match[n] : null; }); setAttrs(st.el, back); }
   // One save at a time per panel, each matching the source as the last one left it; after a failure the queued ones are dropped.
   function queuePop(st, fn) {
     st.queued = (st.queued || 0) + 1;
@@ -3981,7 +4097,7 @@
     var set = Object.assign({}, st.set);
     if ('href' in set && !String(set.href).trim()) { toast('Add an address for the link.', true); return false; }
     closePop(false);
-    if (Object.keys(set).length) queuePop(st, function () { return st.failed ? null : saveAttrs(st.el, st.ident, set); });
+    if (Object.keys(set).length) queuePop(st, function () { if (st.failed) { unsetPop(st, set); return null; } return saveAttrs(st.el, st.ident, set); });
     return true;
   }
 
