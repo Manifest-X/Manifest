@@ -2755,10 +2755,11 @@ function withToken(value, from, to) {
 // A new address written the way the old one was: exact (=) and path (/) prefixes kept.
 function tokenLike(from, to) { return to === '/' ? '/' : (from === '/' ? '/' : (from.match(/^[=/]?/)[0])) + to; }
 const positive = (value) => value.split(',').some(x => x.trim() && !x.trim().startsWith('!'));
-function cleanToken(t) { if (typeof t !== 'string') return null; t = t.trim().replace(/^\/+|\/+$/g, ''); return t === '' ? '/' : ROUTE_TOKEN.test(t) ? t.toLowerCase() : null; }
+function cleanToken(t) { if (typeof t !== 'string') return null; t = t.trim().replace(/^\/+|\/+$/g, '').replace(/\s+/g, '-'); return t === '' ? '/' : ROUTE_TOKEN.test(t) ? t.toLowerCase() : null; }
 function relink(texts, from, to) {
-  const re = new RegExp('(\\shref\\s*=\\s*["\'])' + escapeReg(from) + '(?=["\'#?])', 'g'), out = new Map(); let count = 0;
-  for (const [f, t] of texts) { const u = t.replace(re, (m, a) => { count++; return a + to; }); if (u !== t) out.set(f, u); }
+  const r = escapeReg(from), quoted = new RegExp('(["\'(])' + r + '(?=/?["\'#?)])', 'g'), out = new Map(); let count = 0;
+  const line = new RegExp('^([ \\t]*(?:-[ \\t]*)?(?:[\\w-]+:[ \\t]*)?)' + r + '(?=/?[ \\t]*\\r?$)', 'gm'), put = (m, a) => { count++; return a + to; };
+  for (const [f, t] of texts) { let u = t.replace(quoted, put); if (!/\.html?$/i.test(f)) u = u.replace(line, put); if (u !== t) out.set(f, u); }
   return { out, count };
 }
 function pagesEdit(p, manifest) {
@@ -2775,7 +2776,7 @@ function pagesEdit(p, manifest) {
     if (p.op === 'duplicate') {
       const files = editRefs(refs, (r, html, n, open) => {
         if (allElements(parseHTML(html)).some(k => !k.implied && k !== n && k.tagStart > n.tagStart && k.closeEnd <= n.closeEnd && attrOf(openOf(html, k), 'x-route') != null)) return null;
-        return { after: setAttr(open, 'x-route', tokenLike(r.token, to)) + html.slice(n.openEnd + 1, n.closeEnd) };
+        return { after: freshIds(setAttr(open, 'x-route', tokenLike(r.token, to)) + html.slice(n.openEnd + 1, n.closeEnd), html) };
       });
       if (!files) return { status: 'error', reason: 'This page has other pages inside it, so it can\'t be duplicated here. Ask your AI to copy it.' };
       return save(files, { route });
@@ -2784,7 +2785,7 @@ function pagesEdit(p, manifest) {
     if (!files) return stale;
     let links = 0;
     if (p.links && from !== '/') {
-      const texts = new Map(); for (const f of pageFiles(manifest)) { try { texts.set(f, files.get(f) ?? readFileSync(f, 'utf8')); } catch { } }
+      const texts = new Map(); for (const f of new Set([...pageFiles(manifest), ...textSearchFiles(manifest)])) { try { texts.set(f, files.get(f) ?? readFileSync(f, 'utf8')); } catch { } }
       const moved = relink(texts, from, route); links = moved.count; for (const [f, t] of moved.out) files.set(f, t);
     }
     return save(files, { route, links });
@@ -2939,12 +2940,24 @@ function placeRefusal(parent, rootTag) {
   return null;
 }
 // Ids a copy brings along are made new, with whatever in the copy points at them.
+const ID_ONE = set('for', 'popovertarget', 'commandfor', 'list', 'form', 'anchor', 'aria-activedescendant', 'aria-details', 'aria-errormessage', 'x-dropdown', 'x-tab');
+const ID_LIST = set('aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-flowto', 'headers');
+const ID_HASH = set('href', 'xlink:href', 'data-target');
 function freshIds(markup, html) {
-  const ids = [...markup.matchAll(/\sid="([^"<>]+)"/g)].map(m => m[1]);
-  for (const id of new Set(ids)) {
-    const next = freshId(html + markup, id.replace(/-[0-9a-f]{4}$/, ''));
-    markup = markup.replace(/(\s[\w:@.-]+=")([^"]*)"/g, (all, pre, val) => pre + val.split(/(\s+)/).map(t => t === id ? next : t === '#' + id ? '#' + next : t).join('') + '"');
+  const tags = allElements(parseHTML(markup)).filter(n => !n.implied).map(n => ({ at: n.tagStart, t: scanTag(markup.slice(n.tagStart, n.openEnd + 1)) })).filter(x => x.t);
+  const next = new Map(); let taken = html + markup;
+  for (const { t } of tags) for (const a of t.attrs) if (a.lower === 'id' && a.value && !/\s/.test(a.value) && !next.has(a.value)) { const id = freshId(taken, a.value.replace(/-[0-9a-f]{4}$/, '')); next.set(a.value, id); taken += id; }
+  if (!next.size) return markup;
+  const swap = (v) => next.has(v) ? next.get(v) : v, edits = [];
+  for (const { at, t } of tags) for (const a of t.attrs) {
+    if (a.value == null) continue;
+    const base = a.lower.split('.')[0];
+    const v = base === 'id' || ID_ONE.has(base) ? swap(a.value)
+      : ID_LIST.has(base) ? a.value.split(/(\s+)/).map(swap).join('')
+      : ID_HASH.has(base) && a.value[0] === '#' ? '#' + swap(a.value.slice(1)) : a.value;
+    if (v !== a.value) { const end = at + a.end - (/["']/.test(markup[at + a.end - 1]) ? 1 : 0); edits.push([end - a.value.length, end, v]); }
   }
+  for (const [from, to, v] of edits.reverse()) markup = markup.slice(0, from) + v + markup.slice(to);
   return markup;
 }
 // Text blocks a list can start in; in the second set (flow content) it goes inside, elsewhere the block splits around it.
