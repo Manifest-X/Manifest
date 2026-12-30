@@ -409,6 +409,8 @@ test('theme contrast note', async (t) => {
     await wait(4500)
     check('contrast: a grey accent is saved', await set('--color-accent-surface', '#888'))
     check('contrast: the note shows for the accent', !!(await fixShown()), await t.toast())
+    await set('--color-field-surface', '#888')
+    check('contrast: the note stays when another, readable colour changes', !!(await fixShown()), await t.toast())
     await set('--color-accent-surface', 'var(--color-neutral-900)')
     check('contrast: the note goes once the colour is readable again', !(await fixShown()), await t.toast())
     check('contrast: a pale text colour is saved', await set('--color-positive-inverse', 'var(--color-green-400)'))

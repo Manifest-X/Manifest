@@ -235,5 +235,54 @@ it('reports one change for a file served through a linked folder', async () => {
     appendFileSync(path.join(at, 'real/a.css'), 'h2 { color: blue }\n')
     await new Promise(r => setTimeout(r, 4500))
     req.destroy()
-    expect(events.length).toBe(1)
+    expect(events).toContain('link/a.css')
+    expect(events.filter(e => e === 'link/a.css').length).toBe(1)
+}, 15000)
+
+// Every live-reload message a tab gets, as "type:rel".
+const listen = (p, tab) => {
+    const events = []
+    const req = get(`http://localhost:${p}/__mnfst_sse__?tabId=${tab}`, (res) => {
+        res.on('data', c => { for (const m of String(c).matchAll(/data: (\{"type":.*\})/g)) { const d = JSON.parse(m[1]); for (const f of d.files || [d]) if (f.rel) events.push(d.type + ':' + f.rel) } })
+    })
+    req.on('error', () => { })
+    return { events, stop: () => req.destroy() }
+}
+const pause = (ms) => new Promise(r => setTimeout(r, ms))
+
+it('reports each deletion when the project is opened through a link', async () => {
+    const at = project(), via = at + '-link', js = path.join(at, 'app.js')
+    symlinkSync(at, via); made.push(via)
+    writeFileSync(js, '// one\n')
+    const plain = await run(via, [])
+    await fetch(`http://localhost:${plain.port}/app.js`)
+    const tab = listen(plain.port, 'gone')
+    await pause(1500)
+    tab.events.length = 0
+    rmSync(js); await pause(2500)
+    writeFileSync(js, '// two\n'); await pause(2500)
+    rmSync(js); await pause(2500)
+    tab.stop()
+    expect(tab.events.filter(e => e === 'reload:app.js').length).toBe(3)
+}, 15000)
+
+it('sends a new tab nothing for a change made while no tab was open', async () => {
+    const at = project(), css = path.join(at, 'assets/app.css')
+    const quiet = await new Promise((resolve, reject) => {
+        const proc = spawn(process.execPath, [SERVE, at, '--no-open', '--no-idle-shutdown', '--port', String(45000 + Math.floor(Math.random() * 900))], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...env(at), MNFST_WATCH: '0' } })
+        procs.push(proc)
+        let out = ''
+        const scan = c => { out += c; const m = out.match(/running at http:\/\/localhost:(\d+)/); if (m) resolve(+m[1]) }
+        proc.stdout.on('data', scan); proc.stderr.on('data', scan); proc.on('exit', () => reject(new Error(out)))
+    })
+    await fetch(`http://localhost:${quiet}/assets/app.css`)
+    appendFileSync(css, 'h2 { color: blue }\n')
+    await pause(2000)
+    await fetch(`http://localhost:${quiet}/`)
+    const tab = listen(quiet, 'late')
+    await pause(200)
+    await fetch(`http://localhost:${quiet}/assets/app.css`)
+    await pause(3000)
+    tab.stop()
+    expect(tab.events).toEqual([])
 }, 15000)

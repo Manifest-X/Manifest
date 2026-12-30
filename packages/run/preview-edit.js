@@ -4697,7 +4697,7 @@
     var base = m[1], was = { name: name, raw: old != null ? old : scope === 'dark' ? v.light : null };
     var low = (scope === 'light' && v.dark == null ? ['light', 'dark'] : [scope]).filter(function (s) { var c = contrast(base, s); return c && c.r < 4.5; });
     var bad = low.filter(function (s) { var before = was.raw == null ? null : contrast(base, s, was); return !before || before.r >= 4.5 || contrast(base, s).r <= before.r - 0.5; });
-    if (!low.length && contrastFix && !toastEl.hidden && toastEl._action === contrastFix) hideToast();
+    if (!low.length && contrastFix && contrastFix.base === base && !toastEl.hidden && toastEl._action === contrastFix) hideToast();
     if (!bad.length) return;
     if (m[2] === 'inverse') { toast('This text colour is hard to read on its background.'); return; }
     contrastFix = function () {
@@ -4718,6 +4718,7 @@
       };
       run(0);
     };
+    contrastFix.base = base;
     toast('Text on this colour is now hard to read.', false, { label: 'Fix text colour', fn: contrastFix });
   }
   function themeNote(msg) { var n = themeDlg.querySelector('.tstat'); if (n) { n.textContent = msg; n.hidden = !msg; n.style.color = 'var(--err)'; } }

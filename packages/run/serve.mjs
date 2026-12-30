@@ -862,8 +862,8 @@ const stampOf = (rel) => { try { const st = statSync(join(root, rel)); return st
 const seen = (rel) => { if (served.has(rel)) { served.set(rel, stampOf(rel)); doubted.delete(rel); } };
 function noteServed(file) {
   const rel = relKey(relative(root, file));
-  if (outside(rel) || IGNORE.test(rel) || (served.has(rel) && clients.length)) return;
-  if (!served.has(rel) && served.size >= 3000) served.delete(served.keys().next().value);
+  if (outside(rel) || IGNORE.test(rel) || served.has(rel)) return;
+  if (served.size >= 3000) served.delete(served.keys().next().value);
   served.set(rel, stampOf(rel));
 }
 let sweepFrom = 0;
@@ -890,13 +890,15 @@ function onFsChange(filename, swept) {
     for (const rel of changed) {
       seen(rel);
       const ext = extname(rel).toLowerCase();
+      hashCache.delete(join(root, rel));
       let hash = null; try { hash = fileHash(join(root, rel)); } catch { }
-      // One report per change, whichever names reach it.
-      let real = join(root, rel); try { real = realpathSync.native(real); } catch { }
+      // One report per change, whichever names reach it; a stylesheet is told under each name.
+      let real = join(root, rel), known = true;
+      if (ext !== '.css') try { real = realpathSync.native(real); } catch { try { real = join(realpathSync.native(dirname(real)), basename(real)); } catch { known = false; } }
       const mark = stampOf(rel) + ':' + hash;
-      if (told.get(real) === mark) continue;
+      if (known && told.get(real) === mark) continue;
       if (told.size >= 5000) told.delete(told.keys().next().value);
-      told.delete(real); told.set(real, mark);
+      told.delete(real); if (known) told.set(real, mark);
       if (ext === '.css') broadcast({ type: 'css', file: '/' + rel, rel, hash });
       else if (['.csv', '.json', '.yaml', '.yml', '.md'].includes(ext)) broadcast({ type: 'data', rel, hash });
       else reload.push({ rel, hash });
@@ -4910,6 +4912,8 @@ const handleRequest = (req, res) => {
     });
     res.write(':\n\n'); // initial keep-alive comment
     res.write(`event: seq\ndata: ${changeSeq}\n\n`);
+    // Changes made while no tab was open are already in what this tab loads.
+    if (!clients.length) for (const rel of served.keys()) seen(rel);
     clients.push({ res, tabId });
     if (tabId) {
       openTabs.add(tabId);
