@@ -150,6 +150,28 @@ describe('loads that follow or overlap another', () => {
         expect(page.store.teams.map(t => t.$id)).toEqual(['n1'])
     })
 
+    it("another tab switches user while a load waits on a seeding: nothing is created for the new user here", async () => {
+        const live = { ...cfg }
+        let create
+        const page = boot({
+            cfg: live, persisted, responder: (name, arg, entry) => {
+                if (name === 'teams.create') { create = create || entry; return undefined }
+                return name === 'teams.list' ? { teams: [], total: 0 } : ANSWERS[name] ?? {}
+            },
+        })
+        await until(() => loaded(page))
+        live.permanentTeams = ['Acme']
+        const loads = [page.store._loadTeamsAndSeed(live), page.store._loadTeamsAndSeed(live)]
+        await until(() => create)
+        page.store._resetTeamsState()
+        page.store.user = userB
+        page.store._adoptCrossTabTeams('uB')
+        create.resolve({ $id: 'n1', name: 'Acme' })
+        await Promise.all(loads)
+        await sleep(50)
+        expect(count(page, 'teams.create')).toBe(1)
+    })
+
     it('teams of a user adopted from another tab load', async () => {
         const page = boot({ cfg, persisted, responder })
         await until(() => loaded(page))

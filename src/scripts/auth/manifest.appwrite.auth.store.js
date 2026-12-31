@@ -949,7 +949,7 @@ function initializeAuthStore() {
                 let timer;
                 const finished = await Promise.race([seedRun.promise.then(() => true), new Promise(r => { timer = setTimeout(r, SEED_WAIT_MS, false); })]);
                 clearTimeout(timer);
-                if (!finished) return;
+                if (!finished || this._teamsEpoch !== generation) return;
                 listedAt = ++seedTick;
                 loadResult = await this.listTeams();
             }
