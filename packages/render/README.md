@@ -4,8 +4,10 @@ Static renderer for Manifest projects.
 
 ## Usage
 
+Each command takes an exact version in place of `<version>`, so the same code runs every time. `npm view mnfst-render version` prints the current one.
+
 ```bash
-npx mnfst-render --root .
+npx mnfst-render@<version> --root .
 ```
 
 The command reads `manifest.json` and writes rendered pages to `manifest.render.output` (default `website`).

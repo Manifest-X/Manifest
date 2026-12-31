@@ -7,7 +7,6 @@
     "mnfst-starter": "create-starter.js"
   },
   "scripts": {
-    "start": "npx mnfst-serve",
     "build": "echo 'Starter template - no build needed'",
     "prepare:source": "node ./scripts/sync-template.mjs",
     "prepack": "npm run prepare:source"

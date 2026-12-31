@@ -1,5 +1,5 @@
 /**
- * Preview editing usage stats and feedback: anonymous counts, on unless turned off, a fresh id each day;
+ * Preview editing usage stats and feedback: anonymous counts, on unless turned off, one random id per computer;
  * finished days go up once; feedback is relayed with the project's id.
  */
 import { it, expect, beforeAll, afterAll } from 'vitest'

@@ -6,13 +6,15 @@ This cloneable project provides essential scaffolding for a website or app. Visi
 
 ## CLI
 
+Each command takes an exact version in place of `<version>`, so the same code runs every time. To find a package's current version, run `npm view` with its name, for example `npm view mnfst-run version`. An AI assistant with the Manifest plugin already has the versions to use.
+
 In a parent directory:
-- `npx mnfst-starter <Project Name>` — install this template with any project name.
+- `npx mnfst-starter@<version> <Project Name>` — install this template with any project name.
 
 From the project root:
-- `npx mnfst-run` — run the project on a local server.
-- `npx mnfst-test` — run a test suite to identify production issues.
-- `npx mnfst-render` — prerender the project to a default `/website` output directory, optimized for SEO/AEO.
+- `npx mnfst-run@<version>` — run the project on a local server.
+- `npx mnfst-test@<version>` — run a test suite to identify production issues.
+- `npx mnfst-render@<version>` — prerender the project to a default `/website` output directory, optimized for SEO/AEO.
 
 ---
 

@@ -12,6 +12,7 @@ import {
     tailwindMissingMessage,
     locateTailwind,
     tailwindCliCommand,
+    TAILWIND_CLI_VERSION,
     runTailwindCliForPrerender,
     projectDeclaresTailwind,
     tailwindHardFailMessage,
@@ -99,7 +100,32 @@ describe('locateTailwind / tailwindCliCommand', () => {
         expect(loc).toEqual({ scope: 'project' });
         const env = { PATH: '/bin' };
         const run = tailwindCliCommand(loc, ['-i', 'in.css'], env);
-        expect(run).toEqual({ cmd: 'npx', args: ['--yes', '@tailwindcss/cli@4', '-i', 'in.css'], env });
+        expect(run).toEqual({ cmd: 'npx', args: ['--yes', `@tailwindcss/cli@${TAILWIND_CLI_VERSION}`, '-i', 'in.css'], env });
+    });
+
+    it('pins the CLI that npx downloads to one exact version at both npx sites', () => {
+        expect(TAILWIND_CLI_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+        const spec = `@tailwindcss/cli@${TAILWIND_CLI_VERSION}`;
+        const project = tailwindCliCommand({ scope: 'project' }, ['-i', 'in.css'], {});
+        const global = tailwindCliCommand({ scope: 'global', modulesDir: globalRoot, cliBin: null }, ['-i', 'in.css'], {});
+        for (const run of [project, global]) {
+            expect(run.cmd).toBe('npx');
+            expect(run.args).toEqual(['--yes', spec, '-i', 'in.css']);
+        }
+        const src = readFileSync(new URL('../src/scripts/manifest.render.mjs', import.meta.url), 'utf8');
+        const specs = src.match(/@tailwindcss\/cli@[^\s'"`,)]*/g) || [];
+        expect(specs.length).toBeGreaterThan(0);
+        for (const found of specs) expect(found).toBe('@tailwindcss/cli@${TAILWIND_CLI_VERSION}');
+    });
+
+    it('runs the CLI installed in the project as is, with no npx', () => {
+        const dir = join(tmp, 'own-cli');
+        fakePackage(join(dir, 'node_modules'), 'tailwindcss', { version: '4.1.0' });
+        fakePackage(join(dir, 'node_modules'), '@tailwindcss/cli', { version: '4.1.0', bin: { tailwindcss: 'cli.mjs' } });
+        const loc = locateTailwind(dir, [globalRoot]);
+        expect(loc).toEqual({ scope: 'project', cliBin: join(dir, 'node_modules', '@tailwindcss', 'cli', 'cli.mjs') });
+        const env = { PATH: '/bin' };
+        expect(tailwindCliCommand(loc, ['-i', 'in.css'], env)).toEqual({ cmd: process.execPath, args: [loc.cliBin, '-i', 'in.css'], env });
     });
 
     it('runs the global CLI with NODE_PATH at the global tailwindcss', () => {
@@ -151,7 +177,7 @@ describe('non-interactive render with Tailwind missing', () => {
         fakePackage(store, 'tailwindcss', { version: '4.1.0' });
         mkdirSync(join(dir, 'node_modules', '@tailwindcss'), { recursive: true });
         symlinkSync(join(store, '@tailwindcss', 'cli'), join(dir, 'node_modules', '@tailwindcss', 'cli'), 'dir');
-        expect(locateTailwind(dir, [])).toEqual({ scope: 'project' });
+        expect(locateTailwind(dir, [])).toEqual({ scope: 'project', cliBin: join(store, '@tailwindcss', 'cli', 'cli.mjs') });
     });
 
     it('prefers a project pnpm CLI over a global Tailwind v3', () => {
@@ -163,7 +189,7 @@ describe('non-interactive render with Tailwind missing', () => {
         symlinkSync(join(store, '@tailwindcss', 'cli'), join(dir, 'node_modules', '@tailwindcss', 'cli'), 'dir');
         const g3 = join(tmp, 'g3-global', 'node_modules');
         fakePackage(g3, 'tailwindcss', { version: '3.4.17' });
-        expect(locateTailwind(dir, [g3])).toEqual({ scope: 'project' });
+        expect(locateTailwind(dir, [g3])).toEqual({ scope: 'project', cliBin: join(store, '@tailwindcss', 'cli', 'cli.mjs') });
     });
 
     it('marks the hard-fail error as expected so the bin prints no stack', () => {

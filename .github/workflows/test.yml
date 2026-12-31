@@ -44,3 +44,25 @@ jobs:
             echo "::error title=Build drift::Run npm run build and commit the result."
             exit 1
           fi
+
+  # Reports only until it has a record of green runs here; then drop continue-on-error so it gates releases.
+  e2e-edit:
+    name: Edit e2e (Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Let Chromium's sandbox start
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: Edit e2e
+        run: npm run test:e2e:edit

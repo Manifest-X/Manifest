@@ -45,6 +45,8 @@
         "prepublishOnly": "npm run build",
         "test": "vitest run",
         "test:e2e": "node tests/e2e/payments.e2e.mjs",
+        "test:e2e:edit": "node tests/e2e/edit-typing.e2e.mjs && node tests/e2e/edit-component-writes.e2e.mjs && node tests/e2e/preview-edit-bar.e2e.mjs",
+        "test:e2e:edit-bar": "node tests/e2e/preview-edit-bar.e2e.mjs",
         "test:e2e:sdk": "node tests/e2e/payments.sdk.e2e.mjs",
         "test:e2e:sw": "node tests/e2e/sw.e2e.mjs",
         "test:e2e:settle": "node tests/e2e/render-settle.e2e.mjs",

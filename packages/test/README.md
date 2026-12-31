@@ -2,7 +2,7 @@
 
 Testing toolkit for Manifest projects:
 
-- **CLI project linter**: `npx mnfst-test` catches typo'd component tags, dead data sources, syntax errors in Alpine expressions, runtime console errors, accessibility violations, and broken internal links. Run from CI, pre-commit, or autonomously by AI agents.
+- **CLI project linter**: `npx mnfst-test@<version>` catches typo'd component tags, dead data sources, syntax errors in Alpine expressions, runtime console errors, accessibility violations, and broken internal links. Run from CI, pre-commit, or autonomously by AI agents.
 - **Fake data backend**: `createFakeAppwrite()` is an in-memory Appwrite backend shaped like the Web SDK. Manifest's real data plugins run on top of it, so `$x`, `$query`, paging, writes and realtime behave as they do in production. One shared fake instead of one per test file.
 - **Golden journeys**: `mnfst-test journeys` drives the app in headless Chrome on the fake (or against staging), with screenshot baselines and pixel diffs.
 - **Component test helper**: `mountManifest()` boots a snippet of HTML (or a full page) with Alpine and Manifest plugins active, returns query and interaction helpers. For Vitest + happy-dom.
@@ -33,10 +33,12 @@ npm install -D alpinejs
 
 ## CLI: `mnfst-test`
 
+Each command takes an exact version in place of `<version>`, so the same code runs every time. `npm view mnfst-test version` prints the current one.
+
 From the root of a Manifest project (next to `manifest.json`):
 
 ```bash
-npx mnfst-test
+npx mnfst-test@<version>
 ```
 
 Exits 0 if there are no errors (warnings allowed), 1 if errors are found, 2 on setup failure (missing manifest, parse error).
@@ -91,7 +93,7 @@ npx puppeteer browsers install chrome
 For CI and AI-agent consumption:
 
 ```bash
-npx mnfst-test --json
+npx mnfst-test@<version> --json
 ```
 
 ```json
@@ -123,14 +125,14 @@ npx mnfst-test --json
 **CI**:
 
 ```yaml
-- run: npx mnfst-test --json > check.json || true
+- run: npx mnfst-test@<version> --json > check.json || true
 - run: cat check.json
 ```
 
 **Pre-commit**:
 
 ```bash
-npx mnfst-test --only static --quiet
+npx mnfst-test@<version> --only static --quiet
 ```
 
 Static checks are fast and don't require a Chromium download — ideal for hooks.
@@ -288,8 +290,8 @@ export default {
 ```
 
 ```bash
-npx mnfst-test journeys journeys.mjs --update   # write baselines
-npx mnfst-test journeys journeys.mjs            # compare
+npx mnfst-test@<version> journeys journeys.mjs --update   # write baselines
+npx mnfst-test@<version> journeys journeys.mjs            # compare
 ```
 
 The runner answers the page's Appwrite SDK `<script>` with the fake, so the real Manifest plugins run on fixture data. A journey fails on a thrown step, a screenshot that differs from its baseline (the actual and a diff image land in `__screenshots__/__diff__/`), a missing baseline under `--ci` or `CI`, or any console error. Baselines are per platform (`name-darwin.png`, `name-linux.png`) because fonts render differently.
@@ -303,7 +305,7 @@ Config keys: `root` or `baseURL`, `journeys`, `fake` (default for every journey)
 Run the same journeys against a deployed staging site after each landing:
 
 ```bash
-npx mnfst-test journeys journeys.mjs --base-url https://staging.example.com --ci
+npx mnfst-test@<version> journeys journeys.mjs --base-url https://staging.example.com --ci
 ```
 
 Journeys with a `fake` still use fixture data there, so screenshots compare the deployed code against the baselines. Journeys without one hit the real staging backend; keep those to behaviour checks without `snap()`, since real data changes.

@@ -45,6 +45,15 @@
  *                       it's read from PORT). Pair with `--no-open`.
  *   --list              Print all mnfst-run servers currently running on this
  *                       machine and exit.
+ *   --help              Print this text and exit.
+ *
+ * Environment:
+ *   PORT                Preferred port when --port is not given.
+ *   MNFST_EDIT=1        Same as --edit.
+ *   MNFST_EDITOR        Command that opens a file from the edit bar (else VISUAL,
+ *                       EDITOR, then an installed editor).
+ *   DO_NOT_TRACK=1, MANIFEST_TELEMETRY=0, or CI
+ *                       Turn off the edit bar's anonymous usage stats.
  *
  * SPA vs MPA is auto-detected: if the root index.html contains
  * <meta name="manifest:prerendered"> the server disables SPA fallback.
@@ -110,8 +119,23 @@ const LIVE_RELOAD_SCRIPT = `<script>
   var tabId = (window.crypto && crypto.randomUUID)
     ? crypto.randomUUID()
     : (Math.random().toString(36).slice(2) + Date.now().toString(36));
-  var es = new EventSource('/__mnfst_sse__?tabId=' + encodeURIComponent(tabId));
-  es.onmessage = function (e) {
+  var es, seen = 0, restored = false;
+  function reload(files) {
+    // Cancelable: a page that wrote these files itself (and is already up to date) may keep its state
+    if (window.dispatchEvent(new CustomEvent('manifest:live-reload', { cancelable: true, detail: { files: files } }))) location.reload();
+  }
+  function connect() {
+    es = new EventSource('/__mnfst_sse__?tabId=' + encodeURIComponent(tabId));
+    es.onmessage = onMessage;
+    // The server's change count: a page back from the cache reloads if it missed any
+    es.addEventListener('seq', function (e) {
+      var n = +e.data, missed = restored && n !== seen;
+      restored = false; seen = n;
+      if (missed) reload([]);
+    });
+  }
+  function onMessage(e) {
+    seen++;
     var d = JSON.parse(e.data);
     var files = d.files || (d.rel ? [{ rel: d.rel, hash: d.hash }] : []);
     files.forEach(function (f) { window.dispatchEvent(new CustomEvent('manifest:source-change', { detail: { file: f.rel, hash: f.hash } })); });
@@ -123,10 +147,10 @@ const LIVE_RELOAD_SCRIPT = `<script>
     } else if (d.type === 'data') {
       window.dispatchEvent(new CustomEvent('manifest:dev-reload'));
     } else {
-      // Cancelable: a page that wrote these files itself (and is already up to date) may keep its state
-      if (window.dispatchEvent(new CustomEvent('manifest:live-reload', { cancelable: true, detail: { files: files } }))) location.reload();
+      reload(files);
     }
-  };
+  }
+  connect();
   // Don't close on error — let EventSource auto-reconnect (carries the same
   // tabId, so the server sees it as the same tab waking back up).
   function notifyClose() {
@@ -135,10 +159,13 @@ const LIVE_RELOAD_SCRIPT = `<script>
     else { try { fetch(url, { method: 'POST', keepalive: true }); } catch (_) {} }
   }
   // pagehide w/ persisted=false = real tab close or cross-doc navigation.
-  // persisted=true means BFCache (back/forward may restore) — leave it alone.
+  // persisted=true means BFCache: free the connection, reopen it if the page comes back.
   window.addEventListener('pagehide', function (e) {
-    if (e.persisted) return;
+    if (e.persisted) { es.close(); return; }
     notifyClose();
+  });
+  window.addEventListener('pageshow', function (e) {
+    if (e.persisted) { restored = true; connect(); }
   });
 })();
 \x3c/script>`;
@@ -254,6 +281,11 @@ let listMode = false;
 // or deletes the running-server registry, so it can't clobber the user's entry.
 let attachMode = false;
 
+if (args.includes('--help') || args.includes('-h')) {
+  console.log(readFileSync(new URL(import.meta.url), 'utf8').split('*/')[0].split('\n').slice(2).map(l => l.replace(/^ \* ?/, '')).join('\n').trimEnd());
+  process.exit(0);
+}
+
 for (let i = 0; i < args.length; i++) {
   if ((args[i] === '--port' || args[i] === '-p') && args[i + 1]) { port = parseInt(args[++i], 10); continue; }
   if (args[i] === '--no-idle-shutdown') { idleShutdownEnabled = false; continue; }
@@ -321,7 +353,18 @@ async function findRunningServer(rootPath) {
     try { unlinkSync(file); } catch {}
     return null;
   }
-  return entry;
+  // Older servers don't say: ask for the edit script instead
+  const edit = typeof id.edit === 'boolean' ? id.edit : await probeEdit(entry.port);
+  return { ...entry, edit, version: typeof id.version === 'string' ? id.version : null };
+}
+
+function probeEdit(p, timeoutMs = 400) {
+  return new Promise((resolveProbe) => {
+    const req = httpRequest({ host: '127.0.0.1', port: p, path: '/__mnfst_preview_edit__.js', method: 'HEAD', timeout: timeoutMs }, (res) => { res.resume(); resolveProbe(res.statusCode === 200); });
+    req.on('error', () => resolveProbe(false));
+    req.on('timeout', () => { req.destroy(); resolveProbe(false); });
+    req.end();
+  });
 }
 
 function writeRegistry(rootPath, p) {
@@ -430,7 +473,7 @@ function hostedPlan(info) {
   })();
   return { pending: true };
 }
-// Editor usage: per-day counts kept on this machine, sent at most once a day, and only after the user says yes.
+// Editor usage: per-day counts kept on this machine, each sent after its day ends; on unless turned off.
 const USAGE_API = (process.env.MANIFEST_API_URL || 'https://api.manifestx.dev').replace(/\/+$/, '');
 const USAGE_OFF = process.env.DO_NOT_TRACK === '1' || process.env.MANIFEST_TELEMETRY === '0' || !!process.env.CI;
 const USAGE_FILE = join(process.env.XDG_CONFIG_HOME || (process.platform === 'win32' ? process.env.APPDATA || join(homedir(), 'AppData', 'Roaming') : join(homedir(), '.config')), 'manifest', 'editor.json');
@@ -713,13 +756,18 @@ const label = dir === '.' ? basename(process.cwd()) : dir.replace(/\\/g, '/');
 //     and the proxy is a thin pass-through the panel can track.
 const existing = await findRunningServer(root);
 if (existing) {
+  const editOff = EDIT_ENABLED && !existing.edit
+    ? `Editing is off in the preview that is already running. To edit, stop it (pid ${existing.pid}) and start the preview again.`
+    : '';
   if (attachMode) {
+    if (editOff) console.error(`\n${editOff}`);
     if (existing.port === port) attachToExisting(existing.port);  // already on our port — just keep alive
     else startProxy(port, existing.port);                          // bridge our port → the real server
     await new Promise(() => {});       // block here — never fall through and start a duplicate
   }
   const url = `http://localhost:${existing.port}`;
-  console.log(`\n${label} already running at ${url} (pid ${existing.pid})\n`);
+  console.log(`\n${label} already running at ${url} (pid ${existing.pid}, editing ${existing.edit ? 'on' : 'off'}${existing.version ? `, mnfst-run ${existing.version}` : ''})\n`);
+  if (editOff) { console.error(`${editOff}\n`); process.exit(1); }
   // Open the browser anyway — matches the experience of starting fresh.
   // (Skipped under --no-open / Claude Code, where the preview panel is the browser.)
   if (openBrowserEnabled) {
@@ -758,7 +806,9 @@ let debounce = null;
 // browser crash eventually exits on its own.
 const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
 
+let changeSeq = 0;
 function broadcast(data) {
+  changeSeq++;
   const msg = `data: ${JSON.stringify(data)}\n\n`;
   clients.forEach(({ res }) => { try { res.write(msg); } catch { /* client gone */ } });
 }
@@ -806,18 +856,59 @@ function makeDir(dir) {
   for (let d = dir; d !== root && !existsSync(d) && !outside(relative(root, d)); d = dirname(d)) quietPaths.set(relKey(relative(root, d)), Date.now() + 3000);
   mkdirSync(dir, { recursive: true });
 }
-function onFsChange(filename) {
+// Served files, checked on a timer for changes the watcher missed.
+const served = new Map(), doubted = new Map(), told = new Map();   // root-relative path → mtime and size; real path → what was last reported
+const fresh = new Set();   // served to the page now loading, while no tab is connected
+const stampOf = (rel) => { try { const st = statSync(join(root, rel)); return st.mtimeMs + ':' + st.size; } catch { return null; } };
+const seen = (rel) => { if (served.has(rel)) { served.set(rel, stampOf(rel)); doubted.delete(rel); } };
+function noteServed(file, page) {
+  const rel = relKey(relative(root, file));
+  if (outside(rel) || IGNORE.test(rel)) return;
+  if (!clients.length) { if (page) fresh.clear(); fresh.add(rel); doubted.delete(rel); }
+  else if (served.has(rel)) return;
+  const now = stampOf(rel);
+  if (served.has(rel) && served.get(rel) !== now) changeSeq++;
+  if (!served.has(rel) && served.size >= 3000) { const old = served.keys().next().value; served.delete(old); fresh.delete(old); doubted.delete(old); }
+  served.set(rel, now);
+}
+// What the last report of a file is kept under.
+function toldKey(rel) {
+  const file = join(root, rel);
+  if (extname(rel).toLowerCase() === '.css') return file;
+  try { return realpathSync.native(file); } catch { try { return join(realpathSync.native(dirname(file)), basename(file)); } catch { return null; } }
+}
+let sweepFrom = 0;
+function sweepServed() {
+  if (!clients.length) return;
+  const all = [...served.keys()];
+  if (sweepFrom >= all.length) sweepFrom = 0;
+  for (const rel of new Set([...doubted.keys(), ...all.slice(sweepFrom, sweepFrom += 500)])) {
+    if (!served.has(rel)) { doubted.delete(rel); continue; }
+    const was = served.get(rel), now = stampOf(rel);
+    if (now === was) { doubted.delete(rel); continue; }
+    if (doubted.get(rel) === now) onFsChange(rel, true); else doubted.set(rel, now);
+  }
+}
+function onFsChange(filename, swept) {
   if (!filename || IGNORE.test(filename)) return;
   const until = quietPaths.get(relKey(filename));
-  if (until && until > Date.now()) return;
+  if (until && until > Date.now()) { told.delete(toldKey(relKey(filename))); return void (until === Infinity || seen(relKey(filename))); }
+  if (swept === true) seen(relKey(filename));
   pendingChanges.add(relKey(filename));
   clearTimeout(debounce);
   debounce = setTimeout(() => {
     const changed = [...pendingChanges]; pendingChanges.clear();
     const reload = [];
     for (const rel of changed) {
+      seen(rel);
       const ext = extname(rel).toLowerCase();
+      hashCache.delete(join(root, rel));
       let hash = null; try { hash = fileHash(join(root, rel)); } catch { }
+      // One report per change, whichever names reach it; a stylesheet is told under each name.
+      const real = toldKey(rel), mark = stampOf(rel) + ':' + hash;
+      if (real && told.get(real) === mark) continue;
+      if (told.size >= 5000) told.delete(told.keys().next().value);
+      told.delete(real); if (real) told.set(real, mark);
       if (ext === '.css') broadcast({ type: 'css', file: '/' + rel, rel, hash });
       else if (['.csv', '.json', '.yaml', '.yml', '.md'].includes(ext)) broadcast({ type: 'data', rel, hash });
       else reload.push({ rel, hash });
@@ -866,10 +957,11 @@ function watchTree(top, onChange) {
   addTree(top, false);
 }
 try {
-  watchTree(root, onFsChange);
+  if (process.env.MNFST_WATCH !== '0') watchTree(root, onFsChange);
 } catch {
   // fs.watch unavailable in this environment — live reload disabled
 }
+setInterval(sweepServed, 700).unref();
 
 // A crash between staging and renaming can leave temps behind: sweep them at startup.
 function sweepEditTemps(dir, depth = 0) {
@@ -913,6 +1005,7 @@ function commitFiles(files) {
   quiet(Infinity);
   try {
     for (const j of jobs) { const why = writeRefusal(j.file, 'any'); if (why) throw new Error(`${relKey(relative(root, j.file))} refused: ${why}`); }
+    for (const j of jobs) if (typeof j.content === 'string' && !utf8Ok(j.real)) throw new Error(NOT_UTF8);
     for (const j of jobs) {
       try { accessSync(existsSync(j.real) ? j.real : dirname(j.real), fsConstants.W_OK); accessSync(dirname(j.real), fsConstants.W_OK); }
       catch { throw new Error(`${basename(j.file)} is not writable`); }
@@ -1004,6 +1097,18 @@ function baseHashes() {
 }
 const vwrite = (file, content) => { if (!VFS) throw new Error('source writes happen only inside a save batch'); VFS.set(file, String(content)); };
 const vexists = (file) => (VFS && VFS.has(file)) || isFile(file);
+// Reordering goes by id, so every record needs one of its own.
+function ownIds(ids) { if (ids.some(id => id === '') || new Set(ids).size !== ids.length) throw new Error('Some records here have no id or share one, so they can\'t be reordered. Ask your AI to give each record its own id.'); }
+// CSV records: a quoted cell can hold line breaks.
+function csvRecords(text) {
+  const out = []; let from = 0, q = false;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '"') q = !q;
+    else if (text[i] === '\n' && !q) { out.push(text.slice(from, text[i - 1] === '\r' ? i - 1 : i)); from = i + 1; }
+  }
+  out.push(text.slice(from));
+  return out;
+}
 function reorderDataFile(file, order) {
   const why = writeRefusal(file, 'data'); if (why) throw new Error(`refused: ${why}`);
   const ext = extname(file).toLowerCase();
@@ -1012,6 +1117,7 @@ function reorderDataFile(file, order) {
   if (ext === '.json') {
     const data = JSON.parse(text);
     if (!Array.isArray(data)) return false;
+    ownIds(data.map(it => it && it.id != null ? String(it.id) : ''));
     const byId = new Map(data.map(it => [String(it.id), it]));
     const next = ord.map(id => byId.get(id)).filter(Boolean);
     data.forEach(it => { if (!ord.includes(String(it.id))) next.push(it); });
@@ -1020,15 +1126,16 @@ function reorderDataFile(file, order) {
   }
   if (ext === '.csv') {
     const eol = text.includes('\r\n') ? '\r\n' : '\n';
-    const lines = text.split(/\r?\n/);
+    const lines = csvRecords(text);
     const trailing = lines.length && lines[lines.length - 1] === '';
     if (trailing) lines.pop();
     if (lines.length < 2) return false;
     const header = lines[0];
-    const idIdx = header.split(',').map(s => s.trim().toLowerCase()).indexOf('id');
+    const idIdx = parseCsvLine(header).map(s => s.trim().toLowerCase()).indexOf('id');
     if (idIdx < 0) return false;
     const rows = lines.slice(1);
-    const idOf = (r) => (r.split(',')[idIdx] || '').trim();   // id col is simple (unquoted); full row line preserved
+    const idOf = (r) => (parseCsvLine(r)[idIdx] || '').trim();
+    ownIds(rows.map(idOf));
     const byId = new Map(rows.map(r => [idOf(r), r]));
     const next = ord.map(id => byId.get(id)).filter(Boolean);
     rows.forEach(r => { if (!ord.includes(idOf(r))) next.push(r); });
@@ -1045,7 +1152,14 @@ function parseCsvLine(line) {
   for (let i = 0; i < line.length; i++) { const ch = line[i]; if (q) { if (ch === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; } else { if (ch === ',') { out.push(cur); cur = ''; } else if (ch === '"') q = true; else cur += ch; } }
   out.push(cur); return out;
 }
-const csvCell = (v) => /[",\n]/.test(v) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
+const csvCell = (v) => /[",\r\n]|^\s|\s$/.test(v) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
+// A number in JSON text that JavaScript can't hold exactly, so rewriting the file would change it.
+function jsonLossyNumber(text) {
+  for (const m of text.replace(/"(?:[^"\\]|\\.)*"/g, '""').matchAll(/-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g)) {
+    if (/^-?\d+$/.test(m[0]) ? !Number.isSafeInteger(Number(m[0])) : !Number.isFinite(Number(m[0]))) return m[0];
+  }
+  return null;
+}
 // Why a data source is not a file mnfst-run writes.
 const dataSourceRefusal = (name, manifest) => (manifest.data || {})[name] == null
   ? `data source '${name}' is not declared in manifest.json: mnfst-run writes data only to CSV/JSON/YAML files declared there`
@@ -1061,20 +1175,26 @@ function writeDataValue(p, manifest) {
   if (ext === '.json') {
     const data = JSON.parse(text); if (!Array.isArray(data)) return { kind: 'data-val', source: p.source, status: 'error', reason: 'JSON is not an array' };
     const rec = data.find(r => String(r.id) === String(p.id)); if (!rec) return { kind: 'data-val', source: p.source, status: 'error', reason: `id ${p.id} not found` };
-    rec[p.field] = p.value; vwrite(file, JSON.stringify(data, null, 2) + (text.endsWith('\n') ? '\n' : ''));
+    const lossy = jsonLossyNumber(text); if (lossy) return { kind: 'data-val', source: p.source, status: 'error', reason: `${rel} holds a number too large to rewrite safely (${lossy})` };
+    const indent = (text.match(/\n([ \t]+)\S/) || [])[1];
+    rec[p.field] = p.value; vwrite(file, JSON.stringify(data, null, indent || 2) + (text.endsWith('\n') ? '\n' : ''));
     return { kind: 'data-val', source: p.source, id: p.id, field: p.field, status: 'written', file: basename(file) };
   }
   if (ext === '.csv') {
-    const eol = text.includes('\r\n') ? '\r\n' : '\n', lines = text.split(/\r?\n/);
-    const trailing = lines.length && lines[lines.length - 1] === ''; if (trailing) lines.pop();
-    if (lines.length < 2) return { kind: 'data-val', source: p.source, status: 'error', reason: 'empty CSV' };
-    const header = parseCsvLine(lines[0]).map(h => h.trim().toLowerCase());
+    // Cells are found where they sit, quotes and line breaks included, and only the one cell is rewritten.
+    const cells = csvCells(text), rows = [];
+    for (const c of cells) (rows[c.row] = rows[c.row] || []).push(c);
+    if (rows.length < 2) return { kind: 'data-val', source: p.source, status: 'error', reason: 'empty CSV' };
+    const quoted = (c) => text[c.s - 1] === '"' && text[c.e] === '"';
+    const value = (c) => quoted(c) ? text.slice(c.s, c.e).replace(/""/g, '"') : text.slice(c.s, c.e);
+    const header = rows[0].map(c => value(c).trim().toLowerCase());
     const idIdx = header.indexOf('id'), fIdx = header.indexOf(String(p.field).toLowerCase());
     if (idIdx < 0 || fIdx < 0) return { kind: 'data-val', source: p.source, status: 'error', reason: `column not found (id/${p.field})` };
-    let hit = false;
-    const rows = lines.slice(1).map(line => { const cells = parseCsvLine(line); if (String(cells[idIdx]).trim() === String(p.id)) { cells[fIdx] = p.value; hit = true; return cells.map(csvCell).join(','); } return line; });
-    if (!hit) return { kind: 'data-val', source: p.source, status: 'error', reason: `id ${p.id} not found` };
-    vwrite(file, [lines[0], ...rows].join(eol) + (trailing ? eol : ''));
+    const row = rows.slice(1).find(r => r[idIdx] && value(r[idIdx]).trim() === String(p.id));
+    if (!row) return { kind: 'data-val', source: p.source, status: 'error', reason: `id ${p.id} not found` };
+    const cell = row[fIdx] || row[row.length - 1];
+    if (!row[fIdx]) vwrite(file, text.slice(0, cell.to) + ','.repeat(fIdx - row.length + 1) + csvCell(p.value) + text.slice(cell.to));
+    else vwrite(file, text.slice(0, cell.from) + csvCell(p.value) + text.slice(cell.to));
     return { kind: 'data-val', source: p.source, id: p.id, field: p.field, status: 'written', file: basename(file) };
   }
   return { kind: 'data-val', source: p.source, status: 'error', reason: `unsupported ext ${ext}` };
@@ -2040,7 +2160,7 @@ function structuralMatch(p, manifest) {
   const want = runKey(p.before), matches = [];
   for (const file of textEditFiles(p.page, manifest)) {
     const html = readFileSync(file, 'utf8');
-    for (const n of allElements(parseHTML(html))) {
+    for (const n of allElements(htmlTree(file, html))) {
       if (n.implied || n.name !== p.tag) continue;
       if (hasAttrNamed(openOf(html, n), (a) => BOUND_TEXT.test(a))) continue;
       const runs = textRuns(html, n);
@@ -2074,9 +2194,26 @@ function writeDataText(p, manifest) {
   if (!hits.length) return { status: 'error', reason: searchHits(files, oldT, oldT).length ? 'Those words can\'t be written in that data file as typed. Ask your AI to change it.' : 'This comes from data that isn\'t in a file here. Ask your AI to change it.' };
   if (hits.length > 1) return { status: 'error', reason: `This text appears ${hits.length} times (${whereList(hits)}), so it can't be told apart. Ask your AI to change it.` };
   const h = hits[0], rel = relKey(relative(root, h.file));
+  if (h.code) return { status: 'error', reason: 'Those words can\'t be written in that data file as typed. Ask your AI to change it.' };
+  if (!utf8Ok(h.file)) return { status: 'error', reason: NOT_UTF8 };
   commitFiles(new Map([[h.file, h.text.slice(0, h.index) + h.to + h.text.slice(h.index + h.len)]]));
   return { status: 'written', file: rel, files: [rel] };
 }
+// A run's new source: unchanged ends keep their entities, and line endings follow the file.
+function patchRun(src, before, after, crlf) {
+  const esc = (t) => { const e = escText(t, /&nbsp;|\u00a0/.test(src)); return crlf ? e.replace(/\r?\n/g, '\r\n') : e; };
+  const toks = src.match(/&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);|\r\n|[\s\S]/giu) || [];
+  const dec = toks.map(t => t === '\r\n' ? '\n' : t.length > 1 && t[0] === '&' ? decodeEntities(t) : t);
+  if (dec.join('') !== before) return esc(after);
+  let i = 0, a = 0, j = toks.length, b = after.length;
+  while (i < j && after.startsWith(dec[i], a)) a += dec[i++].length;
+  while (j > i && b - dec[j - 1].length >= a && after.endsWith(dec[j - 1], b)) b -= dec[--j].length;
+  const keep = (list) => list.map(t => t === '&' ? '&amp;' : t).join('');
+  return keep(toks.slice(0, i)) + esc(after.slice(a, b)) + keep(toks.slice(j));
+}
+const NOT_UTF8 = 'This file uses an older text encoding, so saving here could damage its accented letters. Ask your AI to convert it to UTF-8.';
+const utf8Ok = (file) => { try { const b = readFileSync(file); return Buffer.from(b.toString('utf8')).equals(b); } catch { return true; } };
+const IN_CODE = 'This text is set in code, so it can\'t be changed here. Ask your AI to change it.';
 function writeTextEdit(p, manifest) {
   const bad = malformedText(p, true); if (bad) return { status: 'error', reason: bad };
   if (p.data === true) return writeDataText(p, manifest);
@@ -2090,12 +2227,14 @@ function writeTextEdit(p, manifest) {
     if (p.after[i] === p.before[i]) continue;
     first = i;
     const r = m.runs[i], src = out.slice(r.start, r.end);
-    out = out.slice(0, r.start) + escText(p.after[i], /&nbsp;| /.test(src)) + out.slice(r.end);
+    out = out.slice(0, r.start) + patchRun(src, p.before[i], p.after[i], /\r\n/.test(m.html)) + out.slice(r.end);
   }
   const rel = relKey(relative(root, m.file));
   if (out === m.html) return { status: 'noop', file: rel };
+  if (!utf8Ok(m.file)) return { status: 'error', reason: NOT_UTF8 };
+  const snap = snapshot(new Map([[m.file, out]]));
   commitFiles(new Map([[m.file, out]]));
-  return { status: 'written', file: rel, line: lineAt(m.html, m.runs[first].start), component: componentName(rel, manifest), hash: createHash('sha1').update(out).digest('hex') };
+  return { status: 'written', file: rel, snap, line: lineAt(m.html, m.runs[first].start), component: componentName(rel, manifest), hash: createHash('sha1').update(out).digest('hex') };
 }
 // Fallback for text rendered from markdown, data or translation files: each changed text node
 // is found by its exact text across the project's text files, in that file type's escaping,
@@ -2107,23 +2246,153 @@ function textSearchFiles(manifest) {
     .map(rel => join(root, rel)).filter(f => { try { return statSync(f).size < 2e6 && !inRenderOutput(f, manifest) && !writeRefusal(f, 'any'); } catch { return false; } });
 }
 const flexible = (t) => new RegExp(escapeReg(t).replace(/\s+/g, '\\s+'), 'g');
-// Forms the text can take in a file, each with how to write the replacement there.
+// Parsed HTML, kept while the file's text is unchanged.
+const treeCache = new Map();
+function htmlTree(file, html) {
+  const c = treeCache.get(file); if (c && c.html === html) return c.tree;
+  if (treeCache.size > 300) treeCache.clear();
+  const tree = parseHTML(html); treeCache.set(file, { html, tree });
+  return tree;
+}
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+const escapeLetter = (text, i) => { let n = 0; while (text[i - 1 - n] === '\\') n++; return n % 2 === 1; };
+const wordCut = (text, a, b, esc) => (a > 0 && WORD_CHAR.test(text[a]) && WORD_CHAR.test(text[a - 1]) && !(esc && escapeLetter(text, a - 1))) || (b < text.length && WORD_CHAR.test(text[b - 1]) && WORD_CHAR.test(text[b]));
+// A hit must be a whole value, or whole words of a value holding markup.
+const RICH = /[<*_`\[#\n]|\\n/;
+const partOk = (text, a, b, va, vb, esc) => a >= va && b <= vb && ((!text.slice(va, a).trim() && !text.slice(b, vb).trim()) || (RICH.test(text.slice(va, vb)) && !wordCut(text, a, b, esc)));
+const yamlPlain = (s) => !!s && s === s.trim() && !/[\n\r\t]|: | #|:$|^[-?:](\s|$)|^[,\[\]{}#&*!|>'"%@`]/.test(s)
+  && !/^(true|false|yes|no|on|off|null|~|[-+]?(\d[\d_]*)?\.?\d+(e[-+]?\d+)?|0x[\da-f]+|0o[0-7]+|[-+]?\.(inf|nan))$/i.test(s);
+// exact: a number only when it reads back as written.
+const yamlKind = (s, exact) => yamlPlain(s) ? 'text' : /^(true|True|TRUE|false|False|FALSE)$/.test(s) ? 'flag' : /^(null|~)$/i.test(s) ? 'null'
+  : (exact ? Number.isFinite(Number(s)) && String(Number(s)) === s : /^([-+]?(\d[\d_]*)?\.?\d+(e[-+]?\d+)?|0x[\da-f]+|0o[0-7]+)$/i.test(s)) ? 'number' : 'other';
+const jsonEnc = (t) => JSON.stringify(t).slice(1, -1);
+function csvCells(text) {
+  const out = []; let i = 0, row = 0;
+  while (i < text.length) {
+    let s = i, e; const from = i;
+    if (text[i] === '"') {
+      i++; s = i;
+      while (i < text.length && (text[i] !== '"' || text[i + 1] === '"')) i += text[i] === '"' ? 2 : 1;
+      e = i;
+      while (i < text.length && !/[,\r\n]/.test(text[i])) i++;
+    } else { while (i < text.length && !/[,\r\n]/.test(text[i])) i++; e = i; }
+    out.push({ s, e, row, from, to: i });
+    if (text[i] === ',') { if (++i === text.length) out.push({ s: i, e: i, row, from: i, to: i }); } else { if (text[i] === '\r' && text[i + 1] === '\n') i++; i++; row++; }
+  }
+  return out;
+}
+// Where a YAML hit sits: null for no value there, false for one that can't take the new text.
+function yamlPlace(text, a, b, styles, oldT, newT, from = 0) {
+  const same = newT === oldT, raw = { index: a, len: b - a, to: same ? text.slice(a, b) : newT };
+  const added = (re) => re.test(newT) && !re.test(oldT);
+  const loose = () => same || (styles.includes('plain') && yamlPlain(newT) && !added(/["'\\]/)) ? raw : false;
+  const ls = text.lastIndexOf('\n', a - 1) + 1; let le = text.indexOf('\n', ls); if (le < 0) le = text.length;
+  if (b > le) return wordCut(text, a, b) ? null : loose();
+  if (text[le - 1] === '\r') le--;
+  const line = text.slice(ls, le), ind = line.match(/^ */)[0].length;
+  if (/^\s*#/.test(line)) return null;
+  for (let p = ls, cur = ind; p > from && cur > 0;) {
+    const ps = text.lastIndexOf('\n', p - 2) + 1, pl = text.slice(ps, p - 1).replace(/\r$/, ''); p = ps;
+    if (!pl.trim()) continue;
+    const pi = pl.match(/^ */)[0].length; if (pi >= cur) continue;
+    if (/(^|[:\-]\s+)[|>][+-]?\d*[+-]?\s*(#.*)?$/.test(pl.trim())) return wordCut(text, a, b) ? null : added(/[\r\n]/) ? false : styles.includes('plain') ? raw : null;
+    cur = pi;
+  }
+  const km = line.match(/^(\s*(?:-\s+)*)(?:(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'#\[{][^#]*?)\s*:(?:\s+|$))?/);
+  const vs = ls + km[0].length, value = text.slice(vs, le);
+  if (a < vs) return null;
+  if (value[0] === '"') {
+    const m = value.match(/^"((?:[^"\\]|\\.)*)"/);
+    if (!m) return loose();
+    if (!styles.includes('dq') || !partOk(text, a, b, vs + 1, vs + 1 + m[1].length, true)) return null;
+    return same ? raw : { index: a, len: b - a, to: jsonEnc(newT) };
+  }
+  if (value[0] === "'") {
+    const m = value.match(/^'((?:[^']|'')*)'/);
+    if (!m) return loose();
+    if (!styles.includes('sq') || !partOk(text, a, b, vs + 1, vs + 1 + m[1].length)) return null;
+    return same ? raw : added(/[\r\n]/) ? false : { index: a, len: b - a, to: newT.replace(/'/g, "''") };
+  }
+  if (!styles.includes('plain')) return null;
+  if (/^[|>]/.test(value)) return null;
+  if (/^[&*!]/.test(value)) return same ? raw : false;
+  if (/^[\[{]/.test(value)) return wordCut(text, a, b) ? null : same || (yamlPlain(newT) && !added(/[,\[\]{}"'\\]/)) ? raw : false;
+  const cm = value.search(/\s+#/), ve = vs + (cm < 0 ? value.trimEnd().length : cm);
+  if (!partOk(text, a, b, vs, ve)) return null;
+  // A scalar wrapped over several lines.
+  const next = (text.slice(le).match(/^(?:\r?\n[ \t]*)*\r?\n( *)\S/) || [])[1];
+  if (!km[0].trim() || (next != null && next.length > km[1].length)) return loose();
+  const whole = text.slice(vs, a) + newT + text.slice(b, ve);
+  const kind = yamlKind(whole, true);
+  if (same || kind === 'text' || (kind !== 'other' && kind === yamlKind(text.slice(vs, ve)))) return raw;
+  return { index: vs, len: ve - vs, to: JSON.stringify(whole) };
+}
+const mdEsc = (oldT, newT) => newT.replace(/([*_`\\[\]<])/g, (m, c) => oldT.includes(c) ? c : '\\' + c);
+function mdPlace(text, a, b, styles, oldT, newT) {
+  const fm = text.match(/^\uFEFF?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/), body = fm ? fm[0].length : 0;
+  if (a < body) return b > body ? null : yamlPlace(text, a, b, styles, oldT, newT, text.indexOf('\n') + 1);
+  if (!styles.includes('plain') || wordCut(text, a, b)) return null;
+  const raw = { index: a, len: b - a, to: newT };
+  let fence = null;
+  for (const l of text.slice(body, a).split('\n').slice(0, -1)) {
+    const m = l.match(/^ {0,3}(`{3,}|~{3,})(.*)$/); if (!m) continue;
+    if (!fence) fence = m[1]; else if (m[1][0] === fence[0] && m[1].length >= fence.length && !m[2].trim()) fence = null;
+  }
+  if (fence) return raw;
+  const ls = text.lastIndexOf('\n', a - 1) + 1;
+  if ((text.slice(ls, a).match(/`+/g) || []).length % 2) return newT.includes('`') && !oldT.includes('`') ? false : raw;
+  const lead = /^(#{1,6}\s|[-+>]\s|\d+[.)]\s)/, to = text.slice(ls, a).trim() || lead.test(oldT) ? mdEsc(oldT, newT) : mdEsc(oldT, newT).replace(/^(#|[-+>](?=\s))/, '\\$1').replace(/^(\d+)(?=[.)]\s)/, '$1\\');
+  const up = text.lastIndexOf('\n\n', a), down = text.indexOf('\n\n', b), block = text.slice(up < 0 ? 0 : up, down < 0 ? text.length : down).replace(/\r/g, '');
+  const table = /^\s*\|/.test(text.slice(ls, a)) || block.split('\n').some(l => l.includes('|') && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(l));
+  return { index: a, len: b - a, to: table ? to.replace(/\|/g, '\\|') : to };
+}
+// Forms the text can take in a file; each hit is then placed by what surrounds it.
 function textForms(ext, oldT, newT) {
   const unsafe = (re) => re.test(newT) && !re.test(oldT);
-  if (ext === '.json') { const enc = (t) => JSON.stringify(t).slice(1, -1); return [{ re: new RegExp(escapeReg(enc(oldT)), 'g'), to: enc(newT) }]; }
+  if (ext === '.json') return [{ re: new RegExp(escapeReg(jsonEnc(oldT)), 'g'), to: jsonEnc(newT) }];
   if (ext === '.csv') { if (unsafe(/[,"\r\n]/)) return []; const enc = (t) => t.replace(/"/g, '""'); return [{ re: new RegExp(escapeReg(enc(oldT)), 'g'), to: enc(newT) }]; }
-  if (ext === '.yaml' || ext === '.yml') { if (unsafe(/: | #|^[-?:,\[\]{}#&*!|>'"%@`]/)) return []; return [{ re: flexible(oldT), to: newT }]; }
   if (ext === '.html') { const forms = [{ re: flexible(escText(oldT)), to: escText(newT) }]; if (escText(oldT) !== oldT) forms.push({ re: flexible(oldT), to: escText(newT) }); return forms; }
-  return [{ re: flexible(oldT), to: newT.replace(/([*_`\\[\]<])/g, (m, c, i) => oldT.includes(c) ? c : '\\' + c) }];
+  const forms = [];
+  for (const [style, t] of [['plain', oldT], ['dq', jsonEnc(oldT)], ['sq', oldT.replace(/'/g, "''")]]) {
+    const had = forms.find(f => f.t === t);
+    if (had) had.styles.push(style); else forms.push({ re: flexible(t), t, styles: [style] });
+  }
+  return forms;
 }
+function hitPlacer(file, ext, text, oldT, newT) {
+  if (ext === '.json') {
+    const strs = [...text.matchAll(/"(?:[^"\\]|\\.)*"/g)].map(m => ({ s: m.index + 1, e: m.index + m[0].length - 1 }));
+    return (a, b, f) => { const v = strs.find(x => a >= x.s && b <= x.e); return v && !/^\s*:/.test(text.slice(v.e + 1, v.e + 40)) && partOk(text, a, b, v.s, v.e, true) ? { index: a, len: b - a, to: f.to } : null; };
+  }
+  if (ext === '.csv') {
+    const cells = csvCells(text);
+    return (a, b, f) => { const c = cells.find(x => a >= x.s && b <= x.e); return c && c.row > 0 && partOk(text, a, b, c.s, c.e) ? { index: a, len: b - a, to: f.to } : null; };
+  }
+  if (ext === '.html') {
+    const tree = htmlTree(file, text), els = allElements(tree).filter(n => !n.implied), runs = textRuns(text, tree);
+    // Text inside x-text/x-html elements is a placeholder the page replaces.
+    const bound = els.filter(n => hasAttrNamed(openOf(text, n), (x) => BOUND_TEXT.test(x))), code = els.filter(n => NOT_COPY.test(n.name));
+    const inside = (list, a) => list.some(n => a >= n.innerStart && a < n.innerEnd);
+    return (a, b, f) => {
+      if (inside(bound, a)) return null;
+      if (inside(code, a) || !runs.some(r => a >= r.start && b <= r.end)) return false;
+      return wordCut(text, a, b) ? null : { index: a, len: b - a, to: f.to };
+    };
+  }
+  if (ext === '.md') return (a, b, f) => mdPlace(text, a, b, f.styles, oldT, newT);
+  return (a, b, f) => yamlPlace(text, a, b, f.styles, oldT, newT);
+}
+// Each hit: where it is and what to write there; code marks one in an attribute, script or comment.
 function searchHits(files, oldT, newT, edits) {
   const hits = [];
   for (const file of files) {
     const text = (edits && edits.get(file)) ?? readFileSync(file, 'utf8'), ext = extname(file).toLowerCase();
-    // In HTML, text inside x-text/x-html elements is a placeholder the page replaces.
-    const boundRanges = ext !== '.html' ? [] : allElements(parseHTML(text)).filter(n => !n.implied && hasAttrNamed(openOf(text, n), (a) => BOUND_TEXT.test(a))).map(n => [n.innerStart, n.innerEnd]);
+    let place = null;
     for (const f of textForms(ext, oldT, newT)) for (const m of text.matchAll(f.re)) {
-      if (!boundRanges.some(([a, b]) => m.index >= a && m.index < b)) hits.push({ file, text, index: m.index, len: m[0].length, to: f.to });
+      place = place || hitPlacer(file, ext, text, oldT, newT);
+      const at = place(m.index, m.index + m[0].length, f);
+      if (at === false) hits.push({ file, text, index: m.index, len: m[0].length, code: true });
+      else if (at && !hits.some(h => h.file === file && h.index < at.index + at.len && at.index < h.index + h.len)) hits.push({ file, text, ...at });
     }
   }
   return hits;
@@ -2141,13 +2410,16 @@ function writeTextSearch(p, manifest) {
     if (!hits.length) return { status: 'error', reason: NOT_FOUND };
     if (hits.length > 1) return { status: 'error', reason: `This text appears ${hits.length} times (${whereList(hits)}), so it can't be told apart. Ask your AI to change it.` };
     const h = hits[0];
+    if (h.code) return { status: 'error', reason: IN_CODE };
+    if (!edits.has(h.file) && !utf8Ok(h.file)) return { status: 'error', reason: NOT_UTF8 };
     if (!firstHit) firstHit = h;
     edits.set(h.file, h.text.slice(0, h.index) + h.to + h.text.slice(h.index + h.len));
   }
   if (!edits.size) return { status: 'noop' };
+  const snap = snapshot(edits);
   commitFiles(edits);
   const rel = relKey(relative(root, firstHit.file));
-  return { status: 'written', file: rel, files: [...edits.keys()].map(f => relKey(relative(root, f))), line: lineAt(firstHit.text, firstHit.index), component: componentName(rel, manifest), hash: createHash('sha1').update(edits.get(firstHit.file)).digest('hex') };
+  return { status: 'written', file: rel, snap, files: [...edits.keys()].map(f => relKey(relative(root, f))), line: lineAt(firstHit.text, firstHit.index), component: componentName(rel, manifest), hash: createHash('sha1').update(edits.get(firstHit.file)).digest('hex') };
 }
 // Where the clicked text would save, before anything is typed: its files, or why it can't.
 function locateText(p, manifest) {
@@ -2160,7 +2432,7 @@ function locateText(p, manifest) {
   // The run holding the caret, if it's found on its own.
   if (Number.isInteger(p.run) && typeof p.before[p.run] === 'string' && p.before[p.run].trim()) {
     const t = p.before[p.run].trim().replace(/\u00a0/g, ' '), hits = searchHits(files, t, t);
-    if (hits.length === 1) return { status: 'ok', files: [relKey(relative(root, hits[0].file))], line: lineAt(hits[0].text, hits[0].index) };
+    if (hits.length === 1 && !hits[0].code) return { status: 'ok', files: [relKey(relative(root, hits[0].file))], line: lineAt(hits[0].text, hits[0].index) };
   }
   for (const t of p.before) {
     const oldT = t.trim().replace(/ /g, ' ');
@@ -2168,10 +2440,10 @@ function locateText(p, manifest) {
     const hits = searchHits(files, oldT, oldT);
     if (hits.length) any = true;
     if (hits.length > 1) { dup = dup || hits; continue; }
-    if (hits.length === 1) { const rel = relKey(relative(root, hits[0].file)); if (!out.includes(rel)) out.push(rel); if (line == null) line = lineAt(hits[0].text, hits[0].index); }
+    if (hits.length === 1 && !hits[0].code) { const rel = relKey(relative(root, hits[0].file)); if (!out.includes(rel)) out.push(rel); if (line == null) line = lineAt(hits[0].text, hits[0].index); }
   }
   if (!any) return { status: 'error', reason: NOT_FOUND };
-  if (!out.length) return { status: 'error', reason: `This text appears ${dup.length} times (${whereList(dup)}), so it can't be told apart. Ask your AI to change it.` };
+  if (!out.length) return { status: 'error', reason: !dup ? IN_CODE : `This text appears ${dup.length} times (${whereList(dup)}), so it can't be told apart. Ask your AI to change it.` };
   return { status: 'ok', files: out, line };
 }
 // Preview edits to attributes. The page sends the element's tag, its attributes and text as
@@ -2238,6 +2510,13 @@ function plainTree(html, n) {
   const t = scanTag(openOf(html, n)); if (!t || t.attrs.some(a => /^(x-|:|@)/.test(a.lower))) return false;
   return n.children.every(k => plainTree(html, k));
 }
+// The words an element writes that show as written: none that a directive, component or template fills in.
+const KEEPS_TEXT = (a) => a.startsWith('@') || a.startsWith('x-on:') || /^(x-route|x-data|x-show|x-cloak|x-ref|x-init|x-transition)([.:]|$)/.test(a) || /^(:|x-bind:)(class|style|id|href|src|alt|title)$/.test(a);
+function writtenWords(html, n) {
+  const filled = allElements(n).filter(k => !k.implied && (/-/.test(k.name) || /^(template|slot|noscript|iframe|object|math)$/.test(k.name) || hasAttrNamed(openOf(html, k), a => DIRECTIVE(a) && !KEEPS_TEXT(a))));
+  return textRuns(html, n).filter(r => !filled.some(k => r.start >= k.tagStart && r.end <= k.closeEnd))
+    .map(r => decodeEntities(html.slice(r.start, r.end)).replace(/\s+/g, ' ').trim()).filter(Boolean);
+}
 function findElement(p, manifest) {
   const pass = (loose) => {
     const out = [];
@@ -2267,6 +2546,12 @@ function findElement(p, manifest) {
     const same = found.filter(m => runKey(textRuns(m.html, m.n).map(r => decodeEntities(m.html.slice(r.start, r.end).replace(/\r\n?/g, '\n')))) === want);
     if (same.length) found = same;
   }
+  // Of look-alikes partly filled in by logic, the only one whose written words all show, in order.
+  if (found.length > 1 && Array.isArray(p.before) && strs(p.before)) {
+    const shown = wordsKey(p.before);
+    const fits = found.filter(m => { let at = 0; return writtenWords(m.html, m.n).every(w => { const i = shown.indexOf(w, at); at = i + w.length; return i >= 0; }); });
+    if (fits.length === 1 && writtenWords(fits[0].html, fits[0].n).length) found = fits;
+  }
   if (!found.length) return null;
   if (found.length === 1) return { match: found[0] };
   const scoped = pickScoped(found, p); if (scoped) return { match: scoped };
@@ -2281,6 +2566,16 @@ function valueForms(ext, oldV, newV) {
   if (ext === '.html') return [{ re: new RegExp(escapeReg(escAttr(oldV)), 'g'), to: escAttr(newV) }];
   return textForms(ext, oldV, newV);
 }
+// The hit is a whole value where it's written, not part of a longer one.
+function wholeValue(ext, text, from, to) {
+  const a = text[from - 1] || '\n', b = text[to] || '\n';
+  if (ext === '.json') return a === '"' && b === '"';
+  if (ext === '.csv') return /[,"\n]/.test(a) && /[,"\r\n]/.test(b);
+  if (ext === '.html') { if (/["']/.test(a)) return a === b; return />\s*$/.test(text.slice(Math.max(0, from - 200), from)) && /^\s*</.test(text.slice(to, to + 200)); }
+  if (ext === '.md') return !/[\p{L}\p{N}]/u.test(a) && !/[\p{L}\p{N}]/u.test(b);
+  if (/["']/.test(a)) return a === b;
+  return /(^|[:-][ \t]+)$/.test(text.slice(text.lastIndexOf('\n', from - 1) + 1, from).trimStart()) && /^[ \t]*\r?(\n|$)/.test(text.slice(to, to + 200));
+}
 function writeAttrSearch(p, manifest) {
   if (p.classes) return { status: 'error', reason: 'Styles can\'t be changed on content from markdown or data. Ask your AI to change it.' };
   const files = textSearchFiles(manifest), edits = new Map();
@@ -2292,7 +2587,13 @@ function writeAttrSearch(p, manifest) {
     const hits = [];
     for (const file of files) {
       const text = edits.get(file) ?? readFileSync(file, 'utf8');
-      for (const f of valueForms(extname(file).toLowerCase(), oldV, v)) for (const m of text.matchAll(f.re)) hits.push({ file, text, index: m.index, len: m[0].length, to: f.to });
+      const ext = extname(file).toLowerCase();
+      for (const f of valueForms(ext, oldV, v)) for (const m of text.matchAll(f.re)) {
+        const a = m.index, b = a + m[0].length;
+        if (!wholeValue(ext, text, a, b)) continue;
+        const at = f.styles ? yamlPlace(text, a, b, f.styles, oldV, v) : { index: a, len: b - a, to: f.to };
+        if (at && !hits.some(h => h.file === file && h.index < at.index + at.len && at.index < h.index + h.len)) hits.push({ file, text, ...at });
+      }
     }
     if (!hits.length) return { status: 'error', reason: 'This value wasn\'t found in the project\'s files, or the new value can\'t be written there. Ask your AI to change it.' };
     if (hits.length > 1) return { status: 'error', reason: `This value appears ${hits.length} times (${whereList(hits)}), so it can't be told apart. Ask your AI to change it.` };
@@ -2301,9 +2602,10 @@ function writeAttrSearch(p, manifest) {
     edits.set(h.file, h.text.slice(0, h.index) + h.to + h.text.slice(h.index + h.len));
   }
   if (!edits.size) return { status: 'noop' };
+  const snap = snapshot(edits);
   commitFiles(edits);
   const rel = relKey(relative(root, first.file));
-  return { status: 'written', file: rel, files: [...edits.keys()].map(f => relKey(relative(root, f))), line: lineAt(first.text, first.index), component: componentName(rel, manifest) };
+  return { status: 'written', file: rel, snap, files: [...edits.keys()].map(f => relKey(relative(root, f))), line: lineAt(first.text, first.index), component: componentName(rel, manifest) };
 }
 function writeAttrEdit(p, manifest) {
   const bad = malformedAttr(p, true); if (bad) return { status: 'error', reason: bad };
@@ -2328,8 +2630,9 @@ function writeAttrEdit(p, manifest) {
   const rel = relKey(relative(root, m.file));
   if (open === m.open) return { status: 'noop', file: rel };
   const out = m.html.slice(0, m.n.tagStart) + open + m.html.slice(m.n.openEnd + 1);
+  const snap = snapshot(new Map([[m.file, out]]));
   commitFiles(new Map([[m.file, out]]));
-  return { status: 'written', file: rel, line: lineAt(m.html, m.n.tagStart), component: componentName(rel, manifest) };
+  return { status: 'written', file: rel, snap, line: lineAt(m.html, m.n.tagStart), component: componentName(rel, manifest) };
 }
 // Every copy: what the copy's own tag carries changes there; the rest changes on the component's top element.
 function writeEveryCopy(p, manifest, found) {
@@ -2567,6 +2870,7 @@ function deleteComponent(p, manifest) {
   return { status: 'written', files: [...files.keys()].map(f => relKey(relative(root, f))), undo: id, copies, component: name };
 }
 const DATA_PROP = 'This copy\'s content comes from data, so change it there, or ask your AI.';
+const hookups = new Map();
 function copyEdit(p, manifest) {
   if (!p || !p.instance || !['set', 'apply', 'reset', 'prop'].includes(p.op)) return { status: 'error', reason: 'malformed edit' };
   const found = findInstanceTag(p, manifest);
@@ -2585,12 +2889,19 @@ function copyEdit(p, manifest) {
   };
   // Undo and redo: one prop back to a stored value (null removes it), checked like any other.
   if (p.op === 'prop') {
-    const w = typeof p.prop === 'string' && wired.get(p.prop.toLowerCase());
+    let w = typeof p.prop === 'string' && wired.get(p.prop.toLowerCase()), compHtml = null;
+    // A hookup this session's edit added goes with its undo, and comes back with its redo.
+    const hook = typeof p.prop === 'string' && hookups.get(comp.file + '\0' + p.prop.toLowerCase()), el = hook && allElements(parseHTML(comp.html))[hook.i];
+    const rehook = (v) => comp.html.slice(0, el.tagStart) + setAttr(openOf(comp.html, el), hook.sink, v) + comp.html.slice(el.openEnd + 1);
+    if (!w && el && !el.implied && el.name === hook.name && p.value != null && !ALL_SINKS.some(x => attrOf(openOf(comp.html, el), x) != null)) { w = hook; compHtml = rehook(`$modify('${p.prop}')`); }
     if (!w) return { status: 'error', reason: 'malformed edit' };
     if (propOf(inst.open, p.prop) === undefined) return { status: 'error', reason: DATA_PROP };
-    if (p.value == null) return writeInst(propAttr(inst.open, p.prop, null));
+    if (p.value == null) {
+      const lone = hook && w.i === hook.i && w.sink === hook.sink && !instanceTags(p.instance.name, p.page, manifest).some(t => !(t.file === inst.file && t.at === inst.n.tagStart) && propOf(t.open, p.prop) !== null);
+      return writeInst(propAttr(inst.open, p.prop, null), lone ? rehook(null) : null);
+    }
     const v = sinkValue(w.sink, p.value, false); if (v.why) return { status: 'error', reason: v.why };
-    return writeInst(propAttr(inst.open, p.prop, v.value));
+    return writeInst(propAttr(inst.open, p.prop, v.value), compHtml);
   }
   const mine = [...wired.keys()].filter(k => typeof propOf(inst.open, k) === 'string');
   const props = Object.fromEntries(mine.map(k => [k, propOf(inst.open, k)]));
@@ -2634,12 +2945,14 @@ function copyEdit(p, manifest) {
   if (prop && propOf(inst.open, prop) === undefined) return { status: 'error', reason: DATA_PROP };
   const v = sinkValue(sink, p.value, true); if (v.why) return { status: 'error', reason: v.why };
   let compOpen = open;
+  const fresh = !prop;
   if (!prop) {
     const taken = new Set([...modifyNames(comp)]);
     for (const t of [{ open: inst.open }, ...others]) for (const a of scanTag(t.open).attrs) taken.add(a.lower.replace(/^:/, ''));
     const base = propBase(n.name, kind); let i = 1;
     do { prop = base + (i > 1 ? '-' + i : ''); i++; } while (taken.has(prop) || RESERVED_PROP.test(prop));
   }
+  if (fresh) hookups.set(comp.file + '\0' + prop.toLowerCase(), { i: allElements(parseHTML(comp.html)).findIndex(k => k.tagStart === n.tagStart), name: n.name, sink });
   if (have !== sink) compOpen = setAttr(have ? setAttr(compOpen, have, null) : compOpen, sink, `$modify('${prop}')`);
   const compHtml = comp.html.slice(0, n.tagStart) + compOpen + comp.html.slice(n.openEnd + 1);
   const from = propOf(inst.open, prop);
@@ -2755,10 +3068,17 @@ function withToken(value, from, to) {
 // A new address written the way the old one was: exact (=) and path (/) prefixes kept.
 function tokenLike(from, to) { return to === '/' ? '/' : (from === '/' ? '/' : (from.match(/^[=/]?/)[0])) + to; }
 const positive = (value) => value.split(',').some(x => x.trim() && !x.trim().startsWith('!'));
-function cleanToken(t) { if (typeof t !== 'string') return null; t = t.trim().replace(/^\/+|\/+$/g, ''); return t === '' ? '/' : ROUTE_TOKEN.test(t) ? t.toLowerCase() : null; }
+function cleanToken(t) { if (typeof t !== 'string') return null; t = t.trim().replace(/^\/+|\/+$/g, '').replace(/\s+/g, '-'); return t === '' ? '/' : ROUTE_TOKEN.test(t) ? t.toLowerCase() : null; }
 function relink(texts, from, to) {
-  const re = new RegExp('(\\shref\\s*=\\s*["\'])' + escapeReg(from) + '(?=["\'#?])', 'g'), out = new Map(); let count = 0;
-  for (const [f, t] of texts) { const u = t.replace(re, (m, a) => { count++; return a + to; }); if (u !== t) out.set(f, u); }
+  const r = escapeReg(from), quoted = new RegExp('(["\'(])' + r + '(?=/?["\'#?)])', 'g'), out = new Map(); let count = 0;
+  const line = new RegExp('^([ \\t]*(?:-[ \\t]*)?(?:[\\w-]+:[ \\t]*)?)' + r + '(?=/?[ \\t]*\\r?$)', 'gm'), put = (m, a) => { count++; return a + to; };
+  for (const [f, t] of texts) {
+    const csv = /\.csv$/i.test(f), head = csv ? (csvCells(t).find(c => c.row > 0) || { from: t.length }).from : 0;
+    let u = t.slice(0, head) + t.slice(head).replace(quoted, put);
+    if (csv) { for (const c of csvCells(u).reverse()) { const v = u.slice(c.s, c.e); if (c.row > 0 && u[c.s - 1] !== '"' && (v === from || v === from + '/')) { count++; u = u.slice(0, c.s) + to + u.slice(c.s + from.length); } } }
+    else if (!/\.html?$/i.test(f)) u = u.replace(line, put);
+    if (u !== t) out.set(f, u);
+  }
   return { out, count };
 }
 function pagesEdit(p, manifest) {
@@ -2775,7 +3095,7 @@ function pagesEdit(p, manifest) {
     if (p.op === 'duplicate') {
       const files = editRefs(refs, (r, html, n, open) => {
         if (allElements(parseHTML(html)).some(k => !k.implied && k !== n && k.tagStart > n.tagStart && k.closeEnd <= n.closeEnd && attrOf(openOf(html, k), 'x-route') != null)) return null;
-        return { after: setAttr(open, 'x-route', tokenLike(r.token, to)) + html.slice(n.openEnd + 1, n.closeEnd) };
+        return { after: freshIds(setAttr(open, 'x-route', tokenLike(r.token, to)) + html.slice(n.openEnd + 1, n.closeEnd), html) };
       });
       if (!files) return { status: 'error', reason: 'This page has other pages inside it, so it can\'t be duplicated here. Ask your AI to copy it.' };
       return save(files, { route });
@@ -2784,7 +3104,7 @@ function pagesEdit(p, manifest) {
     if (!files) return stale;
     let links = 0;
     if (p.links && from !== '/') {
-      const texts = new Map(); for (const f of pageFiles(manifest)) { try { texts.set(f, files.get(f) ?? readFileSync(f, 'utf8')); } catch { } }
+      const texts = new Map(); for (const f of new Set([...pageFiles(manifest), ...textSearchFiles(manifest)])) { try { texts.set(f, files.get(f) ?? readFileSync(f, 'utf8')); } catch { } }
       const moved = relink(texts, from, route); links = moved.count; for (const [f, t] of moved.out) files.set(f, t);
     }
     return save(files, { route, links });
@@ -2812,13 +3132,22 @@ function pagesEdit(p, manifest) {
   }
   return { status: 'error', reason: 'malformed edit' };
 }
+// What each written file holds now, for the page to tell its own write from another's.
+function writtenHashes(out) {
+  const hashes = {};
+  for (const rel of [out.file, out.created, out.also, ...(out.files || [])]) {
+    if (typeof rel !== 'string' || !rel || outside(rel)) continue;
+    try { hashes[relKey(rel)] = fileHash(join(root, rel)); } catch { hashes[relKey(rel)] = null; }
+  }
+  return hashes;
+}
 function restoreSnap(p) {
   const entry = p && snaps.get(p.id);
-  if (!entry) return { status: 'error', reason: 'This change can\'t be undone any more (the dev server restarted).' };
+  if (!entry) return { status: 'error', gone: true, reason: 'This change can\'t be undone any more (the dev server restarted).' };
   const files = new Map();
   for (const e of entry) {
     const now = existsSync(e.file) ? readFileSync(e.file, 'utf8') : null;
-    if (now !== (p.back ? e.after : e.before)) return { status: 'error', reason: `${relKey(relative(root, e.file))} changed since, so this can't be undone here.` };
+    if (now !== (p.back ? e.after : e.before)) return { status: 'error', gone: true, reason: `${relKey(relative(root, e.file))} changed since, so this can't be undone here.` };
     files.set(e.file, p.back ? e.before : e.after);
   }
   writeAll(files);
@@ -2831,15 +3160,26 @@ function lineOf(html, n) {
   return { alone, indent: alone ? lead : '', start, end };
 }
 const reindent = (markup, from, to) => markup.split('\n').map((l, i) => i && l.startsWith(from) ? to + l.slice(from.length) : i ? to + l.replace(/^\s+/, '') : l).join('\n');
+const eolOf = (html, text) => html.includes('\r\n') ? text.replace(/\r?\n/g, '\r\n') : text;
 function insertAfter(html, n, markup, fromIndent) {
   const at = lineOf(html, n);
-  return at.alone ? html.slice(0, n.closeEnd) + '\n' + at.indent + reindent(markup, fromIndent, at.indent) + html.slice(n.closeEnd)
+  return at.alone ? html.slice(0, n.closeEnd) + eolOf(html, '\n' + at.indent + reindent(markup, fromIndent, at.indent)) + html.slice(n.closeEnd)
     : html.slice(0, n.closeEnd) + ' ' + markup + html.slice(n.closeEnd);
 }
-function removeNode(html, n) {
+function removeNode(html, n, titled) {
   const at = lineOf(html, n);
-  return at.alone ? html.slice(0, at.start) + html.slice(Math.min(at.end + 1, html.length)) : html.slice(0, n.tagStart) + html.slice(n.closeEnd);
+  return at.alone ? html.slice(0, titled ? titleLine(html, n) : at.start) + html.slice(Math.min(at.end + 1, html.length)) : html.slice(0, n.tagStart) + html.slice(n.closeEnd);
 }
+// Where an element starts with its title: the comment line directly above an element that has no sibling directly below.
+function titleStart(html, n) {
+  const at = lineOf(html, n); if (!at.alone) return n.tagStart;
+  const stop = html.indexOf('\n', at.end + 1), below = html.slice(at.end + 1, stop < 0 ? html.length : stop).trim();
+  if (below && !/^(<!--|<\/)/.test(below)) return n.tagStart;
+  let start = at.start;
+  if (start > 0) { const ps = html.lastIndexOf('\n', start - 2) + 1; if (/^[ \t]*<!--(?:(?!-->)[^\n])*-->[ \t]*\r?\n$/.test(html.slice(ps, start))) start = ps; }
+  return start === at.start ? n.tagStart : start + html.slice(start).search(/\S/);
+}
+const titleLine = (html, n) => { const t = titleStart(html, n); return t === n.tagStart ? lineOf(html, n).start : html.lastIndexOf('\n', t - 1) + 1; };
 function inLoop(html, n) {
   for (let a = n.parent; a && a.name !== '#root'; a = a.parent) if (a.name === 'template' && hasAttrNamed(openOf(html, a), (x) => x === 'x-for')) return true;
   return false;
@@ -2862,16 +3202,26 @@ const NEW_COMPONENT = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const indentUnit = (html) => [...html.matchAll(/\n([ \t]+)\S/g)].map(m => m[1]).sort((a, b) => a.length - b.length)[0] || '  ';
 // Where and how markup goes before, after or inside (at the end of) an element.
 // flat: the same markup on one line, for when it goes inside a line of other markup.
-function placement(html, t, where, markup, fromIndent, flat = markup) {
+function placement(html, t, where, markup, fromIndent, flat = markup, moving) {
+  const at = placeAt(html, t, where, markup, fromIndent, flat, moving);
+  return at && { ...at, text: eolOf(html, at.text) };
+}
+function placeAt(html, t, where, markup, fromIndent, flat, moving) {
   const tl = lineOf(html, t);
   if (where === 'after') return { start: t.closeEnd, end: t.closeEnd, text: tl.alone ? '\n' + tl.indent + reindent(markup, fromIndent, tl.indent) : ' ' + flat };
-  if (where === 'before') return tl.alone ? { start: tl.start, end: tl.start, text: tl.indent + reindent(markup, fromIndent, tl.indent) + '\n' } : { start: t.tagStart, end: t.tagStart, text: flat + ' ' };
+  if (where === 'before') {
+    if (!tl.alone) return { start: t.tagStart, end: t.tagStart, text: flat + ' ' };
+    // Above the target's title; a blank line keeps the title of the element above that.
+    const ts = titleLine(html, t), sibs = t.parent ? t.parent.children.filter(k => !k.implied) : [], prev = sibs[sibs.indexOf(t) - 1];
+    const gap = ts !== tl.start && prev && !(moving && prev.tagStart === moving.tagStart) && titleStart(html, prev) !== prev.tagStart && lineOf(html, prev).end + 1 === ts;
+    return { start: ts, end: ts, text: (gap ? '\n' : '') + tl.indent + reindent(markup, fromIndent, tl.indent) + '\n' };
+  }
   if (where !== 'inside' || t.void) return null;
   // Added at the end, but ahead of the scripts a page ends with.
   const own = t.children.filter(k => !k.implied);
   let tail = own.length;
   while (tail > 0 && own[tail - 1].name === 'script') tail--;
-  if (tail < own.length) return placement(html, own[tail], 'before', markup, fromIndent, flat);
+  if (tail < own.length) return placeAt(html, own[tail], 'before', markup, fromIndent, flat, moving);
   const inner = html.slice(t.innerStart, t.innerEnd), base = tl.alone ? tl.indent : '', step = indentUnit(html);
   if (!inner.trim()) return { start: t.innerStart, end: t.innerEnd, text: tl.alone ? '\n' + base + step + reindent(markup, fromIndent, base + step) + '\n' + base : flat };
   const last = t.children.filter(k => !k.implied).pop(), ll = last && lineOf(html, last);
@@ -2889,7 +3239,7 @@ function ownEnd(html, n) {
   for (let j = i; j < own.length; j++) if (/\S/.test(html.slice(own[j].closeEnd, j + 1 < own.length ? own[j + 1].tagStart : n.innerEnd))) return n.innerEnd;
   return own[i].tagStart;
 }
-const removal = (html, n) => { const at = lineOf(html, n); return at.alone ? [at.start, Math.min(at.end + 1, html.length)] : [n.tagStart, n.closeEnd]; };
+const removal = (html, n) => { const at = lineOf(html, n); return at.alone ? [titleLine(html, n), Math.min(at.end + 1, html.length)] : [n.tagStart, n.closeEnd]; };
 // One edit that removes [r0, r1) and writes ins elsewhere in the same text.
 function moveText(html, r, ins) {
   if (ins.start >= r[1]) return html.slice(0, r[0]) + html.slice(r[1], ins.start) + ins.text + html.slice(ins.end);
@@ -2939,12 +3289,24 @@ function placeRefusal(parent, rootTag) {
   return null;
 }
 // Ids a copy brings along are made new, with whatever in the copy points at them.
+const ID_ONE = set('for', 'popovertarget', 'commandfor', 'list', 'form', 'anchor', 'aria-activedescendant', 'aria-details', 'aria-errormessage', 'x-dropdown', 'x-tab');
+const ID_LIST = set('aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-flowto', 'headers');
+const ID_HASH = set('href', 'xlink:href', 'data-target');
 function freshIds(markup, html) {
-  const ids = [...markup.matchAll(/\sid="([^"<>]+)"/g)].map(m => m[1]);
-  for (const id of new Set(ids)) {
-    const next = freshId(html + markup, id.replace(/-[0-9a-f]{4}$/, ''));
-    markup = markup.replace(/(\s[\w:@.-]+=")([^"]*)"/g, (all, pre, val) => pre + val.split(/(\s+)/).map(t => t === id ? next : t === '#' + id ? '#' + next : t).join('') + '"');
+  const tags = allElements(parseHTML(markup)).filter(n => !n.implied).map(n => ({ at: n.tagStart, t: scanTag(markup.slice(n.tagStart, n.openEnd + 1)) })).filter(x => x.t);
+  const next = new Map(); let taken = html + markup;
+  for (const { t } of tags) for (const a of t.attrs) if (a.lower === 'id' && a.value && !/\s/.test(a.value) && !next.has(a.value)) { const id = freshId(taken, a.value.replace(/-[0-9a-f]{4}$/, '')); next.set(a.value, id); taken += id; }
+  if (!next.size) return markup;
+  const swap = (v) => next.has(v) ? next.get(v) : v, edits = [];
+  for (const { at, t } of tags) for (const a of t.attrs) {
+    if (a.value == null) continue;
+    const base = a.lower.split('.')[0];
+    const v = base === 'id' || ID_ONE.has(base) ? swap(a.value)
+      : ID_LIST.has(base) ? a.value.split(/(\s+)/).map(swap).join('')
+      : ID_HASH.has(base) && a.value[0] === '#' ? '#' + swap(a.value.slice(1)) : a.value;
+    if (v !== a.value) { const end = at + a.end - (/["']/.test(markup[at + a.end - 1]) ? 1 : 0); edits.push([end - a.value.length, end, v]); }
   }
+  for (const [from, to, v] of edits.reverse()) markup = markup.slice(0, from) + v + markup.slice(to);
   return markup;
 }
 // Text blocks a list can start in; in the second set (flow content) it goes inside, elsewhere the block splits around it.
@@ -3143,7 +3505,7 @@ function groupEdit(p, manifest) {
   }
   for (const h of hits) {
     let html = texts.get(h.file); const n = nodeIn(html, String(h.i)), open = openOf(html, n);
-    if (op === 'delete' || op === 'cut') html = removeNode(html, n);
+    if (op === 'delete' || op === 'cut') html = removeNode(html, n, op === 'delete');
     else if (op === 'duplicate') { const at = lineOf(html, n); html = insertAfter(html, n, freshIds(strip(html.slice(n.tagStart, n.closeEnd)), strip(html)), at.indent); }
     else if (op === 'lock') { const next = setAttr(open, 'data-locked', p.locked ? '' : null).replace(/ data-locked=""/, ' data-locked'); html = html.slice(0, n.tagStart) + next + html.slice(n.openEnd + 1); }
     else if (op === 'classes') {
@@ -3392,7 +3754,7 @@ function structureEdit(p, manifest) {
     if (p.op === 'move') {
       if (t.tagStart >= n.tagStart && t.closeEnd <= n.closeEnd) return { status: 'error', reason: 'It can\'t go inside itself.' };
       const why = placeRefusal(where === 'inside' ? t : t.parent, n.name); if (why) return { status: 'error', reason: why };
-      const ins = placement(html, t, where, markup, at.indent), out = ins && moveText(html, removal(html, n), ins);
+      const ins = placement(html, t, where, html.slice(titleStart(html, n), n.closeEnd), at.indent, markup, n), out = ins && moveText(html, removal(html, n), ins);
       if (out == null) return { status: 'error', reason: 'It can\'t go there.' };
       if (out === html) return { status: 'noop', file: rel };
       return write(new Map([[file, out]]));
@@ -3448,7 +3810,7 @@ function structureEdit(p, manifest) {
     if (p.op === 'copy') return { status: 'ok', clip, markup };
     return done(new Map([[file, removeNode(html, n)]]), { clip, markup });
   }
-  if (p.op === 'delete') return done(new Map([[file, removeNode(html, n)]]));
+  if (p.op === 'delete') return done(new Map([[file, removeNode(html, n, true)]]));
   if ((p.op === 'duplicate' || p.op === 'paste') && n.parent && n.parent.name === 'template') return { status: 'error', reason: 'That shows only when something on the page is true, so a second one wouldn\'t show. Ask your AI to add it.' };
   if (p.op === 'paste') { const tops = parseHTML(clips.get(p.clip).markup).children.filter(k => !k.implied); for (const k of tops.length ? tops : [{ name: '' }]) { const why = placeRefusal(n.parent, k.name); if (why) return { status: 'error', reason: why }; } }
   if (p.op === 'duplicate') { const m = freshIds(markup, html); return done(new Map([[file, insertAfter(html, n, m, at.indent)]]), { markup: m }); }
@@ -3456,15 +3818,16 @@ function structureEdit(p, manifest) {
   if (p.op === 'outer') {
     const no = { status: 'error', reason: 'This can\'t be changed here. Ask your AI to change it.' };
     if (p.instance || /^x-/.test(n.name) || inTemplate(n) || (n.name === 'svg' ? n.parent && inForeign(n.parent) : inForeign(n))) return no;
-    const clean = cleanOuter(p.markup); if (clean.why) return { status: 'error', reason: clean.why };
-    const from = n.name, to = clean.root, svgFile = attrOf(found.match.open, 'x-svg') != null;
-    if (!(to === from || (FIELD_ROOTS.has(to) && FIELD_ROOTS.has(from)) || (to === 'svg' && svgFile))) return no;
+    const from = n.name, svgFile = attrOf(found.match.open, 'x-svg') != null;
     if (from !== 'svg' && NOT_COPY.test(from)) return no;
     // What's written in the source must be what the page shows, or the swap would lose it.
     // Settings the bar writes on an empty element (an avatar's or divider's x-icon) are fine: the page fills them, not the source.
     const own = (k, a) => { const v = a.value == null ? '' : decodeEntities(a.value, true); return TIP_NAME.test(a.lower) ? plainTip(v) : barDirective(a.lower, v, k.name) === null && !k.children.length; };
     const bound = (k) => k.implied || /-/.test(k.name) || /^(template|slot|script|style|textarea|noscript)$/.test(k.name) || scanTag(openOf(html, k)).attrs.some(a => /^(x-|:|@)/.test(a.lower) && !own(k, a)) || k.children.some(bound);
     if (svgFile ? n.children.some(bound) : bound(n)) return { status: 'error', reason: 'Part of this comes from data or a script, so it can\'t be changed here. Ask your AI to change it.' };
+    const clean = cleanOuter(p.markup); if (clean.why) return { status: 'error', reason: clean.why };
+    const to = clean.root;
+    if (!(to === from || (FIELD_ROOTS.has(to) && FIELD_ROOTS.has(from)) || (to === 'svg' && svgFile))) return no;
     let made = clean.markup;
     if (svgFile) {
       const was = scanTag(found.match.open), have = scanTag(made.slice(0, made.indexOf('>') + 1));
@@ -3560,8 +3923,8 @@ function structureEdit(p, manifest) {
   if (p.op === 'up' || p.op === 'down') {
     const sibs = n.parent.children.filter(k => !k.implied), i = sibs.indexOf(n), o = sibs[p.op === 'up' ? i - 1 : i + 1];
     if (!o) return { status: 'error', reason: p.op === 'up' ? 'It\'s already first.' : 'It\'s already last.' };
-    const [a, b] = p.op === 'up' ? [o, n] : [n, o];
-    return done(new Map([[file, html.slice(0, a.tagStart) + html.slice(b.tagStart, b.closeEnd) + html.slice(a.closeEnd, b.tagStart) + html.slice(a.tagStart, a.closeEnd) + html.slice(b.closeEnd)]]), { sib: o.name });
+    const [a, b] = p.op === 'up' ? [o, n] : [n, o], as = titleStart(html, a), bs = titleStart(html, b);
+    return done(new Map([[file, html.slice(0, as) + html.slice(bs, b.closeEnd) + html.slice(a.closeEnd, bs) + html.slice(as, a.closeEnd) + html.slice(b.closeEnd)]]), { sib: o.name });
   }
   if (p.op === 'component') {
     const name = String(p.name || '').trim().toLowerCase();
@@ -3595,6 +3958,9 @@ function saveUpload(name, folder, data, manifest) {
   if (folderRefusal(folder)) return { status: 'error', reason: 'That folder name can\'t be used.' };
   const dir = join(root, folder);
   if (inRenderOutput(dir, manifest)) return { status: 'error', reason: 'That folder is generated by the render, so files there would be lost.' };
+  let probe = dir; while (!existsSync(probe)) probe = dirname(probe);
+  const preal = relative(realRoot(), realpathSync.native(probe));
+  if ((preal && outside(preal)) || hiddenSegment(preal)) return { status: 'error', reason: 'That folder resolves outside the project.' };
   makeDir(dir);
   const rdir = relative(realRoot(), realpathSync.native(dir));
   if (outside(rdir) || hiddenSegment(rdir)) return { status: 'error', reason: 'That folder resolves outside the project.' };
@@ -3669,6 +4035,8 @@ function pickEditor() {
 function openInEditor(rel, line) {
   const file = resolveRel(rel);
   if (!file || !isFile(file) || writeRefusal(file, 'any')) return { status: 'error', reason: 'That file can\'t be opened from here.' };
+  // Windows opens through cmd, which would run these
+  if (process.platform === 'win32' && /[&|<>^%!"]/.test(file)) return { status: 'error', reason: 'That file can\'t be opened from here.' };
   const at = Number.isInteger(line) && line > 0 ? line : 1, pick = pickEditor();
   let cmd, args, name;
   if (pick) { const [c, style, n, extra = []] = pick; cmd = c; name = n; args = [...extra, ...(style === 'goto' ? ['-g', `${file}:${at}`] : style === 'colon' ? [`${file}:${at}`] : [file])]; }
@@ -3761,7 +4129,7 @@ function themeValueRefusal(v) {
       if (u.startsWith('data:') && !u.startsWith('data:image/')) return 'data URL';
       i = j; continue;
     }
-    if (ch === ';' || ch === '{' || ch === '}') return `contains ${ch}`;
+    if (ch === ';' || ch === '{' || ch === '}' || ch === '\\') return `contains ${ch}`;
     if (s.startsWith('/*', i) || s.startsWith('<!--', i) || s.startsWith('</', i)) return 'contains a comment or markup';
     if (ch === '(' || ch === '[') stack.push(ch);
     else if (ch === ')' || ch === ']') { if (stack.pop() !== (ch === ')' ? '(' : '[')) return 'unbalanced brackets'; }
@@ -3857,6 +4225,7 @@ function themeBlocks(css) {
       const b = stack.pop(); from = i + 1;
       if (!b || /^@/.test(b.sel)) continue;
       const outer = stack.map(x => x.sel).join(' '), sel = b.sel.split(',').map(x => x.trim());
+      if (stack.some(x => /^@(media|supports|container)\b/.test(x.sel) && !/prefers-color-scheme/.test(x.sel))) continue;
       const dark = /prefers-color-scheme\s*:\s*dark/.test(outer) || sel.some(x => /^(html|:root)?(\.dark|\[data-theme=["']?dark["']?\])$/.test(x));
       const light = !dark && sel.some(x => /^(:root|html|:host)$/.test(x));
       if (!dark && !light) continue;
@@ -3954,7 +4323,7 @@ async function installFontNow(p, manifest) {
     writeFileSync(tmp, data); renameSync(tmp, file);
   }
   // The theme as it is now (it may have changed during the downloads), without this family's old rules.
-  const now = readFileSync(t.file, 'utf8').replace(faceOf(meta.f), '');
+  const now = readFileSync(t.file, 'utf8').replace(faceOf(meta.f), (rule) => /font-style:\s*(italic|oblique)/.test(rule) ? rule : '');
   const nl = /\r\n/.test(now) ? '\r\n' : '\n';
   commitFiles(new Map([[t.file, now.replace(/\s*$/, '') + nl + nl + rules.join(nl + nl).replace(/\n/g, nl) + nl]]));
   console.log(`[mnfst-run] font ${meta.f} added to ${relKey(relative(root, dir))}`);
@@ -4219,8 +4588,8 @@ function themeSet(p) {
   }
   const why = themeValueRefusal(p.value); if (why) return { status: 'error', reason: `That value can't be used (${why}).` };
   const value = String(p.value).trim();
-  let out = null, from = null;
-  for (const b of blocks) { const d = b.decls.find(x => x.name === p.name); if (d) { from = d.value; out = css.slice(0, d.start) + ' ' + value + css.slice(d.end); break; } }
+  let out = null, from = null, differs = false;
+  for (const b of blocks.slice().reverse()) { const d = b.decls.find(x => x.name === p.name); if (d) { from = d.value; differs = differs || d.value !== value; out = (out ?? css).slice(0, d.start) + ' ' + value + (out ?? css).slice(d.end); } }
   if (out == null) {
     const b = blocks[0];
     if (!b && p.scope === 'dark') {
@@ -4236,7 +4605,7 @@ function themeSet(p) {
     out = css.slice(0, at) + sep + '\n    ' + p.name + ': ' + value + ';' + css.slice(at);
   }
   if (p.dry) return { status: 'ok', out };
-  if (from === value) return { status: 'noop', file: t.rel };
+  if (from === value && !differs) return { status: 'noop', file: t.rel };
   commitFiles(new Map([[t.file, out]]));
   return { status: 'written', file: t.rel, from };
 }
@@ -4375,11 +4744,13 @@ function serveFile(res, filePath) {
   const ext  = extname(filePath).toLowerCase();
   const mime = MIME[ext] || 'application/octet-stream';
   let body   = readFileSync(filePath);
+  noteServed(filePath);
   if (ext === '.html') {
     const html = body.toString('utf8');
     // Only inject into full HTML documents — not component fragments
     const isFullDoc = /<!doctype\s/i.test(html) || /<html[\s>]/i.test(html);
     if (isFullDoc) {
+      noteServed(filePath, true);
       // 1) Inject window.env into <head> (when public env vars exist) so the
       //    framework's manifest.json env-var substitution can resolve
       //    `${VAR}` placeholders before any plugin reads the manifest.
@@ -4431,6 +4802,13 @@ function isLocalOrigin(origin, port) {
     `http://[::1]:${port}`,
   ]);
   return allowed.has(origin.toLowerCase());
+}
+
+// Edit request bodies: collected as bytes, decoded once
+const EDIT_MAX_BODY = 1e6;
+function tooLarge(res, body) {
+  res.writeHead(413, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
 }
 
 // --- HTTP server ---
@@ -4503,9 +4881,7 @@ function proxyAppwriteWs(req, socket, head, urlPath) {
   socket.on('error', () => upstream.destroy());
 }
 
-const server = createServer((req, res) => {
-  const urlPath = decodeURIComponent(req.url.split('?')[0]);
-
+const handleRequest = (req, res) => {
   // Reject any request whose Host header doesn't match our listening origin —
   // closes DNS-rebinding even though we're bound to loopback. server.address()
   // is the source of truth for the actual port (auto-port may have shifted).
@@ -4515,6 +4891,9 @@ const server = createServer((req, res) => {
     res.end('403 Forbidden — invalid Host header');
     return;
   }
+  let urlPath;
+  try { urlPath = decodeURIComponent(req.url.split('?')[0]); }
+  catch { res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('400 Bad Request'); return; }
 
   // Appwrite dev proxy — forward to the configured Appwrite origin so the
   // session cookie is first-party (see APPWRITE_PROXY_TARGET).
@@ -4531,7 +4910,7 @@ const server = createServer((req, res) => {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
     });
-    res.end(JSON.stringify({ name: 'mnfst-run', root, pid: process.pid }));
+    res.end(JSON.stringify({ name: 'mnfst-run', root, pid: process.pid, edit: EDIT_ENABLED, version: RUN_VERSION }));
     return;
   }
 
@@ -4544,6 +4923,14 @@ const server = createServer((req, res) => {
       'Connection':    'keep-alive',
     });
     res.write(':\n\n'); // initial keep-alive comment
+    // Changes made while no tab was open are already in what this tab loads; a page back from the cache learns of them.
+    if (!clients.length) {
+      let moved = false;
+      for (const rel of served.keys()) if (!fresh.has(rel)) { if (stampOf(rel) !== served.get(rel)) moved = true; seen(rel); }
+      fresh.clear();
+      if (moved) changeSeq++;
+    }
+    res.write(`event: seq\ndata: ${changeSeq}\n\n`);
     clients.push({ res, tabId });
     if (tabId) {
       openTabs.add(tabId);
@@ -4640,8 +5027,10 @@ const server = createServer((req, res) => {
 
   if (urlPath === '/__mnfst_preview_edit__.js') {
     if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
-    res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(codeStamp() === EDIT_STAMP ? EDIT_JS : Buffer.concat([Buffer.from('window.__previewEditStale=1;\n'), EDIT_JS]));
+    const fresh = codeStamp() === EDIT_STAMP, etag = `"${EDIT_STAMP}${fresh ? '' : '-stale'}"`;
+    if (req.headers['if-none-match'] === etag) { res.writeHead(304, { 'ETag': etag, 'Cache-Control': 'no-cache' }); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache', 'ETag': etag });
+    res.end(fresh ? EDIT_JS : Buffer.concat([Buffer.from('window.__previewEditStale=1;\n'), EDIT_JS]));
     return;
   }
 
@@ -4650,13 +5039,13 @@ const server = createServer((req, res) => {
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
     const chunks = []; let size = 0, over = false;
-    req.on('data', c => { size += c.length; if (size > 100e6) { over = true; req.destroy(); } else chunks.push(c); });
+    req.on('data', c => { if (over) return; size += c.length; if (size > 100e6) { over = true; chunks.length = 0; tooLarge(res, { status: 'error', reason: 'That file is over 100 MB.' }); } else chunks.push(c); });
     req.on('end', () => {
+      if (over) return;
       let out;
       try {
         let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch { }
         if (urlPath === '/__edit/folders') out = { status: 'ok', folders: imageFolders(manifest) };
-        else if (over) out = { status: 'error', reason: 'That file is over 100 MB.' };
         else out = saveUpload(decodeURIComponent(req.headers['x-file-name'] || ''), decodeURIComponent(req.headers['x-folder'] || ''), Buffer.concat(chunks), manifest);
       } catch (e) { out = { status: 'error', reason: String(e && e.message || e) }; }
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -4669,9 +5058,11 @@ const server = createServer((req, res) => {
     if (!PREVIEW_EDIT_ENABLED) { res.writeHead(404); res.end(); return; }
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
     if ((listenPort && !isLocalOrigin(req.headers.origin, listenPort)) || req.headers['x-manifest-edit'] !== PREVIEW_EDIT_TOKEN) { res.writeHead(403); res.end(); return; }
-    let raw = '';
-    req.on('data', c => { raw += c; if (raw.length > 2e5) req.destroy(); });
+    const chunks = []; let size = 0, over = false;
+    req.on('data', c => { if (over) return; size += c.length; if (size > EDIT_MAX_BODY) { over = true; chunks.length = 0; tooLarge(res, { status: 'error', reason: 'That\'s too much to save at once.' }); } else chunks.push(c); });
     req.on('end', () => {
+      if (over) return;
+      const raw = Buffer.concat(chunks).toString('utf8');
       let out;
       try {
         let manifest = {}; try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); } catch { }
@@ -4719,6 +5110,7 @@ const server = createServer((req, res) => {
         else out = writeTextEdit(body, manifest);
       } catch (e) { out = { status: 'error', reason: String(e && e.message || e) }; }
       if (out.status === 'written') console.log(`[mnfst-run] edit saved to ${out.file}`);
+      if (out.status === 'written') out.hashes = writtenHashes(out);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(out));
     });
@@ -4728,11 +5120,13 @@ const server = createServer((req, res) => {
   if (urlPath === '/__edit/save') {
     if (!EDIT_ENABLED) { res.writeHead(404); res.end(); return; }   // opt-in (--edit / MNFST_EDIT=1): source write-back is authoring-only
     if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST' }); res.end(); return; }
+    // Origin only: the Edit module holds no token
     if (listenPort && !isLocalOrigin(req.headers.origin, listenPort)) { res.writeHead(403); res.end(); return; }
-    let raw = '';
-    req.on('data', c => { raw += c; if (raw.length > 1e6) req.destroy(); });
+    const chunks = []; let size = 0, over = false;
+    req.on('data', c => { if (over) return; size += c.length; if (size > EDIT_MAX_BODY) { over = true; chunks.length = 0; tooLarge(res, { results: [], error: 'That\'s too much to save at once.' }); } else chunks.push(c); });
     const reply = (code, body) => { if (res.headersSent) { try { res.end(); } catch { } return; } res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
-    req.on('end', () => { try {
+    req.on('end', () => { if (over) return; try {
+      const raw = Buffer.concat(chunks).toString('utf8');
       let patches; try { patches = JSON.parse(raw); } catch { res.writeHead(400); res.end('bad json'); return; }
       // Body: an array of patches, or { patches, base } where base maps files to the hashes the page loaded with.
       let base = null;
@@ -4812,6 +5206,13 @@ const server = createServer((req, res) => {
     return;
   }
 
+  // Dotfiles (.env, .git) are never served
+  if (urlPath.split(/[\\/]/).some(seg => seg.startsWith('.') && seg !== '.well-known')) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('404 Not Found');
+    return;
+  }
+
   const exact = safeResolve(urlPath);
   if (exact && isFile(exact)) return serveFile(res, exact);
 
@@ -4824,13 +5225,23 @@ const server = createServer((req, res) => {
   const indexPath = safeResolve(urlPath.replace(/\/$/, '') + '/index.html');
   if (indexPath && isFile(indexPath)) return serveFile(res, indexPath);
 
-  if (spa) {
+  // A missing asset is a 404; only routes fall back to the page
+  const ext = extname(urlPath).toLowerCase();
+  if (spa && (ext === '.html' || !MIME[ext])) {
     const fallback = join(root, 'index.html');
     if (isFile(fallback)) return serveFile(res, fallback);
   }
 
   res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
   res.end('404 Not Found');
+};
+// No single request takes the server down
+const server = createServer((req, res) => {
+  try { handleRequest(req, res); }
+  catch (e) {
+    console.error('[mnfst-run] request failed:', e);
+    try { if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('500 Internal Server Error'); } catch { }
+  }
 });
 
 // --- Auto-port ---
