@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { compareTrees, normalise, pickVersions } from '../scripts/release-check.mjs'
+import { compareTrees, diffInTarball, lineSet, normalise, pickVersions } from '../scripts/release-check.mjs'
 
 const sri = s => `sha384-${createHash('sha384').update(s).digest('base64')}`
 const tree = (v, body = 'run()') => {
@@ -55,5 +55,19 @@ describe('release-check', () => {
         const time = { created: 't', modified: 't', '1.0.0': '2026-01-01', '1.0.1': '2026-01-03' }
         expect(() => pickVersions(time, '1.0.1', '1.0.0', '1.0.1')).toThrow(/not published before/)
         expect(() => pickVersions(time, '1.0.1', '1.0.1', '9.9.9')).toThrow(/not found/)
+    })
+    describe('a file with a NUL past its first 8000 bytes', () => {
+        const nul = `${'// filler\n'.repeat(900)}const SEP = '\0';\n`
+        const pack = (v, body) => new Map([['lib/u.js', Buffer.from(`${nul}const V = '${v}';\n${body}\n`)]])
+        const before = pack('1.0.9', 'sheet.textContent = finalCss;'), after = pack('1.0.10', 'this.writeUtilities(finalCss);')
+        const diff = '--- a/lib/u.js\n+++ b/lib/u.js\n@@ -1 +1 @@\n-sheet.textContent = finalCss;\n+this.writeUtilities(finalCss);'
+        it('its shipped commit is shipped, and missing from a tarball without it', () => {
+            expect(diffInTarball(diff, lineSet(before), lineSet(after))).toBe('shipped')
+            expect(diffInTarball(diff, lineSet(before), lineSet(pack('1.0.10', 'sheet.textContent = finalCss;')))).toBe('missing')
+        })
+        it('its changes are counted, and a version bump alone is a stamp', () => {
+            expect(compareTrees(before, after, '1.0.9', '1.0.10', tmp).changed).toEqual([{ file: 'lib/u.js', add: 1, del: 1 }])
+            expect(compareTrees(before, pack('1.0.10', 'sheet.textContent = finalCss;'), '1.0.9', '1.0.10', tmp).verdict).toBe('stamps-only')
+        })
     })
 })

@@ -67,7 +67,8 @@ function walk(root, dir = root, out = new Map()) {
 }
 
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const isText = buf => !buf.includes(0);
+// Git's rule: a stray NUL further in (manifest.utilities.js has one) doesn't make a file binary
+const isText = buf => !buf.subarray(0, 8000).includes(0);
 const INTEGRITY = /^sha(256|384|512)-[A-Za-z0-9+/=]+$/;
 
 // Old text with every standalone occurrence of the old version rewritten to the new one
@@ -78,7 +79,7 @@ export function normalise(text, oldV, newV) {
 function lineCounts(a, b, tmp) {
   const fa = join(tmp, '.a'), fb = join(tmp, '.b');
   writeFileSync(fa, a); writeFileSync(fb, b);
-  const out = spawnSync('diff', [fa, fb], { encoding: 'utf8', maxBuffer: 256 << 20 }).stdout || '';
+  const out = spawnSync('diff', ['-a', fa, fb], { encoding: 'utf8', maxBuffer: 256 << 20 }).stdout || '';
   let add = 0, del = 0;
   for (const l of out.split('\n')) { if (l.startsWith('> ')) add++; else if (l.startsWith('< ')) del++; }
   return { add, del };
@@ -151,7 +152,7 @@ export function compareTrees(oldFiles, newFiles, oldV, newV, tmp) {
   return { verdict, stamps, added, removed, changed };
 }
 
-function lineSet(files) {
+export function lineSet(files) {
   const s = new Set();
   for (const buf of files.values()) if (isText(buf)) for (const l of buf.toString('utf8').split('\n')) s.add(l.trim());
   return s;
@@ -161,8 +162,7 @@ const SEMVER = /\d+\.\d+\.\d+(-[\w.]+)?/g;
 const distinctive = l => l.length >= 16 && !/^(\/\/|\/\*|\*|<!--|#)/.test(l) && /[A-Za-z]/.test(l) && !/\d+\.\d+\.\d+/.test(l);
 
 // Best-effort: does a commit's diff show up in the new tarball (added lines present / removed lines gone)?
-function commitInTarball(sha, paths, oldSet, newSet) {
-  const diff = sh('git', ['-C', repoRoot, 'show', '--format=', '-U0', sha, '--', ...paths]);
+export function diffInTarball(diff, oldSet, newSet) {
   const lines = diff.split('\n').filter(r => /^[+-]/.test(r) && !/^(\+\+\+|---)/.test(r));
   const strip = sign => lines.filter(r => r[0] === sign).map(r => r.slice(1).replace(SEMVER, 'V').replace(/sha(256|384|512)-[A-Za-z0-9+/=]+/g, 'H')).sort().join('\n');
   if (lines.length && strip('+') === strip('-')) return 'stamp';
@@ -187,7 +187,7 @@ function gitSection(pkg, ref, prevT, newT, oldFiles, newFiles) {
   if (!paths) return { skipped: `no source paths known for ${pkg}` };
   const oldSet = lineSet(oldFiles), newSet = lineSet(newFiles);
   const all = gitCommits(ref, paths, prevT).filter(c => Date.parse(c.date) > Date.parse(prevT));
-  const tag = c => ({ ...c, inTarball: commitInTarball(c.sha, paths, oldSet, newSet) });
+  const tag = c => ({ ...c, inTarball: diffInTarball(sh('git', ['-C', repoRoot, 'show', '--format=', '-U0', c.sha, '--', ...paths]), oldSet, newSet) });
   const window = all.filter(c => Date.parse(c.date) <= Date.parse(newT)).map(tag);
   const after = all.filter(c => Date.parse(c.date) > Date.parse(newT)).map(tag);
   return { ref, paths, window, after };
