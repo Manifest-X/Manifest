@@ -66,6 +66,47 @@ describe('a gap between auth module registrations at boot', () => {
     })
 })
 
+describe('OAuth return refused because a session is active', () => {
+    const attempt = 'a'.repeat(32)
+    const refused = (seed, active, gap, latency = 1) => {
+        const teams = seed ? [] : [{ $id: 't1', name: 'One' }]
+        let returned = false
+        const answer = name => {
+            if (name === 'account.createSession') { returned = true; return Object.assign(new Error('Creation of a session is prohibited when a session is active.'), { code: 401, type: 'user_session_already_exists' }) }
+            if (name === 'account.get') return returned ? active : userA
+            if (name === 'account.listSessions') return { sessions: [{ $id: 's1', current: true, provider: 'google' }] }
+            if (name === 'teams.list') return { teams: teams.map(t => ({ ...t })), total: teams.length }
+            if (name === 'teams.create') { const t = { $id: `n${teams.length + 1}`, name: 'Acme' }; teams.push(t); return t }
+            return ANSWERS[name] ?? {}
+        }
+        return boot({
+            cfg: seed ? { ...cfg, permanentTeams: ['Acme'] } : cfg, persisted, wiringGap: gap,
+            search: `?userId=uA&secret=s&authAttempt=${attempt}`, sess: { 'manifest:oauth:redirect': attempt },
+            responder: (name, arg, entry) => {
+                const value = answer(name)
+                setTimeout(() => value instanceof Error ? entry.reject(value) : entry.resolve(value), latency)
+            },
+        })
+    }
+
+    for (const latency of [1, 40, 80, 150]) {
+        it.concurrent.each([[0, 100], [0, 400], [1, 400], [2, 400], [6, 800]])(`same account, gap after %i for %i ms, ${latency} ms answers: the default team is created once`, async (after, ms) => {
+            const page = refused(true, userA, { after, ms }, latency)
+            await until(() => count(page, 'teams.create') > 0, 5000)
+            await sleep(latency * 8 + 200)
+            expect(count(page, 'teams.create')).toBe(1)
+            expect(page.store.teams).toHaveLength(1)
+        }, 10000)
+    }
+
+    it('the session is another account: its teams still load', async () => {
+        const page = refused(false, userB, { after: 1, ms: 600 })
+        await until(() => page.store.teams.length, 5000)
+        expect(page.store.user.$id).toBe('uB')
+        expect(page.store.teams.map(t => t.$id)).toEqual(['t1'])
+    })
+})
+
 describe('waiting for the teams modules', () => {
     it('a module that never attaches: teams load without it after a bounded wait, with a warning', async () => {
         const page = boot({ cfg, persisted, responder, wiringGap: { after: 6, ms: Infinity } })

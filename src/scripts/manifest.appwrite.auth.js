@@ -821,6 +821,7 @@ function initializeAuthStore() {
         _signInPendingUntil: 0, // signed-out init with guest-auto or an auth callback still to sign in
         _sessionUnverified: false, // init could not reach Appwrite: signed out locally, never broadcast
         _crossTabTeams: null, // latest cross-tab team load; older ones skip their writes
+        _teamsLoad: null, // { key, promise } of the team load in flight
         _teamsEpoch: 0, // bumped by every team reset; an in-flight listTeams from an older one is discarded
         _authEpoch: 0, // bumped by every identity change; an in-flight recheck from an older epoch is dropped
         _prefetchWaitMs: 3000, // longest the boot teams load waits on its prefetched list
@@ -1445,7 +1446,20 @@ function initializeAuthStore() {
 
         // Load the user's teams and seed configured defaults. Shared by the guest,
         // magic-link, OAuth, and init/restore paths.
-        async _loadTeamsAndSeed(appwriteConfig, { seed = true, prefetched = null, prefetchedMembers = null } = {}) {
+        async _loadTeamsAndSeed(appwriteConfig, options = {}) {
+            // Two loads at once for one identity could both find no team and seed twice: share the first
+            const key = `${this.user?.$id}|${this._teamsEpoch}|${options.seed !== false}`;
+            if (this._teamsLoad?.key === key) return this._teamsLoad.promise;
+            const load = { key, promise: this._runTeamsLoad(appwriteConfig, options) };
+            this._teamsLoad = load;
+            try {
+                return await load.promise;
+            } finally {
+                if (this._teamsLoad === load) this._teamsLoad = null;
+            }
+        },
+
+        async _runTeamsLoad(appwriteConfig, { seed = true, prefetched = null, prefetchedMembers = null } = {}) {
             const cfg = appwriteConfig || await config.getAppwriteConfig();
             if (!cfg?.teams) {
                 return;
@@ -1454,12 +1468,11 @@ function initializeAuthStore() {
             const needsSeed = seed && !!(cfg.permanentTeams || cfg.templateTeams);
             const needed = ['listTeams', ...Object.keys(TEAM_MODULES).filter(name => window[`ManifestAppwriteAuth${name}`]).map(name => TEAM_MODULES[name])];
             const missing = () => needed.filter(name => typeof this[name] !== 'function');
-            const owner = this.user?.$id;
             const generation = this._teamsEpoch;
             for (let i = 0; i < 40 && missing().length; i++) {
                 await new Promise(r => setTimeout(r, 50));
-                // Signed out or switched meanwhile: that identity loads its own teams
-                if (!this.isAuthenticated || this.user?.$id !== owner || this._teamsEpoch !== generation) return;
+                // Signed out or teams reset meanwhile: the next identity loads its own
+                if (!this.isAuthenticated || this._teamsEpoch !== generation) return;
             }
             if (typeof this.listTeams !== 'function') {
                 console.warn('[Manifest Appwrite Auth] Teams module never became ready; skipping team load/seed.');
