@@ -5,6 +5,7 @@ import path from 'path'
 import vm from 'vm'
 import { setMaxListeners } from 'events'
 import { fileURLToPath } from 'url'
+import { reactive } from '@vue/reactivity'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 // AUTH_SRC_DIR points the harness at another checkout's sources (master comparison runs)
@@ -87,9 +88,10 @@ function storage(initial = {}) {
 // alpineInitAfter: page still loading, Alpine loads after this script; DOMContentLoaded fires first and
 // alpine:init that many ms later (the early entry into auth main)
 // data: also load the Appwrite data module (its auth pre-flight shares the fake's account.get)
-export function boot({ cfg, responder, persisted = null, search = '', realtime = false, alpineInitAfter = null, data = false, local = {}, onAlpineInit = null, sess = {}, wiringGap = null }) {
+export function boot({ cfg, responder, persisted = null, search = '', realtime = false, alpineInitAfter = null, data = false, local = {}, onAlpineInit = null, sess = {}, wiringGap = null, plainStore = false }) {
     // local / sess: extra localStorage / sessionStorage entries; onAlpineInit(store): runs in alpine:init right after the store registers
     // wiringGap { after, ms }: hold back every module registration past the first `after` for ms (Infinity: never)
+    // plainStore: no proxies, unlike Alpine
     const fake = fakeAppwrite(responder)
     if (realtime) fake.enableRealtime()
     const target = new EventTarget()
@@ -136,7 +138,8 @@ export function boot({ cfg, responder, persisted = null, search = '', realtime =
         magic() {},
         store(name, val) {
             if (val === undefined) return stores[name]
-            stores[name] = val
+            // Reactive like Alpine's: objects read back from it are proxies
+            val = stores[name] = plainStore ? val : reactive(val)
             // Alpine 3 runs a store's own init() on registration
             if (val && Object.prototype.hasOwnProperty.call(val, 'init') && typeof val.init === 'function') val.init()
         },

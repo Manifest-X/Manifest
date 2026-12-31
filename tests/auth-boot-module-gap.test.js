@@ -107,6 +107,60 @@ describe('OAuth return refused because a session is active', () => {
     })
 })
 
+describe('loads that follow or overlap another', () => {
+    it('a finished load is not reused: the next one lists again', async () => {
+        const page = boot({ cfg, persisted, responder })
+        await until(() => loaded(page))
+        await page.store._loadTeamsAndSeed(cfg)
+        await page.store._loadTeamsAndSeed(cfg)
+        expect(count(page, 'teams.list')).toBe(3)
+    })
+
+    it('a first list that never answers does not hold back a second load', async () => {
+        let hang = true
+        const page = boot({ cfg, persisted, responder: name => (name === 'teams.list' && hang ? undefined : ANSWERS[name]) })
+        await until(() => count(page, 'teams.list') > 0)
+        hang = false
+        await page.store._loadTeamsAndSeed(cfg)
+        expect(page.store.teams.map(t => t.$id)).toEqual(['t1'])
+    })
+
+    // The late list left before the team existed and answers empty after it was created
+    it('a list answered after another load seeded: one team, still shown', async () => {
+        const teams = []
+        const live = { ...cfg }
+        let slow = false
+        const page = boot({
+            cfg: live, persisted, responder: (name, arg, entry) => {
+                if (name === 'teams.create') { const t = { $id: `n${teams.length + 1}`, name: 'Acme' }; teams.push(t); return t }
+                if (name !== 'teams.list') return ANSWERS[name] ?? {}
+                const answer = { teams: teams.map(t => ({ ...t })), total: teams.length }
+                if (!slow) return answer
+                slow = false
+                setTimeout(() => entry.resolve(answer), 150)
+            },
+        })
+        await until(() => loaded(page))
+        live.permanentTeams = ['Acme']
+        slow = true
+        const late = page.store._loadTeamsAndSeed(live)
+        await sleep(5)
+        await Promise.all([late, page.store._loadTeamsAndSeed(live)])
+        expect(count(page, 'teams.create')).toBe(1)
+        expect(page.store.teams.map(t => t.$id)).toEqual(['n1'])
+    })
+
+    it('teams of a user adopted from another tab load', async () => {
+        const page = boot({ cfg, persisted, responder })
+        await until(() => loaded(page))
+        page.store._resetTeamsState()
+        page.store.user = userB
+        page.store._adoptCrossTabTeams('uB')
+        await until(() => page.events.filter(e => e.type === 'teams-loaded').length === 2)
+        expect(page.store.teams.map(t => t.$id)).toEqual(['t1'])
+    })
+})
+
 describe('waiting for the teams modules', () => {
     it('a module that never attaches: teams load without it after a bounded wait, with a warning', async () => {
         const page = boot({ cfg, persisted, responder, wiringGap: { after: 6, ms: Infinity } })

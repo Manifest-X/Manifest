@@ -11,7 +11,7 @@ const NOT_AUTHENTICATED = '[Manifest Data] User not authenticated. Please sign i
 
 function page({ signedIn = true, persisted = signedIn ? { isAuthenticated: true, isAnonymous: false, user } : null, account } = {}) {
     const state = { signedIn, account }
-    const p = boot({
+    const p = boot({ plainStore: true,
         cfg, persisted, data: true,
         responder: name => {
             if (name === 'account.get') return state.account ? state.account() : state.signedIn ? user : noSession()

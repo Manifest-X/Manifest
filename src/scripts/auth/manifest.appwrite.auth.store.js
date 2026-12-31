@@ -15,6 +15,10 @@ function initializeAuthStore() {
     const STORAGE_KEY = 'manifest:auth:state';
     // Cap on holding scoped data for a guest/callback sign-in that may fail
     const SIGN_IN_PENDING_MS = 5000;
+    // The latest seeding of default teams: { key, promise, ended }. Kept off the store, which would proxy it
+    let seedRun = null;
+    let seedTick = 0;
+    const SEED_WAIT_MS = 10000;
     // Teams modules a team load relies on: script export -> a method it attaches
     const TEAM_MODULES = {
         TeamsDefaults: 'isTeamImmutable', TeamsRolesDefaults: 'isRolePermanent', TeamsRoles: 'normalizeRolesForDisplay',
@@ -287,7 +291,6 @@ function initializeAuthStore() {
         _signInPendingUntil: 0, // signed-out init with guest-auto or an auth callback still to sign in
         _sessionUnverified: false, // init could not reach Appwrite: signed out locally, never broadcast
         _crossTabTeams: null, // latest cross-tab team load; older ones skip their writes
-        _teamsLoad: null, // { key, promise } of the team load in flight
         _teamsEpoch: 0, // bumped by every team reset; an in-flight listTeams from an older one is discarded
         _authEpoch: 0, // bumped by every identity change; an in-flight recheck from an older epoch is dropped
         _prefetchWaitMs: 3000, // longest the boot teams load waits on its prefetched list
@@ -872,7 +875,7 @@ function initializeAuthStore() {
         // Teams for an identity adopted from another tab. That tab seeds; this one
         // only lists. A newer adoption or identity change supersedes this load.
         _adoptCrossTabTeams(userId) {
-            const token = {};
+            const token = Symbol(); // an object would come back from the store as a proxy
             this._crossTabTeams = token;
             const current = () => this._crossTabTeams === token && this.isAuthenticated === true && this.user?.$id === userId;
             (async () => {
@@ -912,20 +915,7 @@ function initializeAuthStore() {
 
         // Load the user's teams and seed configured defaults. Shared by the guest,
         // magic-link, OAuth, and init/restore paths.
-        async _loadTeamsAndSeed(appwriteConfig, options = {}) {
-            // Two loads at once for one identity could both find no team and seed twice: share the first
-            const key = `${this.user?.$id}|${this._teamsEpoch}|${options.seed !== false}`;
-            if (this._teamsLoad?.key === key) return this._teamsLoad.promise;
-            const load = { key, promise: this._runTeamsLoad(appwriteConfig, options) };
-            this._teamsLoad = load;
-            try {
-                return await load.promise;
-            } finally {
-                if (this._teamsLoad === load) this._teamsLoad = null;
-            }
-        },
-
-        async _runTeamsLoad(appwriteConfig, { seed = true, prefetched = null, prefetchedMembers = null } = {}) {
+        async _loadTeamsAndSeed(appwriteConfig, { seed = true, prefetched = null, prefetchedMembers = null } = {}) {
             const cfg = appwriteConfig || await config.getAppwriteConfig();
             if (!cfg?.teams) {
                 return;
@@ -948,9 +938,20 @@ function initializeAuthStore() {
             // Always load the user's real teams. Capture the result — never seed defaults
             // off an unconfirmed team list: a failed/incomplete load must not read as
             // "teamless" and mint a duplicate tenant (the settle-window mis-provision).
-            const loadResult = prefetched ? await this.listTeams([], '', { prefetched, prefetchedMembers }) : await this.listTeams();
+            let listedAt = ++seedTick;
+            let loadResult = prefetched ? await this.listTeams([], '', { prefetched, prefetchedMembers }) : await this.listTeams();
             if (!needsSeed) {
                 return;
+            }
+            // Seeded by an overlapping load since this list went out: list again, or the same team is created twice
+            const seedKey = () => `${this.user?.$id}|${this._teamsEpoch}`;
+            while (seedRun?.key === seedKey() && !(seedRun.ended < listedAt)) {
+                let timer;
+                const finished = await Promise.race([seedRun.promise.then(() => true), new Promise(r => { timer = setTimeout(r, SEED_WAIT_MS, false); })]);
+                clearTimeout(timer);
+                if (!finished) return;
+                listedAt = ++seedTick;
+                loadResult = await this.listTeams();
             }
             if (loadResult && loadResult.success === false) {
                 console.warn('[Manifest Appwrite Auth] Team list did not load; skipping seed to avoid mis-provisioning.');
@@ -965,7 +966,10 @@ function initializeAuthStore() {
                 return;
             }
             if (window.ManifestAppwriteAuthTeamsDefaults?.ensureDefaultTeams) {
-                await window.ManifestAppwriteAuthTeamsDefaults.ensureDefaultTeams(this);
+                const run = seedRun = { key: seedKey(), ended: Infinity };
+                const seeding = window.ManifestAppwriteAuthTeamsDefaults.ensureDefaultTeams(this);
+                run.promise = seeding.catch(() => { }).then(() => { run.ended = ++seedTick; });
+                await seeding;
             }
         },
 
