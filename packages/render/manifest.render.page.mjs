@@ -2132,6 +2132,192 @@ function htmlToText(html) {
     .trim();
 }
 
+const MD_ENTITIES = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", mdash: '—', ndash: '–', hellip: '…', copy: '©', rarr: '→', larr: '←' };
+const decodeEntities = (s) => String(s).replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m, e) => {
+  if (e[0] !== '#') return Object.hasOwn(MD_ENTITIES, e.toLowerCase()) ? MD_ENTITIES[e.toLowerCase()] : m;
+  const code = /^#x/i.test(e) ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+  return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+});
+const MD_VOID = new Set(['br', 'hr', 'img', 'input', 'meta', 'link', 'source', 'wbr', 'col', 'area', 'embed', 'track']);
+const MD_SKIP = new Set(['button', 'nav', 'select', 'noscript', 'iframe', 'video', 'audio', 'canvas']);
+const MD_BLOCK = new Set(['p', 'div', 'section', 'article', 'main', 'aside', 'header', 'footer', 'figure', 'figcaption', 'blockquote', 'details', 'summary', 'dl', 'dt', 'dd', 'form', 'fieldset', 'label', 'address']);
+
+/** Rendered HTML to Markdown: headings, fenced code, lists, tables, links, inline code and emphasis. */
+function htmlToMarkdown(html) {
+  const src = String(html || '')
+    .replace(/<(script|style|svg|template)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ');
+  const attr = (tag, name) => {
+    const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag);
+    return m ? decodeEntities(m[1] ?? m[2] ?? m[3] ?? '') : '';
+  };
+  const plain = (s) => decodeEntities(String(s).replace(/<[^>]+>/g, ''));
+  // End index of the element opened just before `from` (same-tag nesting counted).
+  const closeOf = (name, from) => {
+    const rx = new RegExp(`<(/?)${name}\\b[^>]*>`, 'gi');
+    rx.lastIndex = from;
+    let depth = 1;
+    let m;
+    while ((m = rx.exec(src))) {
+      if (m[1]) { if (--depth === 0) return { inner: m.index, end: rx.lastIndex }; } else if (!/\/>$/.test(m[0])) depth++;
+    }
+    return { inner: src.length, end: src.length };
+  };
+
+  let out = '';
+  const lists = [];
+  const links = [];
+  let table = null;
+  let cell = null;
+  const sink = (s) => { if (cell) cell.text += s; else out += s; };
+  const current = () => (cell ? cell.text : out);
+  const indent = () => '  '.repeat(Math.max(0, lists.length - 1));
+  const block = () => {
+    if (cell) { if (cell.text && !/\s$/.test(cell.text)) cell.text += ' '; return; }
+    out = out.replace(/[ \t]+$/, '');
+    if (!out) return;
+    if (lists.length) { if (!/\n[ \t]*(?:[-*]|\d+\.) $/.test(out) && !out.endsWith('\n')) out += '\n' + indent() + '  '; return; }
+    out = out.replace(/\n*$/, '\n\n');
+  };
+  const text = (raw) => {
+    let t = decodeEntities(raw).replace(/\s+/g, ' ');
+    if (!t) return;
+    const cur = current();
+    if (!cur || /[\s]$/.test(cur)) t = t.replace(/^ /, '');
+    if (t) sink(t);
+  };
+  const mark = (m) => sink(m);
+
+  const rx = /<(\/?)([a-z][a-z0-9-]*)\b([^>]*)>/gi;
+  let last = 0;
+  let m;
+  while ((m = rx.exec(src))) {
+    text(src.slice(last, m.index));
+    last = rx.lastIndex;
+    const closing = !!m[1];
+    const name = m[2].toLowerCase();
+    const tag = m[0];
+
+    if (!closing && MD_SKIP.has(name)) { last = rx.lastIndex = closeOf(name, rx.lastIndex).end; continue; }
+    if (!closing && name === 'pre') {
+      if (/\sx-code-group\b/i.test(tag)) {
+        block();
+        const head = /^\s*<header\b[\s\S]*?<\/header\s*>/i.exec(src.slice(rx.lastIndex));
+        if (head) last = rx.lastIndex = rx.lastIndex + head[0].length;
+        continue;
+      }
+      const { inner, end } = closeOf('pre', rx.lastIndex);
+      const body = src.slice(rx.lastIndex, inner).replace(/<header\b[\s\S]*?<\/header\s*>/gi, '');
+      const codeTag = /<code\b[^>]*>/i.exec(body);
+      let lang = attr(tag, 'x-code') || ((codeTag && /\blanguage-([\w+-]+)/.exec(codeTag[0])) || [])[1] || '';
+      if (!/^[\w+-]+$/.test(lang)) lang = '';
+      const codeEnd = codeTag ? body.lastIndexOf('</code') : -1;
+      const raw = codeEnd > -1 ? body.slice(codeTag.index + codeTag[0].length, codeEnd) : body.replace(/<button\b[\s\S]*?<\/button\s*>/gi, '');
+      const code = plain(raw.replace(/<br\s*\/?>/gi, '\n')).replace(/^\n+|\s+$/g, '');
+      const fence = '`'.repeat(Math.max(3, ...(code.match(/`+/g) || []).map((r) => r.length + 1)));
+      if (cell) cell.text += ' `' + code.replace(/\s+/g, ' ') + '` ';
+      else { const held = lists.splice(0); block(); lists.push(...held); const label = attr(tag, 'name'); out += `${label ? (/[<>*_`]/.test(label) ? `\`${label.replace(/`/g, '')}\`` : `**${label}**`) + '\n\n' : ''}${fence}${lang}\n${code}\n${fence}\n\n`; }
+      last = rx.lastIndex = end;
+      continue;
+    }
+    if (!closing && name === 'code') {
+      const { inner, end } = closeOf('code', rx.lastIndex);
+      const code = plain(src.slice(rx.lastIndex, inner)).replace(/\s+/g, ' ').trim();
+      if (code) {
+        const tick = code.includes('`') ? '``' : '`';
+        const cur = current();
+        sink((cur && !/[\s([]$/.test(cur) && /\s$/.test(src.slice(0, m.index).slice(-1)) ? ' ' : '') + (tick === '``' ? `${tick} ${code} ${tick}` : `${tick}${code}${tick}`));
+      }
+      last = rx.lastIndex = end;
+      continue;
+    }
+
+    if (/^h[1-6]$/.test(name)) {
+      if (cell) { block(); continue; }
+      if (closing) { out = out.replace(/[ \t]+$/, '') + '\n\n'; continue; }
+      const held = lists.splice(0); block(); lists.push(...held);
+      out += '#'.repeat(Number(name[1])) + ' ';
+      continue;
+    }
+    if (name === 'br') { if (cell) sink(' '); else out = out.replace(/[ \t]+$/, '') + '\n' + (lists.length ? indent() + '  ' : ''); continue; }
+    if (name === 'hr') { if (!cell && !lists.length) { block(); out += '---\n\n'; } continue; }
+    if (name === 'img') {
+      const alt = attr(tag, 'alt');
+      const srcUrl = attr(tag, 'src');
+      if (alt && srcUrl && !/^data:/i.test(srcUrl)) sink(`![${alt}](${srcUrl})`);
+      continue;
+    }
+    if (name === 'ul' || name === 'ol') {
+      if (cell) { block(); continue; }
+      if (closing) { lists.pop(); if (!lists.length) out = out.replace(/\s*$/, '\n\n'); } else { if (!lists.length) block(); lists.push({ ordered: name === 'ol', n: Number(attr(tag, 'start')) || 1 }); }
+      continue;
+    }
+    if (name === 'li') {
+      if (cell) { block(); continue; }
+      if (closing || !lists.length) continue;
+      const list = lists[lists.length - 1];
+      out = out.replace(/[ \t]+$/, ''); if (out && !out.endsWith('\n')) out += '\n'; out += indent() + (list.ordered ? `${list.n++}. ` : '- ');
+      continue;
+    }
+    if (name === 'table') {
+      if (!closing) { block(); table = { rows: [], outer: table, cell }; cell = null; continue; }
+      if (!table) continue;
+      const rows = table.rows.filter((r) => r.length);
+      const done = table;
+      cell = done.cell; table = done.outer;
+      if (!rows.length) continue;
+      const width = Math.max(...rows.map((r) => r.length));
+      const line = (r) => '| ' + Array.from({ length: width }, (_, i) => (r[i] || '').replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|')).join(' | ') + ' |';
+      const md = [line(rows[0]), '| ' + Array(width).fill('---').join(' | ') + ' |', ...rows.slice(1).map(line)].join('\n');
+      if (cell) cell.text += ' ' + rows.map((r) => r.join(', ')).join('; ') + ' ';
+      else { block(); out += md + '\n\n'; }
+      continue;
+    }
+    if (table && name === 'tr') { if (!closing) table.rows.push([]); cell = null; continue; }
+    if (table && (name === 'td' || name === 'th')) {
+      if (closing) { cell = null; continue; }
+      if (!table.rows.length) table.rows.push([]);
+      cell = { text: '' };
+      const row = table.rows[table.rows.length - 1];
+      row.push('');
+      const idx = row.length - 1;
+      Object.defineProperty(cell, 'text', { get: () => row[idx], set: (v) => { row[idx] = v; } });
+      continue;
+    }
+    if (name === 'a') {
+      if (!closing) { links.push({ href: attr(tag, 'href'), at: current().length }); sink('['); continue; }
+      const link = links.pop();
+      if (!link) continue;
+      const cur = current();
+      const label = cur.slice(link.at + 1).trim();
+      const head = cur.slice(0, link.at);
+      const md = !label ? '' : (!link.href || /^(#|javascript:)/i.test(link.href) || /[\n]/.test(label)) ? label : `[${label}](${link.href.replace(/\s/g, '%20')})`;
+      if (cell) cell.text = head + md; else out = head + md;
+      continue;
+    }
+    if (name === 'strong' || name === 'b') { mark('**'); continue; }
+    if (name === 'em' || name === 'i') { mark('*'); continue; }
+    if (MD_BLOCK.has(name) || name === 'tbody' || name === 'thead') { block(); continue; }
+    if (!closing && !MD_VOID.has(name) && name.includes('-')) block();
+  }
+  text(src.slice(last));
+
+  const tidy = (part) => part
+    .replace(/\*\*\s*\*\*|(?<![*\w])\*\s+\*(?![*\w])/g, '')
+    .replace(/\*\*(\s+)([^*\n]+?)\*\*/g, '$1**$2**')
+    .replace(/\*\*([^*\n]+?)(\s+)\*\*/g, '**$1**$2')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/^#{1,6}[ \t]*$/gm, '')
+    .replace(/^\*{1,2}$/gm, '');
+  return out
+    .split(/(^(`{3,})[^\n]*\n[\s\S]*?\n\2$)/m)
+    .filter((_, i) => i % 3 !== 2)
+    .map((part, i) => (i % 2 ? part : tidy(part)))
+    .join('')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 /**
  * Group llms entries into sections by first URL segment ("Blog" for /blog/*),
  * root page as "Overview", in first-encounter order with each split section
@@ -3857,6 +4043,7 @@ function extractRouteContentFromHtml(html) {
     title: titleMatch ? htmlToText(titleMatch[1]) : '',
     description: descMatch ? descMatch[2] : '',
     bodyText: region ? htmlToText(region) : '',
+    bodyMarkdown: region ? htmlToMarkdown(region) : '',
   };
 }
 
@@ -3901,6 +4088,31 @@ ${urlEntries.join('\n')}
 </urlset>
 `;
 }
+/** Fit a page's Markdown under its "## title" entry: drop a repeated title heading, push headings down two levels, make root links absolute. */
+function nestPageMarkdown(markdown, { title = '', url = '' } = {}) {
+  let origin = '';
+  try { origin = new URL(url).origin; } catch (_) { }
+  let fence = '';
+  let first = true;
+  const lines = [];
+  for (const line of String(markdown).split('\n')) {
+    const f = /^(`{3,})/.exec(line);
+    if (f && (!fence || (line.trim() === fence))) { fence = fence ? '' : f[1]; lines.push(line); continue; }
+    if (fence) { lines.push(line); continue; }
+    const h = /^(#{1,6}) (.*)$/.exec(line);
+    if (h) {
+      const repeat = first && h[1].length === 1 && title.toLowerCase().startsWith(h[2].trim().toLowerCase());
+      first = false;
+      if (repeat) continue;
+      lines.push('#'.repeat(Math.min(6, h[1].length + 2)) + ' ' + h[2]);
+      continue;
+    }
+    if (line.trim()) first = false;
+    lines.push(origin ? line.replace(/\]\(\/(?!\/)/g, `](${origin}/`) : line);
+  }
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 /** llms.txt (index) and llms-full.txt (full text) from {pathSeg, url, title, description, bodyText} entries. */
 function buildLlmsFiles(entries, { siteName = 'Site', siteDescription = '' } = {}) {
   const sections = groupLlmsSections(entries, siteName);
@@ -3928,7 +4140,8 @@ function buildLlmsFiles(entries, { siteName = 'Site', siteDescription = '' } = {
     for (const e of items) {
       llmsFull += `\n\n## ${e.title}\n`;
       llmsFull += `\nSource: ${e.url}\n`;
-      if (e.bodyText) llmsFull += `\n${e.bodyText}\n`;
+      const body = e.bodyMarkdown ? nestPageMarkdown(e.bodyMarkdown, e) : e.bodyText;
+      if (body) llmsFull += `\n${body}\n`;
     }
   }
   return { llms, llmsFull };
@@ -4484,6 +4697,8 @@ export {
   buildRobotsTxt,
   buildSitemapXml,
   buildLlmsFiles,
+  htmlToMarkdown,
+  nestPageMarkdown,
   splitCsvLine,
   setNestedKey,
   csvToKeyValue,
