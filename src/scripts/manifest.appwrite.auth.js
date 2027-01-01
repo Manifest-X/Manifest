@@ -487,6 +487,36 @@ function getAuthRealtimeAdapter() {
     return authRealtimeAdapter;
 }
 
+// Language codes Appwrite takes, compared exactly; it ignores any other
+const APPWRITE_LOCALES = new Set('af ar-ae ar-bh ar-dz ar-eg ar-iq ar-jo ar-kw ar-lb ar-ly ar-ma ar-om ar-qa ar-sa ar-sy ar-tn ar-ye as az be bg bh bn bs ca cs cy da de de-at de-ch de-li de-lu el en en-au en-bz en-ca en-gb en-ie en-jm en-nz en-tt en-us en-za eo es es-ar es-bo es-cl es-co es-cr es-do es-ec es-gt es-hn es-mx es-ni es-pa es-pe es-pr es-py es-sv es-uy es-ve et eu fa fi fo fr fr-be fr-ca fr-ch fr-lu ga gd he hi hr hu id is it it-ch ja ji ko ku lt lv mk ml ms mt nb ne nl nl-be nn no pa pl pt pt-br rm ro ro-md ru ru-md sb sk sl sq sr sv sv-fi th tn tr ts ua ur ve vi xh zh-cn zh-hk zh-sg zh-tw zu'.split(' '));
+const LOCALE_HEADER = 'X-Appwrite-Locale';
+
+// Appwrite's own spellings of Ukrainian and Yiddish
+const LOCALE_ALIASES = { uk: 'ua', yi: 'ji' };
+
+// "pt-BR" → "pt-br", "fr-SN" → "fr", "zh" → "zh-cn"; a language Appwrite lacks → null
+function toAppwriteLocale(lang) {
+    try {
+        const locale = new Intl.Locale(String(lang || '').trim().replace(/_/g, '-'));
+        const base = LOCALE_ALIASES[locale.language] || locale.language;
+        return [`${base}-${locale.region}`, base, `${base}-${locale.maximize().region}`]
+            .map(code => code.toLowerCase())
+            .find(code => APPWRITE_LOCALES.has(code)) || null;
+    } catch {
+        return null;
+    }
+}
+
+// Emails come in the page's language: <html lang>, which the localization module keeps current
+function syncLocale() {
+    const headers = appwriteClient?.headers;
+    // A language the site chose with the SDK's setLocale stays
+    if (!headers || appwriteClient.config?.locale) return;
+    const code = toAppwriteLocale(document.documentElement?.lang);
+    if (code) headers[LOCALE_HEADER] = code;
+    else delete headers[LOCALE_HEADER];
+}
+
 async function getAppwriteClient() {
     if (!window.Appwrite || !window.Appwrite.Client || !window.Appwrite.Account) {
         return null;
@@ -505,6 +535,11 @@ async function getAppwriteClient() {
         // Dev key header bypasses rate limits in development.
         if (config.devKey) {
             appwriteClient.headers['X-Appwrite-Dev-Key'] = config.devKey;
+        }
+
+        syncLocale();
+        if (document.documentElement && typeof MutationObserver === 'function') {
+            new MutationObserver(syncLocale).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
         }
 
         appwriteAccount = new window.Appwrite.Account(appwriteClient);
