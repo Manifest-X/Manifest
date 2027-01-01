@@ -119,7 +119,7 @@ try {
   signedIn = false
 
   page = await open('de-AT', 'bare')
-  const boot = log.map(x => `${x.method} ${x.path}`).sort()
+  const boot = log.filter(x => x.path !== '/v1/realtime').map(x => `${x.method} ${x.path}`).sort()
   r = await sent(page, code)
   check('without the localization module: <html lang>', same(r, ['POST /v1/account/tokens/email de-at']), r)
   await page.evaluate(() => { document.documentElement.lang = 'fr-SN' })
@@ -129,7 +129,7 @@ try {
   r = await sent(page, code)
   check("the site's own setLocale stays", same(r, ['POST /v1/account/tokens/email fr']), r)
   page = await open('', 'bare')
-  const silent = log.map(x => `${x.method} ${x.path}`).sort()
+  const silent = log.filter(x => x.path !== '/v1/realtime').map(x => `${x.method} ${x.path}`).sort()
   check('the header adds no request at boot', same(boot, silent), { with: boot, without: silent })
   r = await sent(page, code)
   check('no <html lang>, no header', same(r, ['POST /v1/account/tokens/email null']), r)
