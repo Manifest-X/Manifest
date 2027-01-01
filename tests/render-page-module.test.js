@@ -79,7 +79,7 @@ describe('manifest.render.page.mjs (Worker-safe page module)', () => {
       { siteName: 'Site' },
     )
     expect(llms).toContain('- [Docs — Site](https://d.example/guides/intro): About things')
-    expect(llmsFull).toContain('Hello World')
+    expect(llmsFull).toContain('### Hello\n\nWorld')
   })
 
   it('discovers routes and content from any reader, same as the fs walk', () => {

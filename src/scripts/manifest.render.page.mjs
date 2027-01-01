@@ -2132,6 +2132,291 @@ function htmlToText(html) {
     .trim();
 }
 
+const MD_ENTITIES = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", mdash: '—', ndash: '–', hellip: '…', copy: '©', reg: '®', trade: '™', rarr: '→', larr: '←', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', times: '×', middot: '·', bull: '•', euro: '€', pound: '£' };
+const decodeEntities = (s) => String(s).replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m, e) => {
+  if (e[0] !== '#') return Object.hasOwn(MD_ENTITIES, e.toLowerCase()) ? MD_ENTITIES[e.toLowerCase()] : m;
+  const code = /^#x/i.test(e) ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+  return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+});
+const MD_VOID = new Set(['br', 'hr', 'img', 'input', 'meta', 'link', 'source', 'wbr', 'col', 'area', 'embed', 'track']);
+const MD_SKIP = new Set(['button', 'nav', 'select', 'datalist', 'noscript', 'iframe', 'video', 'audio', 'canvas']);
+const MD_BLOCK = new Set(['p', 'div', 'section', 'article', 'main', 'aside', 'header', 'footer', 'figure', 'figcaption', 'blockquote', 'details', 'summary', 'dl', 'dt', 'dd', 'form', 'fieldset', 'label', 'address', 'tbody', 'thead', 'tfoot']);
+const MD_ATTRS = `(?:"[^"]*"|'[^']*'|[^>"'])*`;
+const mdTrimEnd = (s, chars) => {
+  let i = s.length;
+  while (i && chars.includes(s[i - 1])) i--;
+  return i === s.length ? s : s.slice(0, i);
+};
+
+/** Remove every <name>…</name> element, nested ones included. */
+function stripElements(html, name) {
+  const rx = new RegExp(`<(/?)${name}\\b${MD_ATTRS}>`, 'gi');
+  let out = '';
+  let from = 0;
+  let depth = 0;
+  let m;
+  while ((m = rx.exec(html))) {
+    if (!m[1]) { if (!depth++) out += html.slice(from, m.index) + ' '; } else if (depth && !--depth) from = rx.lastIndex;
+  }
+  return depth ? out : out + html.slice(from);
+}
+
+/** Map lines outside fenced code; fn returns the line, or null to drop it. Blank runs outside fences collapse. */
+function mapMarkdownLines(markdown, fn) {
+  const out = [];
+  let fence = '';
+  let blank = true;
+  for (const line of String(markdown).split('\n')) {
+    if (fence) { out.push(line); if (line.trim() === fence) fence = ''; continue; }
+    const f = /^[ \t]*(?:(?:-|\d+\.) +)?(`{3,})[^`]*$/.exec(line);
+    if (f) { fence = f[1]; out.push(line); blank = false; continue; }
+    const next = fn(line);
+    if (next == null) continue;
+    if (!next.trim()) { if (!blank) out.push(''); blank = true; continue; }
+    out.push(next);
+    blank = false;
+  }
+  while (out.length && !out[out.length - 1]) out.pop();
+  return out.join('\n');
+}
+
+/** Rendered HTML to Markdown: headings, fenced code, lists, tables, links, inline code and emphasis. */
+function htmlToMarkdown(html) {
+  const src = stripElements(String(html || ''), 'template')
+    .replace(/<(script|style|svg)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ');
+  const attr = (tag, name) => {
+    const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag);
+    return m ? decodeEntities(m[1] ?? m[2] ?? m[3] ?? '') : null;
+  };
+  const plain = (s) => decodeEntities(String(s).replace(/<[^>]+>/g, ''));
+  // End of the element opened just before `from` (same-tag nesting counted).
+  const closeOf = (name, from) => {
+    const rx = new RegExp(`<(/?)${name}\\b${MD_ATTRS}>`, 'gi');
+    rx.lastIndex = from;
+    let depth = 1;
+    let m;
+    while ((m = rx.exec(src))) {
+      if (m[1]) { if (--depth === 0) return { inner: m.index, end: rx.lastIndex }; } else if (!m[0].endsWith('/>')) depth++;
+    }
+    return { inner: src.length, end: src.length };
+  };
+
+  // Finished top-level blocks move to `done` so tail checks stay on a short string.
+  const done = [];
+  let out = '';
+  const lists = [];
+  const frames = [];
+  let table = null;
+  const top = () => frames[frames.length - 1];
+  const cur = () => (frames.length ? top().text : out);
+  const sink = (s) => { if (frames.length) top().text += s; else out += s; };
+  const pad = (depth = lists.length) => lists.slice(0, depth).map((l) => ' '.repeat(l.width)).join('');
+  const atMarker = () => /\n[ \t]*(?:-|\d+\.) $/.test('\n' + out.slice(-32));
+  const lineStart = () => !frames.length && (/\n[ \t]*$/.test('\n' + out.slice(-32)) || atMarker());
+  // Append inline Markdown, keeping one space either side where the source had one.
+  const put = (s, before, after) => {
+    const c = cur();
+    sink((before && c && !/\s$/.test(c) ? ' ' : '') + s + (after ? ' ' : ''));
+  };
+  const block = () => {
+    if (frames.length) {
+      const f = top();
+      if (f.text && !/\s$/.test(f.text)) f.text += f.kind === 'cell' ? ' ' : '\n';
+      return;
+    }
+    if (lists.length) {
+      if (atMarker()) return;
+      out = mdTrimEnd(out, ' \t\n') + '\n\n' + pad();
+      return;
+    }
+    out = mdTrimEnd(out, ' \t\n');
+    if (!out) return;
+    out += '\n\n';
+    if (out.length > 4096) { done.push(out); out = ''; }
+  };
+  const text = (raw) => {
+    let t = decodeEntities(raw).replace(/\s+/g, ' ');
+    const c = cur();
+    if (!c || /\s$/.test(c)) t = t.replace(/^ /, '');
+    if (!t) return;
+    if (lineStart()) t = /^\d+\. /.test(t) ? t.replace('.', '\\.') : /^(?:`{3,}|#{1,6}(?: |$)|[-+*] )/.test(t) ? '\\' + t : t;
+    sink(t);
+  };
+  // Close open frames down to `depth`: a cell joins its row, anything else its parent.
+  const closeTo = (depth) => {
+    while (frames.length > depth) {
+      const f = frames.pop();
+      if (f.kind === 'cell' && table && table.rows.length) table.rows[table.rows.length - 1].push(f.text);
+      else sink(f.text);
+    }
+  };
+  const closeInline = (kind) => {
+    if (!frames.length || top().kind !== kind) return null;
+    const f = frames.pop();
+    const core = f.text.trim();
+    return { f, core, before: /^\s/.test(f.text), after: /\s$/.test(f.text) };
+  };
+
+  const rx = new RegExp(`<(/?)([a-z][a-z0-9-]*)\\b(${MD_ATTRS})>`, 'gi');
+  let last = 0;
+  let m;
+  while ((m = rx.exec(src))) {
+    text(src.slice(last, m.index));
+    last = rx.lastIndex;
+    const closing = !!m[1];
+    const name = m[2].toLowerCase();
+    const tag = m[0];
+
+    if (!closing && MD_SKIP.has(name)) { last = rx.lastIndex = closeOf(name, rx.lastIndex).end; continue; }
+    if (!closing && name === 'pre') {
+      if (/\sx-code-group\b/i.test(tag)) {
+        block();
+        const head = /^\s*<header\b[\s\S]*?<\/header\s*>/i.exec(src.slice(rx.lastIndex, rx.lastIndex + 20000));
+        if (head) last = rx.lastIndex = rx.lastIndex + head[0].length;
+        continue;
+      }
+      const { inner, end } = closeOf('pre', rx.lastIndex);
+      const body = src.slice(rx.lastIndex, inner).replace(/<header\b[\s\S]*?<\/header\s*>/gi, '');
+      const codeTag = /<code\b[^>]*>/i.exec(body);
+      let lang = attr(tag, 'x-code') || ((codeTag && /\blanguage-([\w+-]+)/.exec(codeTag[0])) || [])[1] || '';
+      if (!/^[\w+-]+$/.test(lang)) lang = '';
+      const codeEnd = codeTag ? body.lastIndexOf('</code') : -1;
+      const raw = codeEnd > -1 ? body.slice(codeTag.index + codeTag[0].length, codeEnd) : body.replace(/<button\b[\s\S]*?<\/button\s*>/gi, '');
+      const code = plain(raw.replace(/<br\s*\/?>/gi, '\n')).replace(/^\n+|\s+$/g, '');
+      last = rx.lastIndex = end;
+      if (frames.length) { put('`' + code.replace(/\s+/g, ' ').replace(/`/g, "'") + '`', true, true); continue; }
+      let run = 0;
+      for (const r of code.match(/`+/g) || []) if (r.length > run) run = r.length;
+      const fence = '`'.repeat(Math.max(3, run + 1));
+      const label = attr(tag, 'name');
+      const lines = [];
+      if (label) lines.push(/[<>*_`]/.test(label) ? `\`${label.replace(/`/g, '')}\`` : `**${label}**`, '');
+      lines.push(fence + lang, ...code.split('\n'), fence);
+      block();
+      const indent = lists.length ? pad() : '';
+      out += lines.map((l, i) => (i && l ? indent + l : l)).join('\n');
+      if (lists.length) out += '\n\n' + indent; else block();
+      continue;
+    }
+    if (!closing && name === 'code') {
+      const { inner, end } = closeOf('code', rx.lastIndex);
+      const code = plain(src.slice(rx.lastIndex, inner)).replace(/\s+/g, ' ').trim();
+      if (code) sink(code.includes('`') ? `\`\` ${code} \`\`` : `\`${code}\``);
+      last = rx.lastIndex = end;
+      continue;
+    }
+
+    if (/^h[1-6]$/.test(name)) {
+      if (!closing) {
+        block();
+        if (frames.length || lists.length) frames.push({ kind: 'h', text: '' });
+        else { out += '#'.repeat(Number(name[1])) + ' '; frames.push({ kind: 'H', text: '' }); }
+        continue;
+      }
+      let depth = frames.length;
+      while (depth && !/^[hH]$/.test(frames[depth - 1].kind)) depth--;
+      if (!depth) continue;
+      closeTo(depth);
+      const f = frames.pop();
+      const title = f.text.replace(/\s+/g, ' ').trim();
+      if (f.kind === 'H') { out += title + '\n\n'; continue; }
+      if (title) sink(`**${title}**`);
+      block();
+      continue;
+    }
+    if (name === 'br') {
+      if (frames.length) { if (top().text && !/\s$/.test(top().text)) top().text += ' '; } else out = mdTrimEnd(out, ' \t') + '\n' + (lists.length ? pad() : '');
+      continue;
+    }
+    if (name === 'hr') { if (!frames.length && !lists.length) { block(); out += '---\n\n'; } continue; }
+    if (name === 'img') {
+      const alt = attr(tag, 'alt');
+      const url = attr(tag, 'src');
+      if (alt && url && !/^data:/i.test(url)) sink(`![${alt.replace(/[[\]]/g, '')}](${url.replace(/\s/g, '%20')})`);
+      continue;
+    }
+    if (name === 'ul' || name === 'ol') {
+      if (frames.length) { block(); continue; }
+      if (closing) { lists.pop(); out = mdTrimEnd(out, ' \t\n'); if (out) out += lists.length ? '\n' + pad() : '\n\n'; continue; }
+      if (!lists.length) block();
+      const start = Number(attr(tag, 'start'));
+      lists.push({ ordered: name === 'ol', n: attr(tag, 'start') !== null && Number.isFinite(start) ? start : 1, items: 0, width: name === 'ol' ? 3 : 2 });
+      continue;
+    }
+    if (name === 'li') {
+      if (frames.length) { block(); continue; }
+      if (closing || !lists.length) continue;
+      const list = lists[lists.length - 1];
+      const first = !list.items++ && lists.length === 1;
+      out = mdTrimEnd(out, ' \t\n');
+      if (out) out += first ? '\n\n' : '\n';
+      if (lists.length === 1 && out.length > 4096) { done.push(out); out = ''; }
+      const marker = list.ordered ? `${list.n++}. ` : '- ';
+      out += pad(lists.length - 1) + marker;
+      list.width = marker.length;
+      continue;
+    }
+    if (name === 'table') {
+      if (!closing) { block(); table = { rows: [], outer: table, depth: frames.length }; continue; }
+      if (!table) continue;
+      closeTo(table.depth);
+      const rows = table.rows.filter((r) => r.length);
+      table = table.outer;
+      if (!rows.length) continue;
+      const clean = (c) => (c || '').replace(/\s+/g, ' ').trim();
+      if (frames.length) { put(rows.map((r) => r.map(clean).join(', ')).join('; '), true, true); continue; }
+      const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
+      const line = (r) => '| ' + Array.from({ length: width }, (_, i) => clean(r[i]).replace(/\|/g, '\\|')).join(' | ') + ' |';
+      block();
+      out += [line(rows[0]), '| ' + Array(width).fill('---').join(' | ') + ' |', ...rows.slice(1).map(line)].join('\n' + (lists.length ? pad() : ''));
+      block();
+      continue;
+    }
+    if (table && name === 'tr') { closeTo(table.depth); if (!closing) table.rows.push([]); continue; }
+    if (table && (name === 'td' || name === 'th')) {
+      closeTo(table.depth);
+      if (closing) continue;
+      if (!table.rows.length) table.rows.push([]);
+      frames.push({ kind: 'cell', text: '' });
+      continue;
+    }
+    if (name === 'a') {
+      if (!closing) { frames.push({ kind: 'a', text: '', href: attr(tag, 'href') || '' }); continue; }
+      const c = closeInline('a');
+      if (!c || !c.core) continue;
+      const href = c.f.href.replace(/\s/g, '%20');
+      if (/^#/.test(href) && /^[#¶§🔗]$/u.test(c.core)) continue;
+      if (!href || /^(#|javascript:)/i.test(href)) { put(c.core, c.before, c.after); continue; }
+      const [head, ...rest] = c.core.split('\n');
+      const gap = '\n' + (lists.length && !frames.length ? pad() : '');
+      put(`[${head.trim()}](${href})` + rest.map((l) => gap + l).join(''), c.before, c.after);
+      if (rest.length) block();
+      continue;
+    }
+    if (name === 'strong' || name === 'b' || name === 'em' || name === 'i') {
+      const kind = name === 'strong' || name === 'b' ? '**' : '*';
+      if (!closing) { frames.push({ kind, text: '' }); continue; }
+      const c = closeInline(kind);
+      if (!c) continue;
+      if (!c.core) { if (c.before || c.after) put('', true, false); continue; }
+      put(c.core.includes('\n') || c.core.includes('*') ? c.core : kind + c.core + kind, c.before || /\*$/.test(cur()), c.after);
+      continue;
+    }
+    if (name === 'option') { const c = cur(); if (c && !/\s$/.test(c)) sink(' '); continue; }
+    if (MD_BLOCK.has(name)) { block(); continue; }
+    if (!closing && !MD_VOID.has(name) && name.includes('-')) block();
+  }
+  text(src.slice(last));
+  table = null;
+  closeTo(0);
+
+  return mapMarkdownLines(done.join('') + out, (line) => {
+    const t = mdTrimEnd(line, ' \t');
+    return /^#{1,6}$/.test(t) ? null : t;
+  });
+}
+
 /**
  * Group llms entries into sections by first URL segment ("Blog" for /blog/*),
  * root page as "Overview", in first-encounter order with each split section
@@ -3756,7 +4041,8 @@ function finalizeRouteHtml(rawHtml, ctx) {
 }
 
 /** Title, description and article text of a rendered page (.prose, then <article>, then <main>/<body> minus chrome). */
-function extractRouteContentFromHtml(html) {
+function extractRouteContentFromHtml(source) {
+  const html = stripElements(String(source || ''), 'template');
   const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const descMatch = html.match(/<meta\s+name=["']description["']\s+content=(["'])([\s\S]*?)\1/i);
 
@@ -3857,6 +4143,7 @@ function extractRouteContentFromHtml(html) {
     title: titleMatch ? htmlToText(titleMatch[1]) : '',
     description: descMatch ? descMatch[2] : '',
     bodyText: region ? htmlToText(region) : '',
+    bodyMarkdown: region ? htmlToMarkdown(region) : '',
   };
 }
 
@@ -3901,6 +4188,25 @@ ${urlEntries.join('\n')}
 </urlset>
 `;
 }
+/** Fit a page's Markdown under its "## title" entry: drop a repeated title heading, push headings down two levels, make root links absolute. */
+function nestPageMarkdown(markdown, { title = '', url = '' } = {}) {
+  let origin = '';
+  try { origin = new URL(url).origin; } catch (_) { }
+  const pageTitle = title.trim().toLowerCase();
+  let first = true;
+  return mapMarkdownLines(markdown, (line) => {
+    const h = /^(#{1,6}) (.*)$/.exec(line);
+    if (h) {
+      const text = h[2].trim().toLowerCase();
+      const repeat = first && h[1].length === 1 && (pageTitle === text || pageTitle.startsWith(text + ' '));
+      first = false;
+      return repeat ? null : '#'.repeat(Math.min(6, h[1].length + 2)) + ' ' + h[2];
+    }
+    if (line.trim()) first = false;
+    return origin ? line.replace(/\]\(\/(?!\/)/g, `](${origin}/`) : line;
+  });
+}
+
 /** llms.txt (index) and llms-full.txt (full text) from {pathSeg, url, title, description, bodyText} entries. */
 function buildLlmsFiles(entries, { siteName = 'Site', siteDescription = '' } = {}) {
   const sections = groupLlmsSections(entries, siteName);
@@ -3928,7 +4234,8 @@ function buildLlmsFiles(entries, { siteName = 'Site', siteDescription = '' } = {
     for (const e of items) {
       llmsFull += `\n\n## ${e.title}\n`;
       llmsFull += `\nSource: ${e.url}\n`;
-      if (e.bodyText) llmsFull += `\n${e.bodyText}\n`;
+      const body = e.bodyMarkdown ? nestPageMarkdown(e.bodyMarkdown, e) : e.bodyText;
+      if (body) llmsFull += `\n${body}\n`;
     }
   }
   return { llms, llmsFull };
@@ -4484,6 +4791,8 @@ export {
   buildRobotsTxt,
   buildSitemapXml,
   buildLlmsFiles,
+  htmlToMarkdown,
+  nestPageMarkdown,
   splitCsvLine,
   setNestedKey,
   csvToKeyValue,

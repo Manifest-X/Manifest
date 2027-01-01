@@ -1,53 +1,80 @@
 # Manifest
 
-Manifest is a frontend framework extending HTML for rapid, feature-rich website and web app development, consisting of:
+Manifest is an open-source framework for building websites and apps in plain HTML. Add one script and one stylesheet, and HTML gains routing, reusable components, reactive data, localization, a theme and utility classes, and 20+ pre-styled elements. There is no bundler and no required build step.
 
-- A collection of plugins built on Alpine JS
-- A CSS library, compatible with Tailwind CSS
-
-**With Manifest:**
-- Build steps optional
-- Use only what you need
-- Stack with other frameworks & libraries
+- Website and docs: [manifestx.dev](https://manifestx.dev)
+- npm package: [`mnfst`](https://www.npmjs.com/package/mnfst)
+- License: MIT
 
 <br>
 
 ## 💾 Setup
 
-Get [CDN links](https://manifestx.dev/getting-started/setup) for existing projects or try the [starter project](https://manifestx.dev/getting-started/starter-project) for new ones.
+Add two lines to the `<head>` of any HTML page:
+
+```html
+<script src="https://cdn.jsdelivr.net/npm/mnfst@latest/lib/manifest.min.js" data-tailwind></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/mnfst@latest/lib/manifest.min.css">
+```
+
+Or start a new project from the starter template. The command takes an exact version in place of `<version>`, so the same code runs every time; `npm view mnfst-starter version` prints the current one.
+
+```sh
+npx mnfst-starter@<version> my-site
+```
+
+See [Setup](https://manifestx.dev/docs/framework/getting-started/setup) and the [Starter Project](https://manifestx.dev/docs/framework/getting-started/starter-project) for details.
 
 <br>
 
-## ✅ Features
+## ✅ What's included
 
-**Alpine Plugins:**
-- Color Themes
-- Components
-- Data Sources (local, API & Appwrite)
-- Authentication & Teams (Appwrite)
-- Localization
-- SPA Routing
-- Payments
-- Chat
-- Charts
-- Presence & Status
-- Virtual Scrolling
-- Datepicker, Colorpicker & Combobox
-- Markdown, Code & Icons
-- Native App Support (Capacitor)
+Manifest is modular. Load everything, or only the modules a project uses. It's built on [Alpine.js](https://alpinejs.dev) and is compatible with Tailwind CSS utility classes.
 
-**UX/UI:**
-- Global Theme
-- Utility Classes
-- 20+ Elements
+**Core modules**
+- [Components](https://manifestx.dev/docs/framework/core-modules/components): reusable HTML files used as custom elements, such as `<x-header>`
+- [Router](https://manifestx.dev/docs/framework/core-modules/router): single-page routing with the `x-route` attribute
+- [Local Data](https://manifestx.dev/docs/framework/core-modules/local-data): reactive content from CSV, JSON, YAML, and APIs
+- [Localization](https://manifestx.dev/docs/framework/core-modules/localization): translations and multilingual content
+- [Markdown](https://manifestx.dev/docs/framework/core-modules/markdown), [Rich Text](https://manifestx.dev/docs/framework/core-modules/rich-text), and [Visual Editing](https://manifestx.dev/docs/framework/core-modules/edit)
+- [Form Submissions](https://manifestx.dev/docs/framework/core-modules/submissions), [Payments](https://manifestx.dev/docs/framework/core-modules/payments), and [Chat](https://manifestx.dev/docs/framework/core-modules/chat)
+- [Virtual Lists](https://manifestx.dev/docs/framework/core-modules/virtual), [Computed Values](https://manifestx.dev/docs/framework/core-modules/computed), and [Devices](https://manifestx.dev/docs/framework/core-modules/device)
 
-**...and more**
+**Cloud modules** (optional, using [Appwrite](https://manifestx.dev/docs/framework/appwrite-modules))
+- Sign-in, users, and teams
+- Databases with realtime updates
+- File storage and presence
+
+**Styles and elements**
+- [Theme](https://manifestx.dev/docs/framework/styles/theme) variables, [colour modes](https://manifestx.dev/docs/framework/styles/color-modes), [utility classes](https://manifestx.dev/docs/framework/styles/utilities), and a CSS reset
+- 20+ [elements](https://manifestx.dev/docs/framework/elements), including buttons, forms, dialogs, dropdowns, charts, date pickers, and comboboxes
+
+**Publishing**
+- [Websites](https://manifestx.dev/docs/framework/publishing/websites) prerendered for [search engines and AI assistants](https://manifestx.dev/docs/framework/publishing/seo-aeo), [web apps](https://manifestx.dev/docs/framework/publishing/web-apps), and [native apps](https://manifestx.dev/docs/framework/publishing/native-apps)
+
+<br>
+
+## 📦 Packages
+
+| Package | What it does |
+|---|---|
+| [`mnfst`](https://www.npmjs.com/package/mnfst) | The framework: scripts and stylesheets |
+| [`mnfst-starter`](https://www.npmjs.com/package/mnfst-starter) | Creates a new project from the starter template |
+| [`mnfst-run`](https://www.npmjs.com/package/mnfst-run) | Local preview server |
+| [`mnfst-render`](https://www.npmjs.com/package/mnfst-render) | Prerenders a project to static HTML |
+| [`mnfst-test`](https://www.npmjs.com/package/mnfst-test) | Project checks and testing tools |
+| [`mnfst-types`](https://www.npmjs.com/package/mnfst-types) | TypeScript types generated from a project |
+| [`mnfst-export`](https://www.npmjs.com/package/mnfst-export) | Batch exports to PDF, images, CSV, JSON, and RSS |
+| [`mnfst-publish`](https://www.npmjs.com/package/mnfst-publish) | Publishes a project to Manifest hosting |
+| [`mnfst-docs`](https://www.npmjs.com/package/mnfst-docs) | Documentation site template |
 
 <br>
 
 ## 📚 Documentation
 
-For full documentation visit [manifestx.dev](https://manifestx.dev) — every article is searchable with ⌘K.
+Full documentation is at [manifestx.dev/docs](https://manifestx.dev/docs). For AI assistants, the whole site is available as Markdown at [manifestx.dev/llms-full.txt](https://manifestx.dev/llms-full.txt), with an index at [manifestx.dev/llms.txt](https://manifestx.dev/llms.txt).
+
+To build and publish with an AI assistant instead of writing code, see the [Manifest plugin](https://manifestx.dev/docs/platform/introduction) for Claude, ChatGPT/Codex, and Grok Build.
 
 <br>
 

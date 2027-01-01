@@ -124,18 +124,26 @@
         "vitest": "^4.1.2"
     },
     "keywords": [
-        "frontend",
+        "manifest",
+        "mnfst",
+        "html",
         "framework",
-        "css",
-        "javascript",
-        "ui",
+        "frontend",
+        "alpinejs",
+        "tailwindcss",
         "components",
-        "responsive",
-        "modern"
+        "router",
+        "spa",
+        "no-build",
+        "css",
+        "ui",
+        "localization",
+        "i18n",
+        "appwrite"
     ],
     "author": "Andrew Matlock",
     "license": "MIT",
-    "description": "A modern, lightweight frontend framework with built-in components and utilities",
+    "description": "Manifest: an HTML-first framework for websites and apps, with routing, components, reactive data, localization, and styles built in, and no build step",
     "homepage": "https://manifestx.dev",
     "repository": {
         "type": "git",
