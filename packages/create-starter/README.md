@@ -22,9 +22,10 @@ Add `--name "My Site"` to set a project name that differs from the folder name. 
 
 ## What you get
 
-An `index.html`, a `manifest.json`, a `manifest.theme.css`, and example components, data, and assets. Preview it with `mnfst-run`, versioned the same way:
+An `index.html`, a `manifest.json`, a `manifest.theme.css`, and example components, data, and assets. Preview it from inside the project folder with `mnfst-run`, versioned the same way:
 
 ```sh
+cd my-site
 npx mnfst-run@<version>
 ```
 

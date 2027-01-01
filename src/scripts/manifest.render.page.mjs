@@ -2132,7 +2132,7 @@ function htmlToText(html) {
     .trim();
 }
 
-const MD_ENTITIES = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", mdash: '—', ndash: '–', hellip: '…', copy: '©', rarr: '→', larr: '←' };
+const MD_ENTITIES = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", mdash: '—', ndash: '–', hellip: '…', copy: '©', reg: '®', trade: '™', rarr: '→', larr: '←', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', times: '×', middot: '·', bull: '•', euro: '€', pound: '£' };
 const decodeEntities = (s) => String(s).replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m, e) => {
   if (e[0] !== '#') return Object.hasOwn(MD_ENTITIES, e.toLowerCase()) ? MD_ENTITIES[e.toLowerCase()] : m;
   const code = /^#x/i.test(e) ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
@@ -2140,7 +2140,32 @@ const decodeEntities = (s) => String(s).replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m,
 });
 const MD_VOID = new Set(['br', 'hr', 'img', 'input', 'meta', 'link', 'source', 'wbr', 'col', 'area', 'embed', 'track']);
 const MD_SKIP = new Set(['button', 'nav', 'select', 'noscript', 'iframe', 'video', 'audio', 'canvas']);
-const MD_BLOCK = new Set(['p', 'div', 'section', 'article', 'main', 'aside', 'header', 'footer', 'figure', 'figcaption', 'blockquote', 'details', 'summary', 'dl', 'dt', 'dd', 'form', 'fieldset', 'label', 'address']);
+const MD_BLOCK = new Set(['p', 'div', 'section', 'article', 'main', 'aside', 'header', 'footer', 'figure', 'figcaption', 'blockquote', 'details', 'summary', 'dl', 'dt', 'dd', 'form', 'fieldset', 'label', 'address', 'tbody', 'thead', 'tfoot']);
+const MD_ATTRS = `(?:"[^"]*"|'[^']*'|[^>"'])*`;
+const mdTrimEnd = (s, chars) => {
+  let i = s.length;
+  while (i && chars.includes(s[i - 1])) i--;
+  return i === s.length ? s : s.slice(0, i);
+};
+
+/** Map lines outside fenced code; fn returns the line, or null to drop it. Blank runs outside fences collapse. */
+function mapMarkdownLines(markdown, fn) {
+  const out = [];
+  let fence = '';
+  let blank = true;
+  for (const line of String(markdown).split('\n')) {
+    if (fence) { out.push(line); if (line.trim() === fence) fence = ''; continue; }
+    const f = /^[ \t]*(?:(?:-|\d+\.) +)?(`{3,})[^`]*$/.exec(line);
+    if (f) { fence = f[1]; out.push(line); blank = false; continue; }
+    const next = fn(line);
+    if (next == null) continue;
+    if (!next.trim()) { if (!blank) out.push(''); blank = true; continue; }
+    out.push(next);
+    blank = false;
+  }
+  while (out.length && !out[out.length - 1]) out.pop();
+  return out.join('\n');
+}
 
 /** Rendered HTML to Markdown: headings, fenced code, lists, tables, links, inline code and emphasis. */
 function htmlToMarkdown(html) {
@@ -2149,46 +2174,78 @@ function htmlToMarkdown(html) {
     .replace(/<!--[\s\S]*?-->/g, ' ');
   const attr = (tag, name) => {
     const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag);
-    return m ? decodeEntities(m[1] ?? m[2] ?? m[3] ?? '') : '';
+    return m ? decodeEntities(m[1] ?? m[2] ?? m[3] ?? '') : null;
   };
   const plain = (s) => decodeEntities(String(s).replace(/<[^>]+>/g, ''));
-  // End index of the element opened just before `from` (same-tag nesting counted).
+  // End of the element opened just before `from` (same-tag nesting counted).
   const closeOf = (name, from) => {
-    const rx = new RegExp(`<(/?)${name}\\b[^>]*>`, 'gi');
+    const rx = new RegExp(`<(/?)${name}\\b${MD_ATTRS}>`, 'gi');
     rx.lastIndex = from;
     let depth = 1;
     let m;
     while ((m = rx.exec(src))) {
-      if (m[1]) { if (--depth === 0) return { inner: m.index, end: rx.lastIndex }; } else if (!/\/>$/.test(m[0])) depth++;
+      if (m[1]) { if (--depth === 0) return { inner: m.index, end: rx.lastIndex }; } else if (!m[0].endsWith('/>')) depth++;
     }
     return { inner: src.length, end: src.length };
   };
 
+  // Finished top-level blocks move to `done` so tail checks stay on a short string.
+  const done = [];
   let out = '';
   const lists = [];
-  const links = [];
+  const frames = [];
   let table = null;
-  let cell = null;
-  const sink = (s) => { if (cell) cell.text += s; else out += s; };
-  const current = () => (cell ? cell.text : out);
-  const indent = () => '  '.repeat(Math.max(0, lists.length - 1));
+  const top = () => frames[frames.length - 1];
+  const cur = () => (frames.length ? top().text : out);
+  const sink = (s) => { if (frames.length) top().text += s; else out += s; };
+  const pad = (depth = lists.length) => lists.slice(0, depth).map((l) => (l.ordered ? '   ' : '  ')).join('');
+  const atMarker = () => /\n[ \t]*(?:-|\d+\.) $/.test('\n' + out.slice(-32));
+  const lineStart = () => !frames.length && (/\n[ \t]*$/.test('\n' + out.slice(-32)) || atMarker());
+  // Append inline Markdown, keeping one space either side where the source had one.
+  const put = (s, before, after) => {
+    const c = cur();
+    sink((before && c && !/\s$/.test(c) ? ' ' : '') + s + (after ? ' ' : ''));
+  };
   const block = () => {
-    if (cell) { if (cell.text && !/\s$/.test(cell.text)) cell.text += ' '; return; }
-    out = out.replace(/[ \t]+$/, '');
+    if (frames.length) {
+      const f = top();
+      if (f.text && !/\s$/.test(f.text)) f.text += f.kind === 'cell' ? ' ' : '\n';
+      return;
+    }
+    if (lists.length) {
+      if (atMarker()) return;
+      out = mdTrimEnd(out, ' \t\n') + '\n\n' + pad();
+      return;
+    }
+    out = mdTrimEnd(out, ' \t\n');
     if (!out) return;
-    if (lists.length) { if (!/\n[ \t]*(?:[-*]|\d+\.) $/.test(out) && !out.endsWith('\n')) out += '\n' + indent() + '  '; return; }
-    out = out.replace(/\n*$/, '\n\n');
+    out += '\n\n';
+    if (out.length > 4096) { done.push(out); out = ''; }
   };
   const text = (raw) => {
     let t = decodeEntities(raw).replace(/\s+/g, ' ');
+    const c = cur();
+    if (!c || /\s$/.test(c)) t = t.replace(/^ /, '');
     if (!t) return;
-    const cur = current();
-    if (!cur || /[\s]$/.test(cur)) t = t.replace(/^ /, '');
-    if (t) sink(t);
+    if (lineStart() && /^(?:`{3,}|#{1,6} |(?:[-+*]|\d+\.) )/.test(t)) t = '\\' + t;
+    sink(t);
   };
-  const mark = (m) => sink(m);
+  // Close open frames down to `depth`: a cell joins its row, anything else its parent.
+  const closeTo = (depth) => {
+    while (frames.length > depth) {
+      const f = frames.pop();
+      if (f.kind === 'cell' && table && table.rows.length) table.rows[table.rows.length - 1].push(f.text);
+      else sink(f.text);
+    }
+  };
+  const closeInline = (kind) => {
+    if (!frames.length || top().kind !== kind) return null;
+    const f = frames.pop();
+    const core = f.text.trim();
+    return { f, core, before: /^\s/.test(f.text), after: /\s$/.test(f.text) };
+  };
 
-  const rx = /<(\/?)([a-z][a-z0-9-]*)\b([^>]*)>/gi;
+  const rx = new RegExp(`<(/?)([a-z][a-z0-9-]*)\\b(${MD_ATTRS})>`, 'gi');
   let last = 0;
   let m;
   while ((m = rx.exec(src))) {
@@ -2202,7 +2259,7 @@ function htmlToMarkdown(html) {
     if (!closing && name === 'pre') {
       if (/\sx-code-group\b/i.test(tag)) {
         block();
-        const head = /^\s*<header\b[\s\S]*?<\/header\s*>/i.exec(src.slice(rx.lastIndex));
+        const head = /^\s*<header\b[\s\S]*?<\/header\s*>/i.exec(src.slice(rx.lastIndex, rx.lastIndex + 20000));
         if (head) last = rx.lastIndex = rx.lastIndex + head[0].length;
         continue;
       }
@@ -2214,108 +2271,134 @@ function htmlToMarkdown(html) {
       const codeEnd = codeTag ? body.lastIndexOf('</code') : -1;
       const raw = codeEnd > -1 ? body.slice(codeTag.index + codeTag[0].length, codeEnd) : body.replace(/<button\b[\s\S]*?<\/button\s*>/gi, '');
       const code = plain(raw.replace(/<br\s*\/?>/gi, '\n')).replace(/^\n+|\s+$/g, '');
-      const fence = '`'.repeat(Math.max(3, ...(code.match(/`+/g) || []).map((r) => r.length + 1)));
-      if (cell) cell.text += ' `' + code.replace(/\s+/g, ' ') + '` ';
-      else { const held = lists.splice(0); block(); lists.push(...held); const label = attr(tag, 'name'); out += `${label ? (/[<>*_`]/.test(label) ? `\`${label.replace(/`/g, '')}\`` : `**${label}**`) + '\n\n' : ''}${fence}${lang}\n${code}\n${fence}\n\n`; }
       last = rx.lastIndex = end;
+      if (frames.length) { put('`' + code.replace(/\s+/g, ' ').replace(/`/g, "'") + '`', true, true); continue; }
+      let run = 0;
+      for (const r of code.match(/`+/g) || []) if (r.length > run) run = r.length;
+      const fence = '`'.repeat(Math.max(3, run + 1));
+      const label = attr(tag, 'name');
+      const lines = [];
+      if (label) lines.push(/[<>*_`]/.test(label) ? `\`${label.replace(/`/g, '')}\`` : `**${label}**`, '');
+      lines.push(fence + lang, ...code.split('\n'), fence);
+      block();
+      const indent = lists.length ? pad() : '';
+      out += lines.map((l, i) => (i && l ? indent + l : l)).join('\n');
+      if (lists.length) out += '\n\n' + indent; else block();
       continue;
     }
     if (!closing && name === 'code') {
       const { inner, end } = closeOf('code', rx.lastIndex);
       const code = plain(src.slice(rx.lastIndex, inner)).replace(/\s+/g, ' ').trim();
-      if (code) {
-        const tick = code.includes('`') ? '``' : '`';
-        const cur = current();
-        sink((cur && !/[\s([]$/.test(cur) && /\s$/.test(src.slice(0, m.index).slice(-1)) ? ' ' : '') + (tick === '``' ? `${tick} ${code} ${tick}` : `${tick}${code}${tick}`));
-      }
+      if (code) sink(code.includes('`') ? `\`\` ${code} \`\`` : `\`${code}\``);
       last = rx.lastIndex = end;
       continue;
     }
 
     if (/^h[1-6]$/.test(name)) {
-      if (cell) { block(); continue; }
-      if (closing) { out = out.replace(/[ \t]+$/, '') + '\n\n'; continue; }
-      const held = lists.splice(0); block(); lists.push(...held);
-      out += '#'.repeat(Number(name[1])) + ' ';
+      if (!closing) {
+        block();
+        if (frames.length || lists.length) frames.push({ kind: 'h', text: '' });
+        else { out += '#'.repeat(Number(name[1])) + ' '; frames.push({ kind: 'H', text: '' }); }
+        continue;
+      }
+      let depth = frames.length;
+      while (depth && !/^[hH]$/.test(frames[depth - 1].kind)) depth--;
+      if (!depth) continue;
+      closeTo(depth);
+      const f = frames.pop();
+      const title = f.text.replace(/\s+/g, ' ').trim();
+      if (f.kind === 'H') { out += title + '\n\n'; continue; }
+      if (title) sink(`**${title}**`);
+      block();
       continue;
     }
-    if (name === 'br') { if (cell) sink(' '); else out = out.replace(/[ \t]+$/, '') + '\n' + (lists.length ? indent() + '  ' : ''); continue; }
-    if (name === 'hr') { if (!cell && !lists.length) { block(); out += '---\n\n'; } continue; }
+    if (name === 'br') {
+      if (frames.length) { if (top().text && !/\s$/.test(top().text)) top().text += ' '; } else out = mdTrimEnd(out, ' \t') + '\n' + (lists.length ? pad() : '');
+      continue;
+    }
+    if (name === 'hr') { if (!frames.length && !lists.length) { block(); out += '---\n\n'; } continue; }
     if (name === 'img') {
       const alt = attr(tag, 'alt');
-      const srcUrl = attr(tag, 'src');
-      if (alt && srcUrl && !/^data:/i.test(srcUrl)) sink(`![${alt}](${srcUrl})`);
+      const url = attr(tag, 'src');
+      if (alt && url && !/^data:/i.test(url)) sink(`![${alt.replace(/[[\]]/g, '')}](${url.replace(/\s/g, '%20')})`);
       continue;
     }
     if (name === 'ul' || name === 'ol') {
-      if (cell) { block(); continue; }
-      if (closing) { lists.pop(); if (!lists.length) out = out.replace(/\s*$/, '\n\n'); } else { if (!lists.length) block(); lists.push({ ordered: name === 'ol', n: Number(attr(tag, 'start')) || 1 }); }
+      if (frames.length) { block(); continue; }
+      if (closing) { lists.pop(); if (!lists.length) { out = mdTrimEnd(out, ' \t\n'); if (out) out += '\n\n'; } continue; }
+      if (!lists.length) block();
+      const start = Number(attr(tag, 'start'));
+      lists.push({ ordered: name === 'ol', n: attr(tag, 'start') !== null && Number.isFinite(start) ? start : 1, items: 0 });
       continue;
     }
     if (name === 'li') {
-      if (cell) { block(); continue; }
+      if (frames.length) { block(); continue; }
       if (closing || !lists.length) continue;
       const list = lists[lists.length - 1];
-      out = out.replace(/[ \t]+$/, ''); if (out && !out.endsWith('\n')) out += '\n'; out += indent() + (list.ordered ? `${list.n++}. ` : '- ');
+      const first = !list.items++ && lists.length === 1;
+      out = mdTrimEnd(out, ' \t\n');
+      if (out) out += first ? '\n\n' : '\n';
+      if (lists.length === 1 && out.length > 4096) { done.push(out); out = ''; }
+      out += pad(lists.length - 1) + (list.ordered ? `${list.n++}. ` : '- ');
       continue;
     }
     if (name === 'table') {
-      if (!closing) { block(); table = { rows: [], outer: table, cell }; cell = null; continue; }
+      if (!closing) { block(); table = { rows: [], outer: table, depth: frames.length }; continue; }
       if (!table) continue;
+      closeTo(table.depth);
       const rows = table.rows.filter((r) => r.length);
-      const done = table;
-      cell = done.cell; table = done.outer;
+      table = table.outer;
       if (!rows.length) continue;
-      const width = Math.max(...rows.map((r) => r.length));
-      const line = (r) => '| ' + Array.from({ length: width }, (_, i) => (r[i] || '').replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|')).join(' | ') + ' |';
-      const md = [line(rows[0]), '| ' + Array(width).fill('---').join(' | ') + ' |', ...rows.slice(1).map(line)].join('\n');
-      if (cell) cell.text += ' ' + rows.map((r) => r.join(', ')).join('; ') + ' ';
-      else { block(); out += md + '\n\n'; }
+      const clean = (c) => (c || '').replace(/\s+/g, ' ').trim();
+      if (frames.length) { put(rows.map((r) => r.map(clean).join(', ')).join('; '), true, true); continue; }
+      const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
+      const line = (r) => '| ' + Array.from({ length: width }, (_, i) => clean(r[i]).replace(/\|/g, '\\|')).join(' | ') + ' |';
+      block();
+      out += [line(rows[0]), '| ' + Array(width).fill('---').join(' | ') + ' |', ...rows.slice(1).map(line)].join('\n');
+      block();
       continue;
     }
-    if (table && name === 'tr') { if (!closing) table.rows.push([]); cell = null; continue; }
+    if (table && name === 'tr') { closeTo(table.depth); if (!closing) table.rows.push([]); continue; }
     if (table && (name === 'td' || name === 'th')) {
-      if (closing) { cell = null; continue; }
+      closeTo(table.depth);
+      if (closing) continue;
       if (!table.rows.length) table.rows.push([]);
-      cell = { text: '' };
-      const row = table.rows[table.rows.length - 1];
-      row.push('');
-      const idx = row.length - 1;
-      Object.defineProperty(cell, 'text', { get: () => row[idx], set: (v) => { row[idx] = v; } });
+      frames.push({ kind: 'cell', text: '' });
       continue;
     }
     if (name === 'a') {
-      if (!closing) { links.push({ href: attr(tag, 'href'), at: current().length }); sink('['); continue; }
-      const link = links.pop();
-      if (!link) continue;
-      const cur = current();
-      const label = cur.slice(link.at + 1).trim();
-      const head = cur.slice(0, link.at);
-      const md = !label ? '' : (!link.href || /^(#|javascript:)/i.test(link.href) || /[\n]/.test(label)) ? label : `[${label}](${link.href.replace(/\s/g, '%20')})`;
-      if (cell) cell.text = head + md; else out = head + md;
+      if (!closing) { frames.push({ kind: 'a', text: '', href: attr(tag, 'href') || '' }); continue; }
+      const c = closeInline('a');
+      if (!c || !c.core) continue;
+      const href = c.f.href.replace(/\s/g, '%20');
+      if (/^#/.test(href) && /^[#¶§🔗]$/u.test(c.core)) continue;
+      if (!href || /^(#|javascript:)/i.test(href)) { put(c.core, c.before, c.after); continue; }
+      const [head, ...rest] = c.core.split('\n');
+      const gap = '\n' + (lists.length && !frames.length ? pad() : '');
+      put(`[${head.trim()}](${href})` + rest.map((l) => gap + l).join(''), c.before, c.after);
+      if (rest.length) block();
       continue;
     }
-    if (name === 'strong' || name === 'b') { mark('**'); continue; }
-    if (name === 'em' || name === 'i') { mark('*'); continue; }
-    if (MD_BLOCK.has(name) || name === 'tbody' || name === 'thead') { block(); continue; }
+    if (name === 'strong' || name === 'b' || name === 'em' || name === 'i') {
+      const kind = name === 'strong' || name === 'b' ? '**' : '*';
+      if (!closing) { frames.push({ kind, text: '' }); continue; }
+      const c = closeInline(kind);
+      if (!c) continue;
+      if (!c.core) { if (c.before || c.after) put('', true, false); continue; }
+      put(c.core.includes('\n') || c.core.includes('*') ? c.core : kind + c.core + kind, c.before || /\*$/.test(cur()), c.after);
+      continue;
+    }
+    if (MD_BLOCK.has(name)) { block(); continue; }
     if (!closing && !MD_VOID.has(name) && name.includes('-')) block();
   }
   text(src.slice(last));
+  table = null;
+  closeTo(0);
 
-  const tidy = (part) => part
-    .replace(/\*\*\s*\*\*|(?<![*\w])\*\s+\*(?![*\w])/g, '')
-    .replace(/\*\*(\s+)([^*\n]+?)\*\*/g, '$1**$2**')
-    .replace(/\*\*([^*\n]+?)(\s+)\*\*/g, '**$1**$2')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/^#{1,6}[ \t]*$/gm, '')
-    .replace(/^\*{1,2}$/gm, '');
-  return out
-    .split(/(^(`{3,})[^\n]*\n[\s\S]*?\n\2$)/m)
-    .filter((_, i) => i % 3 !== 2)
-    .map((part, i) => (i % 2 ? part : tidy(part)))
-    .join('')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return mapMarkdownLines(done.join('') + out, (line) => {
+    const t = mdTrimEnd(line, ' \t');
+    return /^\s*(?:[-*]|\d+\.)?\s*#{0,6}\s*$/.test(t) && t.trim() ? null : t;
+  });
 }
 
 /**
@@ -4092,25 +4175,19 @@ ${urlEntries.join('\n')}
 function nestPageMarkdown(markdown, { title = '', url = '' } = {}) {
   let origin = '';
   try { origin = new URL(url).origin; } catch (_) { }
-  let fence = '';
+  const pageTitle = title.trim().toLowerCase();
   let first = true;
-  const lines = [];
-  for (const line of String(markdown).split('\n')) {
-    const f = /^(`{3,})/.exec(line);
-    if (f && (!fence || (line.trim() === fence))) { fence = fence ? '' : f[1]; lines.push(line); continue; }
-    if (fence) { lines.push(line); continue; }
+  return mapMarkdownLines(markdown, (line) => {
     const h = /^(#{1,6}) (.*)$/.exec(line);
     if (h) {
-      const repeat = first && h[1].length === 1 && title.toLowerCase().startsWith(h[2].trim().toLowerCase());
+      const text = h[2].trim().toLowerCase();
+      const repeat = first && h[1].length === 1 && (pageTitle === text || pageTitle.startsWith(text + ' '));
       first = false;
-      if (repeat) continue;
-      lines.push('#'.repeat(Math.min(6, h[1].length + 2)) + ' ' + h[2]);
-      continue;
+      return repeat ? null : '#'.repeat(Math.min(6, h[1].length + 2)) + ' ' + h[2];
     }
     if (line.trim()) first = false;
-    lines.push(origin ? line.replace(/\]\(\/(?!\/)/g, `](${origin}/`) : line);
-  }
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    return origin ? line.replace(/\]\(\/(?!\/)/g, `](${origin}/`) : line;
+  });
 }
 
 /** llms.txt (index) and llms-full.txt (full text) from {pathSeg, url, title, description, bodyText} entries. */
