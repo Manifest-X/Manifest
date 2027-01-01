@@ -2139,7 +2139,7 @@ const decodeEntities = (s) => String(s).replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m,
   return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
 });
 const MD_VOID = new Set(['br', 'hr', 'img', 'input', 'meta', 'link', 'source', 'wbr', 'col', 'area', 'embed', 'track']);
-const MD_SKIP = new Set(['button', 'nav', 'select', 'noscript', 'iframe', 'video', 'audio', 'canvas']);
+const MD_SKIP = new Set(['button', 'nav', 'select', 'datalist', 'noscript', 'iframe', 'video', 'audio', 'canvas']);
 const MD_BLOCK = new Set(['p', 'div', 'section', 'article', 'main', 'aside', 'header', 'footer', 'figure', 'figcaption', 'blockquote', 'details', 'summary', 'dl', 'dt', 'dd', 'form', 'fieldset', 'label', 'address', 'tbody', 'thead', 'tfoot']);
 const MD_ATTRS = `(?:"[^"]*"|'[^']*'|[^>"'])*`;
 const mdTrimEnd = (s, chars) => {
@@ -2147,6 +2147,19 @@ const mdTrimEnd = (s, chars) => {
   while (i && chars.includes(s[i - 1])) i--;
   return i === s.length ? s : s.slice(0, i);
 };
+
+/** Remove every <name>…</name> element, nested ones included. */
+function stripElements(html, name) {
+  const rx = new RegExp(`<(/?)${name}\\b${MD_ATTRS}>`, 'gi');
+  let out = '';
+  let from = 0;
+  let depth = 0;
+  let m;
+  while ((m = rx.exec(html))) {
+    if (!m[1]) { if (!depth++) out += html.slice(from, m.index) + ' '; } else if (depth && !--depth) from = rx.lastIndex;
+  }
+  return depth ? out : out + html.slice(from);
+}
 
 /** Map lines outside fenced code; fn returns the line, or null to drop it. Blank runs outside fences collapse. */
 function mapMarkdownLines(markdown, fn) {
@@ -2169,8 +2182,8 @@ function mapMarkdownLines(markdown, fn) {
 
 /** Rendered HTML to Markdown: headings, fenced code, lists, tables, links, inline code and emphasis. */
 function htmlToMarkdown(html) {
-  const src = String(html || '')
-    .replace(/<(script|style|svg|template)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+  const src = stripElements(String(html || ''), 'template')
+    .replace(/<(script|style|svg)\b[\s\S]*?<\/\1\s*>/gi, ' ')
     .replace(/<!--[\s\S]*?-->/g, ' ');
   const attr = (tag, name) => {
     const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag);
@@ -2198,7 +2211,7 @@ function htmlToMarkdown(html) {
   const top = () => frames[frames.length - 1];
   const cur = () => (frames.length ? top().text : out);
   const sink = (s) => { if (frames.length) top().text += s; else out += s; };
-  const pad = (depth = lists.length) => lists.slice(0, depth).map((l) => (l.ordered ? '   ' : '  ')).join('');
+  const pad = (depth = lists.length) => lists.slice(0, depth).map((l) => ' '.repeat(l.width)).join('');
   const atMarker = () => /\n[ \t]*(?:-|\d+\.) $/.test('\n' + out.slice(-32));
   const lineStart = () => !frames.length && (/\n[ \t]*$/.test('\n' + out.slice(-32)) || atMarker());
   // Append inline Markdown, keeping one space either side where the source had one.
@@ -2227,7 +2240,7 @@ function htmlToMarkdown(html) {
     const c = cur();
     if (!c || /\s$/.test(c)) t = t.replace(/^ /, '');
     if (!t) return;
-    if (lineStart() && /^(?:`{3,}|#{1,6} |(?:[-+*]|\d+\.) )/.test(t)) t = '\\' + t;
+    if (lineStart()) t = /^\d+\. /.test(t) ? t.replace('.', '\\.') : /^(?:`{3,}|#{1,6}(?: |$)|[-+*] )/.test(t) ? '\\' + t : t;
     sink(t);
   };
   // Close open frames down to `depth`: a cell joins its row, anything else its parent.
@@ -2325,10 +2338,10 @@ function htmlToMarkdown(html) {
     }
     if (name === 'ul' || name === 'ol') {
       if (frames.length) { block(); continue; }
-      if (closing) { lists.pop(); if (!lists.length) { out = mdTrimEnd(out, ' \t\n'); if (out) out += '\n\n'; } continue; }
+      if (closing) { lists.pop(); out = mdTrimEnd(out, ' \t\n'); if (out) out += lists.length ? '\n' + pad() : '\n\n'; continue; }
       if (!lists.length) block();
       const start = Number(attr(tag, 'start'));
-      lists.push({ ordered: name === 'ol', n: attr(tag, 'start') !== null && Number.isFinite(start) ? start : 1, items: 0 });
+      lists.push({ ordered: name === 'ol', n: attr(tag, 'start') !== null && Number.isFinite(start) ? start : 1, items: 0, width: name === 'ol' ? 3 : 2 });
       continue;
     }
     if (name === 'li') {
@@ -2339,7 +2352,9 @@ function htmlToMarkdown(html) {
       out = mdTrimEnd(out, ' \t\n');
       if (out) out += first ? '\n\n' : '\n';
       if (lists.length === 1 && out.length > 4096) { done.push(out); out = ''; }
-      out += pad(lists.length - 1) + (list.ordered ? `${list.n++}. ` : '- ');
+      const marker = list.ordered ? `${list.n++}. ` : '- ';
+      out += pad(lists.length - 1) + marker;
+      list.width = marker.length;
       continue;
     }
     if (name === 'table') {
@@ -2354,7 +2369,7 @@ function htmlToMarkdown(html) {
       const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
       const line = (r) => '| ' + Array.from({ length: width }, (_, i) => clean(r[i]).replace(/\|/g, '\\|')).join(' | ') + ' |';
       block();
-      out += [line(rows[0]), '| ' + Array(width).fill('---').join(' | ') + ' |', ...rows.slice(1).map(line)].join('\n');
+      out += [line(rows[0]), '| ' + Array(width).fill('---').join(' | ') + ' |', ...rows.slice(1).map(line)].join('\n' + (lists.length ? pad() : ''));
       block();
       continue;
     }
@@ -2388,6 +2403,7 @@ function htmlToMarkdown(html) {
       put(c.core.includes('\n') || c.core.includes('*') ? c.core : kind + c.core + kind, c.before || /\*$/.test(cur()), c.after);
       continue;
     }
+    if (name === 'option') { const c = cur(); if (c && !/\s$/.test(c)) sink(' '); continue; }
     if (MD_BLOCK.has(name)) { block(); continue; }
     if (!closing && !MD_VOID.has(name) && name.includes('-')) block();
   }
@@ -2397,7 +2413,7 @@ function htmlToMarkdown(html) {
 
   return mapMarkdownLines(done.join('') + out, (line) => {
     const t = mdTrimEnd(line, ' \t');
-    return /^\s*(?:[-*]|\d+\.)?\s*#{0,6}\s*$/.test(t) && t.trim() ? null : t;
+    return /^#{1,6}$/.test(t) ? null : t;
   });
 }
 
@@ -4025,7 +4041,8 @@ function finalizeRouteHtml(rawHtml, ctx) {
 }
 
 /** Title, description and article text of a rendered page (.prose, then <article>, then <main>/<body> minus chrome). */
-function extractRouteContentFromHtml(html) {
+function extractRouteContentFromHtml(source) {
+  const html = stripElements(String(source || ''), 'template');
   const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const descMatch = html.match(/<meta\s+name=["']description["']\s+content=(["'])([\s\S]*?)\1/i);
 

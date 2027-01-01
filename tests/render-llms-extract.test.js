@@ -16,6 +16,13 @@ describe('extractRouteContentFromHtml', () => {
     expect(bodyText).not.toContain('Copy page')
   })
 
+  it('ignores fallback text inside an unrendered template', () => {
+    const html = '<html><body><main><template x-if="!article"><div class="prose"><p>Article does not exist.</p></div></template><div class="prose"><h1>Guides</h1><p>Real landing text.</p></div></main></body></html>'
+    const { bodyText, bodyMarkdown } = page.extractRouteContentFromHtml(html)
+    expect(bodyText).toBe('Guides Real landing text.')
+    expect(bodyMarkdown).toBe('# Guides\n\nReal landing text.')
+  })
+
   it('takes the first non-empty .prose when no markdown source is marked', () => {
     const html = `<html><body><div class="prose" x-markdown="doc"></div><div class="prose"><p>Real body</p></div></body></html>`
     expect(page.extractRouteContentFromHtml(html).bodyText).toBe('Real body')
@@ -82,6 +89,19 @@ describe('htmlToMarkdown', () => {
     const started = Date.now()
     page.htmlToMarkdown('<p>some text <b>x</b> and more</p>'.repeat(15000) + '<ul>' + '<li>item <b>x</b></li>'.repeat(15000) + '</ul>')
     expect(Date.now() - started).toBeLessThan(3000)
+  })
+
+  it('keeps short lines, escapes a leading number, and indents by marker width', () => {
+    expect(page.htmlToMarkdown('<p>Released in<br>2027.</p><p>1. Intro</p><div>-</div>')).toBe('Released in\n2027.\n\n1\\. Intro\n\n-')
+    const steps = '<ol start="10"><li>Ten<pre><code>x</code></pre></li><li>Eleven</li></ol>'
+    expect(page.htmlToMarkdown(steps)).toBe('10. Ten\n\n    ```\n    x\n    ```\n11. Eleven')
+    expect(page.htmlToMarkdown('<ul><li>a<ul><li>b</li></ul>tail</li></ul>')).toBe('- a\n  - b\n  tail')
+    expect(page.htmlToMarkdown('<ul><li>a<table><tr><th>H</th></tr><tr><td>1</td></tr></table></li></ul>')).toBe('- a\n\n  | H |\n  | --- |\n  | 1 |')
+  })
+
+  it('drops nested templates whole and separates options', () => {
+    expect(page.htmlToMarkdown('<p>A</p><template><div><template><p>inner</p></template><p>outer</p></div></template><p>B</p>')).toBe('A\n\nB')
+    expect(page.htmlToMarkdown('<div><option>Australia</option><option>Brazil</option></div>')).toBe('Australia Brazil')
   })
 
   it('decodes entities once', () => {
