@@ -110,4 +110,40 @@ describe('auth email language', () => {
         window.Appwrite.Client = class { setEndpoint() { return this } setProject() { return this } }
         expect((await open('fr')).headers).toBe(undefined)
     })
+
+    it('calls made at the same moment share one client, which follows a switch', async () => {
+        html.lang = 'en'
+        window.__manifestLoaded = { appwrite: { endpoint: 'https://x.test/v1', projectId: 'p' } }
+        new Function(SRC)()
+        const get = window.ManifestAppwriteAuthConfig.getAppwriteClient
+        const [a, b] = await Promise.all([get(), get()])
+        expect(a.client).toBe(b.client)
+        expect(a.account).toBe(b.account)
+        html.lang = 'fr'
+        await tick()
+        expect(a.client.headers[HEADER]).toBe('fr')
+        expect((await get()).client).toBe(a.client)
+    })
+
+    it('a creation that fails is tried again by the next call', async () => {
+        window.__manifestLoaded = { appwrite: { endpoint: 'https://x.test/v1', projectId: 'p' } }
+        let fail = true
+        window.Appwrite.Account = class extends Service { constructor(c) { if (fail) throw new Error('down'); super(c) } }
+        new Function(SRC)()
+        const get = window.ManifestAppwriteAuthConfig.getAppwriteClient
+        const first = await Promise.allSettled([get(), get()])
+        expect(first.map(r => r.status)).toEqual(['rejected', 'rejected'])
+        fail = false
+        const again = await get()
+        expect(again.account.client).toBe(again.client)
+    })
+
+    it('a missing configuration is looked up again by the next call', async () => {
+        window.__manifestLoaded = {}
+        new Function(SRC)()
+        const get = window.ManifestAppwriteAuthConfig.getAppwriteClient
+        expect(await Promise.all([get(), get()])).toEqual([null, null])
+        window.__manifestLoaded = { appwrite: { endpoint: 'https://x.test/v1', projectId: 'p' } }
+        expect((await get()).client).toBeInstanceOf(Client)
+    })
 })

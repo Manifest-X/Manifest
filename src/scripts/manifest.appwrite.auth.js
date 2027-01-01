@@ -517,37 +517,47 @@ function syncLocale() {
     else delete headers[LOCALE_HEADER];
 }
 
+async function createAppwriteClient() {
+    const config = await getAppwriteConfig();
+    if (!config) return;
+
+    const client = new window.Appwrite.Client()
+        .setEndpoint(config.endpoint)
+        .setProject(config.projectId);
+
+    // Dev key header bypasses rate limits in development.
+    if (config.devKey) {
+        client.headers['X-Appwrite-Dev-Key'] = config.devKey;
+    }
+
+    appwriteAccount = new window.Appwrite.Account(client);
+    appwriteTeams = new window.Appwrite.Teams(client);
+
+    if (window.Appwrite.Users) {
+        appwriteUsers = new window.Appwrite.Users(client);
+    }
+
+    appwriteClient = client;
+    syncLocale();
+    if (document.documentElement && typeof MutationObserver === 'function') {
+        new MutationObserver(syncLocale).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
+    }
+}
+
+// Calls made before the client exists share one creation; a failed one is retried by the next call
+let appwriteClientCreation = null;
+
 async function getAppwriteClient() {
     if (!window.Appwrite || !window.Appwrite.Client || !window.Appwrite.Account) {
         return null;
     }
 
     if (!appwriteClient) {
-        const config = await getAppwriteConfig();
-        if (!config) {
-            return null;
+        if (!appwriteClientCreation) {
+            appwriteClientCreation = createAppwriteClient().finally(() => { appwriteClientCreation = null; });
         }
-
-        appwriteClient = new window.Appwrite.Client()
-            .setEndpoint(config.endpoint)
-            .setProject(config.projectId);
-
-        // Dev key header bypasses rate limits in development.
-        if (config.devKey) {
-            appwriteClient.headers['X-Appwrite-Dev-Key'] = config.devKey;
-        }
-
-        syncLocale();
-        if (document.documentElement && typeof MutationObserver === 'function') {
-            new MutationObserver(syncLocale).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
-        }
-
-        appwriteAccount = new window.Appwrite.Account(appwriteClient);
-        appwriteTeams = new window.Appwrite.Teams(appwriteClient);
-
-        if (window.Appwrite.Users) {
-            appwriteUsers = new window.Appwrite.Users(appwriteClient);
-        }
+        await appwriteClientCreation;
+        if (!appwriteClient) return null;
     }
 
     return {
