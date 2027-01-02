@@ -8,6 +8,8 @@
  * 5. conditions: exact, subpaths, substring, comma lists, '!', wildcards, a locale prefix (/fr/about);
  * 6. after boot the router's state is unchanged and client navigation still swaps routes;
  * 7. prerendered pages and pages without the router keep every route painted from the first frame.
+ * Control: with the loader's parse-time hiding cut out, the same frames must show every flash.
+ * Slow scenarios hold the modules until the page has painted, so there is always a "before the router".
  * Prints frames painted per element kind and LCP (also for a route whose main content is x-show).
  *
  * Run: npm run build && node tests/e2e/route-flash.e2e.mjs
@@ -39,9 +41,9 @@ const inner = (id) => `<div x-data="{ open: false }">
 const section = (id, r, mainXShow) => mainXShow
   ? `<section id="r-${id}" x-route="${r}" x-data><div x-show="true"><p>${id}: ${BIG}</p></div></section>`
   : `<section id="r-${id}" x-route="${r}"><p>${id}: ${BIG}</p>${inner(id)}</section>`
-const page = ({ modules = '', meta = '', mainXShow = false } = {}) => `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>r</title>${meta}${CSS}
+const page = ({ modules = '', meta = '', mainXShow = false, loader = 'manifest.js' } = {}) => `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>r</title>${meta}${CSS}
 <link rel="manifest" href="/manifest.json">
-<script src="/scripts/manifest.js" data-module-base="/scripts" data-alpine="/__alpine.js"${modules}></script>
+<script src="/scripts/${loader}" data-module-base="/scripts" data-alpine="/__alpine.js"${modules}></script>
 </head><body x-data="{ show: false }">
 <nav><a id="to-about" href="/about">About</a></nav>
 ${Object.entries(ROUTES).map(([id, r]) => section(id, r, mainXShow)).join('\n')}
@@ -53,6 +55,7 @@ const PAGES = {
   explicit: page({ modules: ' data-modules="router"' }),
   mainXShow: page({ mainXShow: true }),
   prerendered: page({ meta: '<meta name="manifest:prerendered" content="1">' }),
+  unhidden: page({ loader: 'manifest.js?unhidden' }),
   norouter: page({ modules: ' data-modules="tooltips"' }),
 }
 const MATCH = {
@@ -63,8 +66,15 @@ const MATCH = {
   '/nope': ['not', 'missing'],
 }
 const MANIFEST = JSON.stringify({ name: 'r', data: { strings: { en: '/en.json', fr: '/fr.json' } } })
-const SCENARIOS = { slowModules: { mod: 400, alp: 0 }, slowAlpine: { mod: 0, alp: 1500 }, fast: { mod: 0, alp: 0 } }
+const SCENARIOS = { slowModules: { mod: 400, alp: 0, held: true }, slowAlpine: { mod: 0, alp: 1500, held: true }, fast: { mod: 0, alp: 0 } }
 let delay = SCENARIOS.slowModules
+let painted, markPainted
+const HIDING = /^\t\tcloakWhileParsing\(\{.*\}\);$/m
+const loaderText = (unhidden) => {
+  const text = readFileSync(path.join(src, 'scripts/manifest.js'), 'utf8')
+  if (unhidden && !HIDING.test(text)) throw new Error('control: the loader no longer calls cloakWhileParsing; update HIDING')
+  return unhidden ? text.replace(HIDING, '') : text
+}
 
 const server = await new Promise(r => { const s = http.createServer((req, res) => { const u = new URL(req.url, 'http://x')
   const send = (type, body) => { res.writeHead(200, { 'content-type': type }); res.end(body) }
@@ -72,9 +82,9 @@ const server = await new Promise(r => { const s = http.createServer((req, res) =
   if (kind && PAGES[kind]) return send('text/html', PAGES[kind])
   if (u.pathname === '/manifest.json') return send('application/json', MANIFEST)
   if (u.pathname === '/en.json' || u.pathname === '/fr.json') return send('application/json', '{"t":"x"}')
-  if (u.pathname === '/scripts/manifest.js') return send('text/javascript', readFileSync(path.join(src, 'scripts/manifest.js')))
+  if (u.pathname === '/scripts/manifest.js') return send('text/javascript', loaderText(u.searchParams.has('unhidden')))
   if (u.pathname === '/__alpine.js') return setTimeout(() => send('text/javascript', readFileSync(ALPINE)), delay.alp)
-  if (u.pathname.startsWith('/scripts/')) return setTimeout(() => { const f = path.join(src, u.pathname); if (!existsSync(f)) { res.writeHead(404); return res.end() } send('text/javascript', readFileSync(f)) }, delay.mod)
+  if (u.pathname.startsWith('/scripts/')) return setTimeout(async () => { if (delay.held) await painted; const f = path.join(src, u.pathname); if (!existsSync(f)) { res.writeHead(404); return res.end() } send('text/javascript', readFileSync(f)) }, delay.mod)
   res.writeHead(404); res.end()
 }); s.listen(0, '127.0.0.1', () => r(s)) })
 const base = `http://127.0.0.1:${server.address().port}`
@@ -86,11 +96,15 @@ const ids = [...routeIds.map(id => 'r-' + id), ...innerIds]
 async function run(kind, urlPath = '/', nav = false) {
   const ctx = await browser.createBrowserContext(); const p = await ctx.newPage()
   const errors = []; p.on('pageerror', e => errors.push(e.message))
+  painted = new Promise(r => { markPainted = r })
+  await p.exposeFunction('__painted', () => markPainted())
   await p.evaluateOnNewDocument((ids) => {
     window.__frames = []; window.__lcp = 0
     new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__lcp = Math.round(e.startTime) }).observe({ type: 'largest-contentful-paint', buffered: true })
+    let told = false
     const tick = () => {
-      if (document.body) { const f = { t: Math.round(performance.now()), router: !!window.ManifestRoutingVisibility, alpine: !!window.Alpine }; for (const id of ids) { const el = document.getElementById(id); f[id] = el ? el.getClientRects().length > 0 : null } window.__frames.push(f) }
+      if (document.body) { const f = { t: Math.round(performance.now()), router: !!window.ManifestRoutingVisibility, alpine: !!window.Alpine }; for (const id of ids) { const el = document.getElementById(id); f[id] = el ? el.getClientRects().length > 0 : null } window.__frames.push(f)
+        if (!told && window.__frames.filter(x => x[ids[0]] !== null).length >= 3) { told = true; window.__painted() } }
       if (window.__frames.length < 600) requestAnimationFrame(tick)
     }
     requestAnimationFrame(tick)
@@ -146,6 +160,11 @@ for (const [name, d] of Object.entries(SCENARIOS)) {
       if (r.afterNav) check(r.afterNav.about && r.afterNav.list && !r.afterNav.home && r.afterNav.aboutT1 && !r.afterNav.aboutT2, `${label}: client navigation still swaps routes`, r.afterNav)
       check(r.errors.length === 0, `${label}: no page errors`, r.errors)
     }
+  }
+  if (d.held) {
+    const c = await run('unhidden', '/about')
+    const flashes = ['r-home', 'r-docs', 'r-wild', 'r-missing', 'r-show', 'about-xs', 'about-menu', 'about-t2']
+    check(flashes.every(id => c.per[id].frames) && c.end['r-about'] && !c.end['r-home'], `${name} control: without the loader's hiding every flash is detected`, flashes.filter(id => !c.per[id].frames))
   }
   const x = await run('mainXShow', '/')
   metrics[`${name} mainXShow /`] = { lcp: x.lcp, routerAt: x.routerAt, matchFirstShown: x.per['r-home'].firstShown }

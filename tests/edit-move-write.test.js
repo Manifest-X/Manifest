@@ -20,10 +20,11 @@ const SERVE = path.join(__dirname, '../packages/run/serve.mjs')
 
 let dir, proc, port
 
-async function startServer() {
+async function startServer(prepare = () => { }) {
     const dir = mkdtempSync(path.join(tmpdir(), 'mnfst-edit-tree-'))
     writeFileSync(path.join(dir, 'index.html'), '')
     writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ name: 'tree-test' }))
+    prepare(dir)
     const ask = 49000 + Math.floor(Math.random() * 5000)
     const proc = spawn(process.execPath, [SERVE, dir, '--edit', '--no-open', '--no-idle-shutdown', '--port', String(ask)], { stdio: ['ignore', 'pipe', 'pipe'] })
     const port = await new Promise((resolve, reject) => {
@@ -42,6 +43,17 @@ afterAll(() => {
     try { proc.kill() } catch { }
     try { rmSync(dir, { recursive: true, force: true }) } catch { }
 })
+
+// `fn` gets a server of its own; what `prepare` writes predates the watcher, so it can't be reported late
+async function ownServer(prepare, fn) {
+    const shared = { dir, proc, port }
+    ;({ dir, proc, port } = await startServer(prepare))
+    try { await fn() } finally {
+        try { proc.kill() } catch { }
+        try { rmSync(dir, { recursive: true, force: true }) } catch { }
+        ;({ dir, proc, port } = shared)
+    }
+}
 
 const save = async (patches) => fetch(`http://localhost:${port}/__edit/save`, {
     method: 'POST',
@@ -74,10 +86,12 @@ const n = (region, key, more = {}) => ({ key: K(region, key), ...more })
 // Live-reload stream. Watcher delivery is asynchronous (macOS FSEvents can lag by
 // seconds under load), so tests wait on events, not fixed sleeps.
 // Timeout covers the longest chain in a test (three waits) with room to spare
-const LIVE_WAIT = budget(20000), LIVE_TEST = 4 * LIVE_WAIT
+const LIVE_WAIT = budget(60000), LIVE_TEST = 4 * LIVE_WAIT
 const streams = new Set()
 afterEach(() => { streams.forEach(s => s.destroy()); streams.clear() })   // closed even when a test fails
-async function liveStream() {
+// `loads`: files the page loads first; the server re-checks those if the watcher drops an event
+async function liveStream(...loads) {
+    for (const url of loads) await fetch(`http://localhost:${port}/${url}`).then(r => r.text())
     const msgs = []
     let buf = '', sync = 0
     const sse = await new Promise((resolve, reject) => {
@@ -115,9 +129,10 @@ async function liveStream() {
             while (!(seen = msgs.some(m => names(m, rel))) && Date.now() < step) await new Promise(r => setTimeout(r, 25))
             if (!seen && Date.now() > end) throw new Error(`watcher never reported ${rel} (on macOS a saturated fseventsd delays or drops events)`)
         }
-        // The marker can share a batch with earlier changes: keep that message, minus markers
+        // The marker can share a batch with earlier changes: keep that message, minus markers and the root folder macOS names with them
+        const own = f => f.rel.startsWith('live-sync-') || (f.hash === null && f.rel === path.basename(dir))
         const before = msgs.slice(0, msgs.findIndex(m => names(m, rel)) + 1)
-            .map(m => m.type === 'reload' ? { ...m, files: m.files.filter(f => !f.rel.startsWith('live-sync-')) } : m)
+            .map(m => m.type === 'reload' ? { ...m, files: m.files.filter(f => !own(f)) } : m)
             .filter(m => m.type !== 'reload' || m.files.length)
         rmSync(file, { force: true })   // its removal event is filtered like the marker
         msgs.length = 0
@@ -439,27 +454,28 @@ describe('/__edit/save parsing as a browser does', () => {
         expect(alive).toBe(200)
     })
 
-    it('a failed commit never live-reloads the page; a successful one does', async () => {
-        const live = await liveStream()
-        const core = path.join(dir, 'styles/core'), themeFile = path.join(core, 'manifest.theme.css')
+    it('a failed commit never live-reloads the page; a successful one does', () => ownServer(dir => {
+        const core = path.join(dir, 'styles/core')
         mkdirSync(core, { recursive: true })
-        writeFileSync(themeFile, `:root {\n    --brand: blue;\n}\n`)
-        const src = `<section x-edit="a"><p>One</p></section>`
-        writeFileSync(path.join(dir, 'index.html'), src)
+        writeFileSync(path.join(core, 'manifest.theme.css'), `:root {\n    --brand: blue;\n}\n`)
+        writeFileSync(path.join(dir, 'index.html'), `<section x-edit="a"><p>One</p></section>`)
         chmodSync(core, 0o555)
+    }, async () => {
+        const core = path.join(dir, 'styles/core')
         try {
-            await live.settle()   // the test's own writes and chmod are reported first
+            const live = await liveStream('')
+            await live.settle()
             const { results } = await save([tree('a', [n('a', 'P:One', { edits: { text: 'Uno' } })]), { kind: 'theme', scope: null, var: '--brand', value: 'red' }])
             expect(results.every(r => r.status === 'error')).toBe(true)
             const leaked = await live.settle()   // anything the failed commit caused is reported before the marker
             expect(leaked.filter(m => m.type === 'reload' || m.type === 'css')).toEqual([])
             expect(readdirSync(core).filter(f => f.includes('.mnfst-edit-'))).toEqual([])
             expect(readdirSync(dir).filter(f => f.includes('.mnfst-edit-'))).toEqual([])
+            const ok = await save([tree('a', [n('a', 'P:One', { edits: { text: 'Uno' } })])])
+            expect(ok.results[0].status).toBe('written')
+            await live.until(m => live.names(m, 'index.html'), 'reload for index.html')
         } finally { chmodSync(core, 0o755) }
-        const ok = await save([tree('a', [n('a', 'P:One', { edits: { text: 'Uno' } })])])
-        expect(ok.results[0].status).toBe('written')
-        await live.until(m => live.names(m, 'index.html'), 'reload for index.html')
-    }, LIVE_TEST)
+    }), LIVE_TEST)
 
     it('writes through a symlink to the real file, keeping the link', async () => {
         mkdirSync(path.join(dir, 'real'), { recursive: true })
@@ -858,29 +874,19 @@ describe('startup sweep', () => {
         expect(stale.results[0].reason).toContain('rebase')
     })
 
-    it('SSE reload messages name every file with its hash, matching what the save returned', async () => {
-        // Own server and folder: earlier tests' late watcher events can't land in this reload
-        const shared = { dir, proc, port }
-        ;({ dir, proc, port } = await startServer())
-        try {
-            const live = await liveStream()
-            writeFileSync(path.join(dir, 'index.html'), `<section x-edit="r"><p>One</p></section>`)
-            await live.settle()
-            const res = await save([tree('r', [n('r', 'P:One', { edits: { text: 'Uno' } })])])
-            expect(res.results[0].status).toBe('written')
-            await live.until(m => live.names(m, 'index.html'), 'reload for index.html')
-            const after = await live.settle()   // everything up to the marker: the save's reload and nothing else
-            // macOS may report a rename twice, and reports folder-level events (the root as its own name) out of order
-            const isDir = (rel) => { try { return lstatSync(path.join(dir, rel)).isDirectory() } catch { return false } }
-            const files = [...new Set(after.filter(m => m.type === 'reload').flatMap(m => m.files)
-                .filter(f => f.rel !== path.basename(dir) && !isDir(f.rel)).map(f => JSON.stringify(f)))].map(f => JSON.parse(f))
-            expect(files).toEqual([{ rel: 'index.html', hash: res.base['index.html'] }])
-        } finally {
-            try { proc.kill() } catch { }
-            try { rmSync(dir, { recursive: true, force: true }) } catch { }
-            ;({ dir, proc, port } = shared)
-        }
-    }, LIVE_TEST)
+    it('SSE reload messages name every file with its hash, matching what the save returned', () => ownServer(dir => {
+        writeFileSync(path.join(dir, 'index.html'), `<section x-edit="r"><p>One</p></section>`)
+    }, async () => {
+        const live = await liveStream('')
+        await live.settle()
+        const res = await save([tree('r', [n('r', 'P:One', { edits: { text: 'Uno' } })])])
+        expect(res.results[0].status).toBe('written')
+        await live.until(m => live.names(m, 'index.html'), 'reload for index.html')
+        const after = await live.settle()   // everything up to the marker: the save's reload and nothing else
+        // macOS may report a rename twice
+        const files = [...new Set(after.filter(m => m.type === 'reload').flatMap(m => m.files).map(f => JSON.stringify(f)))].map(f => JSON.parse(f))
+        expect(files).toEqual([{ rel: 'index.html', hash: res.base['index.html'] }])
+    }), LIVE_TEST)
 
     it('live reload keeps watching a folder that is deleted and re-created', async () => {
         const live = await liveStream()
@@ -894,7 +900,7 @@ describe('startup sweep', () => {
     }, LIVE_TEST)
 
     it('SSE css messages carry the file and its new hash', async () => {
-        const live = await liveStream()
+        const live = await liveStream('styles/core/manifest.theme.css')
         await live.settle()
         const themeFile = path.join(dir, 'styles/core/manifest.theme.css')
         writeFileSync(themeFile, `:root {\n    --brand: teal;\n}\n`)
