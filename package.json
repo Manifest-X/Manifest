@@ -54,6 +54,7 @@
         "test:e2e:magic": "node tests/e2e/magic-one-arg.e2e.mjs",
         "test:e2e:passkey": "node tests/e2e/auth-passkey.e2e.mjs",
         "test:e2e:auth-locale": "node tests/e2e/auth-locale.e2e.mjs",
+        "test:e2e:auth-oauth": "node tests/e2e/auth-oauth-return.e2e.mjs",
         "test:e2e:markdown-safe": "node tests/e2e/markdown-safe.e2e.mjs",
         "test:e2e:markdown-boot": "node tests/e2e/markdown-boot.e2e.mjs",
         "test:e2e:code-lang": "node tests/e2e/code-lang.e2e.mjs",

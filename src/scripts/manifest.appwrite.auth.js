@@ -8303,6 +8303,26 @@ function newOAuthAttempt() {
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 }
 
+// Where Appwrite returns to: the given url of this site, else the current page without its query and hash.
+// Another origin lacks this tab's attempt id and would be handed the sign-in token
+function oauthReturnUrl(target, attempt) {
+    const here = new URL(window.location.href);
+    let url = null;
+    if (target) {
+        try { url = new URL(target, here); } catch (e) { /* not a url */ }
+        if (url && (url.protocol !== here.protocol || url.host !== here.host)) url = null;
+        if (!url) console.warn('[Manifest Appwrite Auth] OAuth return url is not on this site, using the current page:', String(target));
+    }
+    if (!url) {
+        url = here;
+        url.search = url.hash = '';
+    }
+    // Names the callback reads as the sign-in token
+    ['userId', 'secret', 'tokenId', 'expire'].forEach(name => url.searchParams.delete(name));
+    url.searchParams.set('authAttempt', attempt);
+    return url.toString();
+}
+
 // Repeats a call while Appwrite is unreachable, failing or rate limiting; a refusal is final
 async function retryOAuthCall(call, delays = [500, 1500]) {
     for (let attempt = 0; ; attempt++) {
@@ -8332,7 +8352,7 @@ function initializeOAuth() {
         const store = Alpine.store('auth');
         if (store && !store.loginOAuth) {
             // Appwrite validates provider strings server-side; no registry needed here
-            store.loginOAuth = async function (provider, successUrl = window.location.href, failureUrl = window.location.href) {
+            store.loginOAuth = async function (provider, successUrl, failureUrl) {
                 if (!this._appwrite) {
                     this._appwrite = await config.getAppwriteClient();
                 }
@@ -8346,10 +8366,7 @@ function initializeOAuth() {
                     return { success: false, error: 'OAuth authentication is not enabled' };
                 }
 
-                // Origin + pathname, without the page's own query params
-                const currentUrl = new URL(window.location.href);
                 const attempt = newOAuthAttempt();
-                const returnUrl = `${currentUrl.origin}${currentUrl.pathname}?authAttempt=${attempt}`;
 
                 // Drop anonymous sessions before OAuth — except with guestUpgrade, where the
                 // session stays so Appwrite links the OAuth identity to it (preserving teams)
@@ -8390,8 +8407,8 @@ function initializeOAuth() {
                     // back with userId + secret in URL params
                     const token = await this._appwrite.account.createOAuth2Token(
                         provider,
-                        returnUrl,
-                        returnUrl,
+                        oauthReturnUrl(successUrl, attempt),
+                        oauthReturnUrl(failureUrl, attempt),
                         ['email'] // Scopes
                     );
 
@@ -8459,9 +8476,6 @@ function handleOAuthCallbacks() {
         if (!store) return;
 
         const callbackInfo = event.detail;
-
-        // One use per attempt
-        sessionStorage.removeItem('manifest:oauth:redirect');
 
         // Restore OAuth provider name from localStorage (set during loginOAuth)
         // Try localStorage first (persists across redirects), fallback to sessionStorage
@@ -8626,7 +8640,6 @@ function handleOAuthCallbacks() {
         const store = Alpine.store('auth');
         if (!store) return;
 
-        sessionStorage.removeItem('manifest:oauth:redirect');
         store.error = event.detail.oauthError.message;
         store.inProgress = false;
         if (store._syncStateToStorage) {
@@ -8672,6 +8685,19 @@ function initializeCallbacks() {
         }
     }
 
+    // The attempt this page arrived with. One stored later belongs to a sign-in started on this page, still leaving
+    const ATTEMPT_KEY = 'manifest:oauth:redirect';
+    let arrivedAttempt = null;
+    try { arrivedAttempt = sessionStorage.getItem(ATTEMPT_KEY); } catch (e) { /* storage blocked */ }
+
+    // One use per attempt
+    function endArrivedAttempt() {
+        try {
+            if (arrivedAttempt && sessionStorage.getItem(ATTEMPT_KEY) === arrivedAttempt) sessionStorage.removeItem(ATTEMPT_KEY);
+        } catch (e) { /* storage blocked */ }
+        arrivedAttempt = null;
+    }
+
     // Check for callback in URL or sessionStorage
     function detectCallback() {
         const fullUrl = window.location.href;
@@ -8689,20 +8715,20 @@ function initializeCallbacks() {
 
         // The url must carry the random id loginOAuth gave this tab. Anything else is an unvouched link,
         // including one opened while a sign-in is pending ('true' is what older versions stored)
-        const attempt = sessionStorage.getItem('manifest:oauth:redirect');
+        const attempt = arrivedAttempt;
         const isOAuthReturn = /^[0-9a-f]{32}$/.test(attempt || '') && urlParams.get('authAttempt') === attempt;
         const oauthError = isOAuthReturn && !(userId && secret) ? parseOAuthError(urlParams.get('error')) : null;
         const isOAuthCallback = isOAuthReturn && !!((userId && secret) || oauthError);
 
         // An abandoned OAuth attempt ends here
         if (!isOAuthCallback) {
-            try { sessionStorage.removeItem('manifest:oauth:redirect'); } catch (e) {}
+            endArrivedAttempt();
         }
 
         // Check for team invitation (teamId and membershipId in URL)
         const teamId = urlParams.get('teamId');
         const membershipId = urlParams.get('membershipId');
-        const isTeamInvite = !!(teamId && membershipId && userId && secret);
+        const isTeamInvite = !isOAuthCallback && !!(teamId && membershipId && userId && secret);
 
         const callbackInfo = {
             userId: userId,
@@ -8721,16 +8747,17 @@ function initializeCallbacks() {
         return callbackInfo;
     }
 
-    // Clean up URL parameters
-    function cleanupUrl(extraParams = []) {
+    // Clean up URL parameters. An OAuth return keeps the rest of the url the app chose
+    function cleanupUrl(extraParams = [], isOAuth = false) {
         const url = new URL(window.location.href);
-        const paramsToRemove = ['userId', 'secret', 'tokenId', 'expire', 'project', 'teamId', 'membershipId', 'authAttempt', ...extraParams];
+        const paramsToRemove = ['userId', 'secret', 'tokenId', 'expire', 'authAttempt', ...(isOAuth ? [] : ['project', 'teamId', 'membershipId']), ...extraParams];
         paramsToRemove.forEach(param => {
             while (url.searchParams.has(param)) {
                 url.searchParams.delete(param);
             }
         });
-        url.hash = '';
+        // Facebook adds #_=_
+        if (!isOAuth || url.hash === '#_=_') url.hash = '';
         window.history.replaceState({}, '', url.toString());
     }
 
@@ -8753,7 +8780,8 @@ function initializeCallbacks() {
         const appwrite = store._appwrite;
 
         // Clean up URL immediately
-        cleanupUrl(callbackInfo.oauthError ? ['error'] : []);
+        cleanupUrl(callbackInfo.oauthError ? ['error'] : [], callbackInfo.isOAuth);
+        endArrivedAttempt();
 
         // Handle refused OAuth sign-in
         if (callbackInfo.oauthError) {
