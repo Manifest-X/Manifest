@@ -487,32 +487,77 @@ function getAuthRealtimeAdapter() {
     return authRealtimeAdapter;
 }
 
+// Language codes Appwrite takes, compared exactly; it ignores any other
+const APPWRITE_LOCALES = new Set('af ar-ae ar-bh ar-dz ar-eg ar-iq ar-jo ar-kw ar-lb ar-ly ar-ma ar-om ar-qa ar-sa ar-sy ar-tn ar-ye as az be bg bh bn bs ca cs cy da de de-at de-ch de-li de-lu el en en-au en-bz en-ca en-gb en-ie en-jm en-nz en-tt en-us en-za eo es es-ar es-bo es-cl es-co es-cr es-do es-ec es-gt es-hn es-mx es-ni es-pa es-pe es-pr es-py es-sv es-uy es-ve et eu fa fi fo fr fr-be fr-ca fr-ch fr-lu ga gd he hi hr hu id is it it-ch ja ji ko ku lt lv mk ml ms mt nb ne nl nl-be nn no pa pl pt pt-br rm ro ro-md ru ru-md sb sk sl sq sr sv sv-fi th tn tr ts ua ur ve vi xh zh-cn zh-hk zh-sg zh-tw zu'.split(' '));
+const LOCALE_HEADER = 'X-Appwrite-Locale';
+
+// Appwrite's own spellings of Ukrainian and Yiddish
+const LOCALE_ALIASES = { uk: 'ua', yi: 'ji' };
+
+// "pt-BR" → "pt-br", "fr-SN" → "fr", "zh" → "zh-cn"; a language Appwrite lacks → null
+function toAppwriteLocale(lang) {
+    try {
+        const locale = new Intl.Locale(String(lang || '').trim().replace(/_/g, '-'));
+        const base = LOCALE_ALIASES[locale.language] || locale.language;
+        return [`${base}-${locale.region}`, base, `${base}-${locale.maximize().region}`]
+            .map(code => code.toLowerCase())
+            .find(code => APPWRITE_LOCALES.has(code)) || null;
+    } catch {
+        return null;
+    }
+}
+
+// Emails come in the page's language: <html lang>, which the localization module keeps current
+function syncLocale() {
+    const headers = appwriteClient?.headers;
+    // A language the site chose with the SDK's setLocale stays
+    if (!headers || appwriteClient.config?.locale) return;
+    const code = toAppwriteLocale(document.documentElement?.lang);
+    if (code) headers[LOCALE_HEADER] = code;
+    else delete headers[LOCALE_HEADER];
+}
+
+async function createAppwriteClient() {
+    const config = await getAppwriteConfig();
+    if (!config) return;
+
+    const client = new window.Appwrite.Client()
+        .setEndpoint(config.endpoint)
+        .setProject(config.projectId);
+
+    // Dev key header bypasses rate limits in development.
+    if (config.devKey) {
+        client.headers['X-Appwrite-Dev-Key'] = config.devKey;
+    }
+
+    appwriteAccount = new window.Appwrite.Account(client);
+    appwriteTeams = new window.Appwrite.Teams(client);
+
+    if (window.Appwrite.Users) {
+        appwriteUsers = new window.Appwrite.Users(client);
+    }
+
+    appwriteClient = client;
+    syncLocale();
+    if (document.documentElement && typeof MutationObserver === 'function') {
+        new MutationObserver(syncLocale).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
+    }
+}
+
+// Calls made before the client exists share one creation; a failed one is retried by the next call
+let appwriteClientCreation = null;
+
 async function getAppwriteClient() {
     if (!window.Appwrite || !window.Appwrite.Client || !window.Appwrite.Account) {
         return null;
     }
 
     if (!appwriteClient) {
-        const config = await getAppwriteConfig();
-        if (!config) {
-            return null;
+        if (!appwriteClientCreation) {
+            appwriteClientCreation = createAppwriteClient().finally(() => { appwriteClientCreation = null; });
         }
-
-        appwriteClient = new window.Appwrite.Client()
-            .setEndpoint(config.endpoint)
-            .setProject(config.projectId);
-
-        // Dev key header bypasses rate limits in development.
-        if (config.devKey) {
-            appwriteClient.headers['X-Appwrite-Dev-Key'] = config.devKey;
-        }
-
-        appwriteAccount = new window.Appwrite.Account(appwriteClient);
-        appwriteTeams = new window.Appwrite.Teams(appwriteClient);
-
-        if (window.Appwrite.Users) {
-            appwriteUsers = new window.Appwrite.Users(appwriteClient);
-        }
+        await appwriteClientCreation;
+        if (!appwriteClient) return null;
     }
 
     return {
@@ -549,6 +594,15 @@ function initializeAuthStore() {
     const STORAGE_KEY = 'manifest:auth:state';
     // Cap on holding scoped data for a guest/callback sign-in that may fail
     const SIGN_IN_PENDING_MS = 5000;
+    // The latest seeding of default teams: { key, promise, ended }. Kept off the store, which would proxy it
+    let seedRun = null;
+    let seedTick = 0;
+    const SEED_WAIT_MS = 10000;
+    // Teams modules a team load relies on: script export -> a method it attaches
+    const TEAM_MODULES = {
+        TeamsDefaults: 'isTeamImmutable', TeamsRolesDefaults: 'isRolePermanent', TeamsRoles: 'normalizeRolesForDisplay',
+        TeamsUserRoles: 'isUserGeneratedRole', TeamsMembers: 'listMemberships', TeamsConvenience: 'refreshPermissionCache'
+    };
     ['manifest:auth:login', 'manifest:auth:anonymous', 'manifest:auth:logout', 'manifest:auth:session-cleared'].forEach(type =>
         window.addEventListener(type, () => { const store = Alpine.store('auth'); if (store) { store._signInPendingUntil = 0; store._authEpoch++; markVerified(store); } }));
     // An app-chosen starting team belongs to the user it was first used for: dropped on sign-out or a different user
@@ -1400,7 +1454,7 @@ function initializeAuthStore() {
         // Teams for an identity adopted from another tab. That tab seeds; this one
         // only lists. A newer adoption or identity change supersedes this load.
         _adoptCrossTabTeams(userId) {
-            const token = {};
+            const token = Symbol(); // an object would come back from the store as a proxy
             this._crossTabTeams = token;
             const current = () => this._crossTabTeams === token && this.isAuthenticated === true && this.user?.$id === userId;
             (async () => {
@@ -1445,24 +1499,38 @@ function initializeAuthStore() {
             if (!cfg?.teams) {
                 return;
             }
-            // Startup race: we can arrive before teams.core/defaults wire listTeams +
-            // ensureDefaultTeams onto the store. Wait briefly rather than skip.
+            // Startup race: the teams modules attach in separate timer turns; wait briefly for those loaded
             const needsSeed = seed && !!(cfg.permanentTeams || cfg.templateTeams);
-            const ready = () => typeof this.listTeams === 'function'
-                && (!needsSeed || typeof window.ManifestAppwriteAuthTeamsDefaults?.ensureDefaultTeams === 'function');
-            for (let i = 0; i < 40 && !ready(); i++) {
+            const needed = ['listTeams', ...Object.keys(TEAM_MODULES).filter(name => window[`ManifestAppwriteAuth${name}`]).map(name => TEAM_MODULES[name])];
+            const missing = () => needed.filter(name => typeof this[name] !== 'function');
+            const generation = this._teamsEpoch;
+            for (let i = 0; i < 40 && missing().length; i++) {
                 await new Promise(r => setTimeout(r, 50));
+                // Signed out or teams reset meanwhile: the next identity loads its own
+                if (!this.isAuthenticated || this._teamsEpoch !== generation) return;
             }
             if (typeof this.listTeams !== 'function') {
                 console.warn('[Manifest Appwrite Auth] Teams module never became ready; skipping team load/seed.');
                 return;
             }
+            if (missing().length) console.warn('[Manifest Appwrite Auth] Teams modules not ready, loading teams without:', missing().join(', '));
             // Always load the user's real teams. Capture the result — never seed defaults
             // off an unconfirmed team list: a failed/incomplete load must not read as
             // "teamless" and mint a duplicate tenant (the settle-window mis-provision).
-            const loadResult = prefetched ? await this.listTeams([], '', { prefetched, prefetchedMembers }) : await this.listTeams();
+            let listedAt = ++seedTick;
+            let loadResult = prefetched ? await this.listTeams([], '', { prefetched, prefetchedMembers }) : await this.listTeams();
             if (!needsSeed) {
                 return;
+            }
+            // Seeded by an overlapping load since this list went out: list again, or the same team is created twice
+            const seedKey = () => `${this.user?.$id}|${this._teamsEpoch}`;
+            while (seedRun?.key === seedKey() && !(seedRun.ended < listedAt)) {
+                let timer;
+                const finished = await Promise.race([seedRun.promise.then(() => true), new Promise(r => { timer = setTimeout(r, SEED_WAIT_MS, false); })]);
+                clearTimeout(timer);
+                if (!finished || this._teamsEpoch !== generation) return;
+                listedAt = ++seedTick;
+                loadResult = await this.listTeams();
             }
             if (loadResult && loadResult.success === false) {
                 console.warn('[Manifest Appwrite Auth] Team list did not load; skipping seed to avoid mis-provisioning.');
@@ -1477,7 +1545,10 @@ function initializeAuthStore() {
                 return;
             }
             if (window.ManifestAppwriteAuthTeamsDefaults?.ensureDefaultTeams) {
-                await window.ManifestAppwriteAuthTeamsDefaults.ensureDefaultTeams(this);
+                const run = seedRun = { key: seedKey(), ended: Infinity };
+                const seeding = window.ManifestAppwriteAuthTeamsDefaults.ensureDefaultTeams(this);
+                run.promise = seeding.catch(() => { }).then(() => { run.ended = ++seedTick; });
+                await seeding;
             }
         },
 
@@ -8510,7 +8581,7 @@ function handleOAuthCallbacks() {
             }
 
             // Load teams if enabled (and seed any configured default teams)
-            if (appwriteConfig?.teams && store.listTeams) {
+            if (appwriteConfig?.teams && store._loadTeamsAndSeed) {
                 try {
                     await store._loadTeamsAndSeed(appwriteConfig);
                 } catch (teamsError) {

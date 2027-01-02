@@ -23,6 +23,16 @@ const check = (name, ok, detail) => {
 
 const preflight = fs.readFileSync(require.resolve('tailwindcss/preflight.css'), 'utf8')
 const tailwind = stripTailwindPreflightConflicts(`@layer theme, base, components, utilities;\n@layer base {\n${preflight}\n}\n`)
+// Second child of an avatar that also has an icon, and whether the icon shows
+const iconAvatars = {
+    'i-alone': ['', true],
+    'i-empty': ['<span></span>', true],
+    'i-initials': ['<span>AB</span>', false],
+    'i-sr-only': ['<span class="sr-only">Upload</span>', true],
+    'i-x-show': ['<span x-show="false" style="display:none">AB</span>', true],
+    'i-x-text': ['<span x-text="count" style="opacity:0">3</span>', true],
+    'i-hidden': ['<span hidden>AB</span>', true],
+}
 const page = `<!doctype html><html><head>
 <link rel="stylesheet" href="/lib/manifest.css">
 <link rel="stylesheet" href="/prerender.tailwind.css">
@@ -31,6 +41,7 @@ const page = `<!doctype html><html><head>
 <div class="avatar" id="a">W<figure id="f"></figure></div>
 ${['brand', 'accent', 'positive', 'negative'].map(c => `<div class="avatar ${c}" id="a-${c}">W</div><div class="avatar"><span>W</span><figure class="${c}" id="f-${c}"></figure></div>`).join('')}
 <button class="avatar brand" id="ab">W</button>
+${Object.entries(iconAvatars).map(([id, [inner]]) => `<div class="avatar" id="${id}"><span x-icon="lucide:user"></span>${inner}</div>`).join('')}
 </body></html>`
 
 const server = http.createServer((req, res) => {
@@ -65,6 +76,8 @@ try {
     check('color classes recolor the avatar', colors.every(c => s['a-' + c] !== s.avatar), colors.map(c => s['a-' + c]))
     check('colored avatars differ from each other', new Set(colors.map(c => s['a-' + c])).size === 4)
     check('color classes recolor the status dot', colors.every(c => s['f-' + c] !== s.figure), colors.map(c => s['f-' + c]))
+    const shown = await tab.evaluate(ids => Object.fromEntries(ids.map(id => [id, getComputedStyle(document.querySelector(`#${id} > [x-icon]`)).display !== 'none'])), Object.keys(iconAvatars))
+    for (const [id, [, want]] of Object.entries(iconAvatars)) check(`avatar icon ${want ? 'shows' : 'gives way'}: ${id}`, shown[id] === want)
     const rest = await tab.evaluate(() => getComputedStyle(document.getElementById('ab')).backgroundColor)
     await tab.hover('#ab')
     await new Promise(r => setTimeout(r, 150))

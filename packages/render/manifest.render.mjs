@@ -1688,6 +1688,7 @@ function writeLlmsFiles(outputDir, pathList, liveBase, ctx = {}) {
       title: extracted.title || pathSeg || siteName,
       description: extracted.description,
       bodyText: extracted.bodyText,
+      bodyMarkdown: extracted.bodyMarkdown,
     });
   }
 

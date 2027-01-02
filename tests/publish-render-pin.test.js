@@ -10,7 +10,7 @@ it('calls a pin behind only when the release is newer', () => {
     expect(isBehind('0.5.76', '0.5.77')).toBe(true)
     expect(isBehind('0.5.99', '0.5.100')).toBe(true)
     expect(isBehind('0.5.77', '0.5.77')).toBe(false)
-    expect(isBehind('0.5.78', '0.5.77')).toBe(false)
+    expect(isBehind('0.5.79', '0.5.78')).toBe(false)
 })
 
 it('pins the mnfst-render it downloads to an exact version', () => {

@@ -283,7 +283,7 @@ function handleOAuthCallbacks() {
             }
 
             // Load teams if enabled (and seed any configured default teams)
-            if (appwriteConfig?.teams && store.listTeams) {
+            if (appwriteConfig?.teams && store._loadTeamsAndSeed) {
                 try {
                     await store._loadTeamsAndSeed(appwriteConfig);
                 } catch (teamsError) {
