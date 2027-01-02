@@ -9,10 +9,10 @@ const KEY = 'manifest:magic-link:requested'
 const guest = { $id: 'guestV' }
 const asGuest = { isAuthenticated: true, isAnonymous: true, user: guest }
 
-function start({ cfg, persisted = null, requested = null, search = '?userId=atk&secret=S' } = {}) {
+function start({ cfg, persisted = null, requested = null, search = '?userId=atk&secret=S', sess = {} } = {}) {
     let signedIn = false
     const p = boot({
-        cfg: { teams: false, magic: true, ...cfg }, persisted, search,
+        cfg: { teams: false, magic: true, ...cfg }, persisted, search, sess,
         local: requested ? { [KEY]: JSON.stringify(requested) } : {},
         responder: (name) => {
             if (name === 'account.get') return persisted ? persisted.user : (signedIn ? { $id: 'atk', email: 'a@x.test' } : noSession())
@@ -254,9 +254,8 @@ describe('guest-auto sites', () => {
 })
 
 describe('abandoned OAuth attempt', () => {
-    it('its flag is cleared on a load with no callback, so a later link in the tab is not taken as OAuth', async () => {
-        const p = start({ search: '' })
-        p.window.sessionStorage.setItem('manifest:oauth:redirect', 'true')
+    it.each(['true', '0123456789abcdef0123456789abcdef'])('its flag (%s) is cleared on a load with no callback, so a later link in the tab is not taken as OAuth', async flag => {
+        const p = start({ search: '', sess: { 'manifest:oauth:redirect': flag } })
         p.window.ManifestAppwriteAuthCallbacks.detect()
         expect(p.window.sessionStorage.getItem('manifest:oauth:redirect')).toBe(null)
     })
