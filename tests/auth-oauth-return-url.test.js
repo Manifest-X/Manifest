@@ -4,6 +4,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { boot, until, sleep } from './helpers/auth-boot-harness.js'
+import { phpReturn as returned } from './helpers/php-query.mjs'
 
 const FLAG = 'manifest:oauth:redirect'
 const OLD = '0123456789abcdef0123456789abcdef'
@@ -50,12 +51,6 @@ async function login(p, ...urls) {
     expect((await p.store.loginOAuth('google', ...urls)).success).toBe(true)
     return p.sent.at(-1)
 }
-// Appwrite adds its own params over the url's
-function returned(url, params) {
-    const to = new URL(url)
-    for (const k in params) to.searchParams.set(k, params[k])
-    return to.href
-}
 const carry = p => ({ sess: Object.fromEntries(p.window.sessionStorage._map), local: Object.fromEntries(p.window.localStorage._map), cookie: p.server.cookie })
 const split = href => { const url = new URL(href); const id = url.searchParams.get('authAttempt'); url.searchParams.delete('authAttempt'); return [url.href, id] }
 
@@ -77,7 +72,7 @@ describe('return urls', () => {
         const id = p.window.sessionStorage.getItem(FLAG)
         expect(id).toMatch(/^[0-9a-f]{32}$/)
         expect(split(sent.success)).toEqual([success, id])
-        expect(split(sent.failure)).toEqual([failure, id])
+        expect(split(sent.failure)).toEqual([failure, `${id}-failed`])
     })
 
     it.each(['https://evil.test/x', '//evil.test/x', 'https://app.test.evil.test/', 'http://app.test/', 'https://app.test:8443/', 'javascript:alert(1)', 'blob:https://app.test/1', 'http://', '\\\\evil.test'])(
@@ -99,10 +94,16 @@ describe('return urls', () => {
         const p = await settled()
         const planted = `/login?userId=atk&secret=S&secret=T&tokenId=t&expire=1&authAttempt=${OLD}&keep=1`
         const sent = await login(p, planted, planted)
-        for (const url of [sent.success, sent.failure]) {
+        const id = p.window.sessionStorage.getItem(FLAG)
+        for (const [url, own] of [[sent.success, id], [sent.failure, `${id}-failed`]]) {
             expect(split(url)[0]).toBe('https://app.test/login?keep=1')
-            expect(new URL(url).searchParams.getAll('authAttempt')).toEqual([p.window.sessionStorage.getItem(FLAG)])
+            expect(new URL(url).searchParams.getAll('authAttempt')).toEqual([own])
         }
+    })
+
+    it('a name and password in the url are dropped', async () => {
+        const p = await settled()
+        expect(split((await login(p, 'https://u:p@app.test/account')).success)[0]).toBe('https://app.test/account')
     })
 })
 
@@ -138,6 +139,81 @@ describe('landing on the chosen page', () => {
         await until(() => again.store.signInPending)
         expect(again.fake.names()).not.toContain('account.createSession')
         expect(again.window.sessionStorage.getItem(FLAG)).toBe(null)
+    })
+})
+
+// Names PHP reads back as the plain one, or as an array
+const SPELLINGS = { 'leading %20': n => `%20${n}`, 'leading +': n => `+${n}`, 'cut at %00': n => `${n}%00x`, plain: n => n, array: n => `${n}[]`, 'unclosed [': n => `${n}[` }
+const REFUSAL = { error: REFUSED }
+
+describe.each([['with guestUpgrade', true], ['without guestUpgrade', false]])('a token planted in the page\'s url, %s', (what, guestUpgrade) => {
+    const cfg = { guestManual: true, guestUpgrade, guestMigrationFunctionId: 'fn' }
+    const guest = { $id: 'sG', provider: 'anonymous', userId: 'guest1' }
+    const plant = name => ['userId=atk', 'secret=S', 'tokenId=t', `authAttempt=${OLD}`, `authAttempt=${OLD}-failed`].map(pair => { const [n, v] = pair.split('='); return `${name(n)}=${v}` }).join('&')
+    const leave = async name => {
+        const p = open({ at: `https://app.test/shop?${plant(name)}&keep=1`, cfg, cookie: guest })
+        await initialized(p)
+        // The page's own callback handling asked about the plain spelling
+        const sent = await login(p, p.window.location.href, p.window.location.href)
+        return { p, sent }
+    }
+
+    describe.each(Object.entries(SPELLINGS))('%s', (spelling, name) => {
+        it('refused: the reason shows, nothing is redeemed', async () => {
+            const { p, sent } = await leave(name)
+            const again = open({ at: returned(sent.failure, REFUSAL), cfg, ...carry(p) })
+            await until(() => again.store.error)
+            await sleep(150)
+            expect(again.store.error).toBe('Already exists')
+            expect(again.store.signInPending).toBe(false)
+            expect(again.fake.names()).not.toContain('account.createSession')
+            expect(again.fake.names()).not.toContain('account.deleteSession')
+            expect(again.server.cookie?.userId).toBe(guestUpgrade ? 'guest1' : undefined)
+            expect(again.urls).toEqual(['https://app.test/shop?keep=1'])
+        })
+
+        it('accepted: signed in to the real account', async () => {
+            const { p, sent } = await leave(name)
+            const again = open({ at: returned(sent.success, { userId: 'acct', secret: 'S' }), cfg, ...carry(p) })
+            await until(() => again.events.some(e => e.type === 'login') || again.store.signInPending)
+            expect(again.store.user?.$id).toBe('acct')
+        })
+    })
+
+    // As if a spelling got past the strip
+    it.each([['refusal', REFUSAL], ['unreadable reason', { error: 'x' }], ['no reason', {}]])('token on the failure url, %s: never redeemed, never asked about', async (reason, params) => {
+        const p = open({ cfg, cookie: guest })
+        await initialized(p)
+        const { failure } = await login(p)
+        const again = open({ at: returned(failure, { ...params, userId: 'atk', secret: 'S', teamId: 't', membershipId: 'm', expire: '1' }), cfg, ...carry(p) })
+        await initialized(again)
+        await sleep(250)
+        expect(again.fake.names()).not.toContain('account.createSession')
+        expect(again.store.signInPending).toBe(false)
+        expect(again.store.error).toBe(reason === 'refusal' ? 'Already exists' : null)
+        expect(again.window.sessionStorage.getItem(FLAG)).toBe(null)
+    })
+})
+
+describe('two sign-ins at once', () => {
+    it.each([['first', [0, 1]], ['last', [1, 0]]])('the older one answering %s: only the newer leaves', async (when, order) => {
+        const p = open()
+        await initialized(p)
+        await until(() => p.store.loginOAuth)
+        const answers = []
+        const went = []
+        p.fake.appwrite.account.createOAuth2Token = (provider, success) => new Promise(answer => answers.push(() => answer(`https://provider.test/?success=${encodeURIComponent(success)}`)))
+        p.window.requestAnimationFrame = go => { const before = p.window.location.href; go(); if (p.window.location.href !== before) went.push(p.window.location.href) }
+        const older = p.store.loginOAuth('google')
+        await until(() => answers.length === 1)
+        const newer = p.store.loginOAuth('google')
+        await until(() => answers.length === 2)
+        for (const i of order) { answers[i](); await sleep(5) }
+        expect((await older).success).toBe(false)
+        expect((await newer).success).toBe(true)
+        expect(went).toHaveLength(1)
+        expect(went[0]).toContain(p.window.sessionStorage.getItem(FLAG))
+        expect(p.store.error).toBe(null)
     })
 })
 

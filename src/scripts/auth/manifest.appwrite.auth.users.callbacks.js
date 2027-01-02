@@ -36,10 +36,6 @@ function initializeCallbacks() {
     function detectCallback() {
         const fullUrl = window.location.href;
         const urlParams = new URLSearchParams(window.location.search);
-        const userId = urlParams.get('userId');
-        const secret = urlParams.get('secret');
-        const tokenId = urlParams.get('tokenId');
-        const expire = urlParams.get('expire');
 
         // Eagerly clear any stale magic-link credentials left in sessionStorage
         // by an earlier (pre-fix) Manifest version. We no longer persist them,
@@ -50,13 +46,23 @@ function initializeCallbacks() {
         // The url must carry the random id loginOAuth gave this tab. Anything else is an unvouched link,
         // including one opened while a sign-in is pending ('true' is what older versions stored)
         const attempt = arrivedAttempt;
-        const isOAuthReturn = /^[0-9a-f]{32}$/.test(attempt || '') && urlParams.get('authAttempt') === attempt;
-        const oauthError = isOAuthReturn && !(userId && secret) ? parseOAuthError(urlParams.get('error')) : null;
-        const isOAuthCallback = isOAuthReturn && !!((userId && secret) || oauthError);
+        const returnedId = urlParams.get('authAttempt');
+        const hasAttempt = /^[0-9a-f]{32}$/.test(attempt || '');
+        // The failure url has its own id: a token found there was planted, and is ignored
+        const isFailure = hasAttempt && returnedId === `${attempt}-failed`;
+        const credential = name => (isFailure ? null : urlParams.get(name));
+        const userId = credential('userId');
+        const secret = credential('secret');
+        const tokenId = credential('tokenId');
+        const expire = credential('expire');
+        const oauthError = isFailure ? parseOAuthError(urlParams.get('error')) : null;
+        const isOAuthCallback = !!oauthError || (hasAttempt && returnedId === attempt && !!(userId && secret));
 
         // An abandoned OAuth attempt ends here
         if (!isOAuthCallback) {
             endArrivedAttempt();
+            // Still a failure url when read again
+            if (isFailure) arrivedAttempt = attempt;
         }
 
         // Check for team invitation (teamId and membershipId in URL)

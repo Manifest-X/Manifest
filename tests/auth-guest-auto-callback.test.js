@@ -115,7 +115,7 @@ describe.each(kinds)('%s return on a guest-auto site', (kind, open) => {
 
 describe('refused, expired and stray returns', () => {
     it('OAuth refused: the guest is created, and the reason stays', async () => {
-        const p = visit({ search: `?authAttempt=${ATTEMPT}&error=${REFUSED}`, sess: { [FLAG]: ATTEMPT } })
+        const p = visit({ search: `?authAttempt=${ATTEMPT}-failed&error=${REFUSED}`, sess: { [FLAG]: ATTEMPT } })
         await expectOneGuest(p)
         expect(p.store.error).toBe('Refused by the provider')
     })
@@ -304,7 +304,7 @@ describe('guestUpgrade: signing in again after an upgrade failed', () => {
         return seen
     }
     const back = (p, query) => visit({
-        cfg, cookie: p.server.cookie, search: `?authAttempt=${p.window.sessionStorage.getItem(FLAG)}&${query}`,
+        cfg, cookie: p.server.cookie, search: `?authAttempt=${p.window.sessionStorage.getItem(FLAG)}${query.startsWith('error=') ? '-failed' : ''}&${query}`,
         local: Object.fromEntries(p.window.localStorage._map), sess: Object.fromEntries(p.window.sessionStorage._map),
     })
 

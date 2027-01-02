@@ -113,7 +113,7 @@ describe.each(['1.8.0', '2.7.5', '2.8.2'])('guest returns from OAuth, Appwrite %
 
     it('refused: the error shows, the url is clean and the guest stays', async () => {
         const srv = server(version)
-        const p = page(srv, { search: `?keep=1&authAttempt=${ATTEMPT}&error=${encodeURIComponent(JSON.stringify(REFUSED))}` })
+        const p = page(srv, { search: `?keep=1&authAttempt=${ATTEMPT}-failed&error=${encodeURIComponent(JSON.stringify(REFUSED))}` })
         await until(() => p.store.error)
         await sleep(30)
         expect(p.store.error).toBe(REFUSED.message)
@@ -250,7 +250,7 @@ describe('loginOAuth names each attempt', () => {
     it('a random id, held by the tab and sent in both return urls', async () => {
         const { p, sent } = await begin()
         const ids = sent.map(([, success, failure]) => {
-            expect(failure).toBe(success)
+            expect(failure).toBe(`${success}-failed`)
             const url = new URL(success)
             expect(url.origin + url.pathname).toBe('https://app.test/account')
             return url.searchParams.get('authAttempt')
@@ -307,7 +307,8 @@ describe('an `error` param that is not this sign-in\'s refusal', () => {
         ['no sign-in was started here', `error=${encodeURIComponent(JSON.stringify(REFUSED))}`, null],
         ['a stranger\'s text while a sign-in is pending', `error=${encodeURIComponent(JSON.stringify(REFUSED))}`, ATTEMPT],
         ['an attempt started by an older version', `error=${encodeURIComponent(JSON.stringify(REFUSED))}`, 'true'],
-        ['the param is the app\'s own', `authAttempt=${ATTEMPT}&error=not_found`, ATTEMPT],
+        ['the param is the app\'s own', `authAttempt=${ATTEMPT}-failed&error=not_found`, ATTEMPT],
+        ['it came with the success url', `authAttempt=${ATTEMPT}&error=${encodeURIComponent(JSON.stringify(REFUSED))}`, ATTEMPT],
     ])('%s: left alone', async (what, search, flag) => {
         const p = page(server('2.8.2'), { search: `?${search}`, flag })
         await until(() => p.events.some(e => e.type === 'initialized'))

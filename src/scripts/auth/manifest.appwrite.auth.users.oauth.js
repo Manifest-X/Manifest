@@ -7,7 +7,7 @@ function newOAuthAttempt() {
 
 // Where Appwrite returns to: the given url of this site, else the current page without its query and hash.
 // Another origin lacks this tab's attempt id and would be handed the sign-in token
-function oauthReturnUrl(target, attempt) {
+function oauthReturnUrl(target, attemptId) {
     const here = new URL(window.location.href);
     let url = null;
     if (target) {
@@ -19,9 +19,14 @@ function oauthReturnUrl(target, attempt) {
         url = here;
         url.search = url.hash = '';
     }
-    // Names the callback reads as the sign-in token
-    ['userId', 'secret', 'tokenId', 'expire'].forEach(name => url.searchParams.delete(name));
-    url.searchParams.set('authAttempt', attempt);
+    url.username = url.password = '';
+    // Names the callback reads, as PHP reads them: leading spaces dropped, cut at NUL or [
+    const reserved = ['userId', 'secret', 'tokenId', 'expire', 'authAttempt'];
+    [...url.searchParams.keys()].forEach(name => {
+        if (reserved.includes(name.trimStart().split(/[\0[]/)[0])) url.searchParams.delete(name);
+    });
+    // Last, so nothing in the url overrides it
+    url.searchParams.append('authAttempt', attemptId);
     return url.toString();
 }
 
@@ -104,15 +109,22 @@ function initializeOAuth() {
                 this.inProgress = true;
                 this.error = null;
 
+                // A newer sign-in in this tab replaces this one
+                const replaced = () => sessionStorage.getItem('manifest:oauth:redirect') !== attempt;
+                const REPLACED = { success: false, error: 'Replaced by a newer sign-in' };
+
                 try {
                     // createOAuth2Token returns a URL we navigate to; Appwrite redirects
                     // back with userId + secret in URL params
                     const token = await this._appwrite.account.createOAuth2Token(
                         provider,
                         oauthReturnUrl(successUrl, attempt),
-                        oauthReturnUrl(failureUrl, attempt),
+                        // Never redeems a token, whatever else the url holds
+                        oauthReturnUrl(failureUrl, `${attempt}-failed`),
                         ['email'] // Scopes
                     );
+
+                    if (replaced()) return REPLACED;
 
                     // Appwrite may return the redirect URL in several formats
                     let redirectUrl = null;
@@ -137,7 +149,7 @@ function initializeOAuth() {
                     if (redirectUrl) {
                         // rAF lets Alpine process the error clear before navigating
                         requestAnimationFrame(() => {
-                            window.location.href = redirectUrl;
+                            if (!replaced()) window.location.href = redirectUrl;
                         });
                         return { success: true, redirectUrl: redirectUrl };
                     } else {
@@ -147,6 +159,7 @@ function initializeOAuth() {
                         return { success: false, error: 'Could not extract redirect URL' };
                     }
                 } catch (error) {
+                    if (replaced()) return REPLACED;
                     // "No redirect URL" errors are usually false positives; surface the rest
                     if (!error.message.includes('No redirect URL') && !error.message.includes('redirect')) {
                         this.error = error.message;
